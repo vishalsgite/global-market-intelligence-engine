@@ -36,3 +36,7 @@ Read the [4.1A evidence and review conditions](docs/status/phase-4.1a.md) and [i
 ## Phase 4.1D fixture persistence
 
 Independent entry reference **GMIE-4.1A-R.1-IR-001** approved the bounded PostgreSQL fixture scope at `ff84c5e424a2588af081623fc00f5dc923edc072`. Read the [storage contract](docs/architecture/lld/phase-4.1d-storage.md) and [executed evidence](docs/status/phase-4.1d.md). Keep persistence opt-in and use the verifier's uniquely owned synthetic PostgreSQL resources. Preserve authorization boundaries and journal clocks. Independent acceptance of Phase 4.1D and separate owner authorization are required before subsequent implementation.
+
+## Phase 4.1B.0 Indian documentation and synthetic mapping
+
+Independent reference **GMIE-4.1D-R.1-IR-001** approved synthetic foundation closure and bounded Indian source qualification at `1d688b58dada8c424ae01eb58fb190bd1bc09af5`. Read the [phase ledger](docs/status/phase-4.1b.0.md), [field contracts](docs/architecture/lld/indian-publication-contracts.md) and [dataset rights](docs/data-providers/rights.md#phase-41b0-publication-reader-decisions). Keep actual providers disabled. Real endpoints, account use, acquisition, retention, historical backfill and ML require separate verification and authorization.

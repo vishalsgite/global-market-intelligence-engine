@@ -38,3 +38,9 @@ Verified aggregate recurring cost remains unknown. INR 0/month is the objective.
 ## Retention decision and audit evidence
 
 Pending the rights gate, store only GMIE-authored research notes and citations. Future authorization must enumerate raw bytes, original docs/attachments, response headers, normalized records, revision chains, derived features, hashes, timestamps and source references independently, including each retention period and termination cleanup. Restrict access and logs, preserve policy/effective dates, and tie every artifact to its permission. A reference/hash is an option only when the acquisition and proposed retention of that evidence are permitted. No alternative surface is authorized to bypass a prohibition.
+
+## Phase 4.1B.0 publication-reader decisions
+
+RBI MPC resolutions retain conditional accurate, attributed reproduction for eligible RBI-owned content. Automatic machine non-display processing, local retention/caching, links and source references, analytics, derived features and ML need explicit scope review. RBI's policy allows restrictions and requires permission for deep links from other sites. No dedicated MPC API entitlement, quota or commercial cost was verified. [RBI website policy](https://www.rbi.org.in/scripts/Disclaimer.aspx)
+
+MoSPI's official revised GSDD 2026 FAQ identifies aggregate CPI as Category A with no public registration fee. Its copyright terms condition use/adaptation on ownership, attribution, applicable law and third-party exceptions. This supports manual access and conditional dataset reuse. Approved delivery channel, unattended retrieval, local storage duration and backfill, research-feature and ML purpose, and applicability to press attachments and modern API terms remain unverified. The legacy API token, account and ten-record documentation behavior grant no real permissions for GMIE. [GSDD FAQ](https://mospi.gov.in/faq) · [Copyright policy](https://www.mospi.gov.in/CopyrightPolicy)

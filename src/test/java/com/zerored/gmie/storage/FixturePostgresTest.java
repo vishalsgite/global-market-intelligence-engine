@@ -12,6 +12,9 @@ import com.zerored.gmie.policy.Entitlement;
 import com.zerored.gmie.policy.Entitlement.Destination;
 import com.zerored.gmie.policy.Entitlement.Operation;
 import com.zerored.gmie.source.SourceCatalog.*;
+import com.zerored.gmie.source.india.MospiCpiOfflineMapper;
+import com.zerored.gmie.source.india.OfflineEconomicRelease;
+import com.zerored.gmie.source.india.RbiMpcOfflineMapper;
 import com.zerored.gmie.temporal.TemporalEvidence;
 import com.zerored.gmie.temporal.TemporalEvidence.*;
 import java.math.BigDecimal;
@@ -805,6 +808,66 @@ class FixturePostgresTest {
         }
     }
 
+
+    @Test
+    void syntheticIndianReleaseFactsRoundTripThroughTheReviewedJournal() {
+        var cpiFixture = new Fixture("offline-india-cpi");
+        var cpiPolicy = offlineMappingPolicy(cpiFixture, MospiCpiOfflineMapper.SCHEMA);
+        var cpi = new MospiCpiOfflineMapper(cpiPolicy.dataset(), Set.of(2024));
+        var period = java.time.YearMonth.of(2025, 1);
+        var firstEdition = new OfflineEconomicRelease.Edition("fixture-first", Observation.Change.ORIGINAL, Optional.empty());
+        var initial = cpi.map(new MospiCpiOfflineMapper.ExtractedRelease(
+                offlinePublication(cpiFixture, cpiPolicy, "fixture-cpi-first"),
+                new MospiCpiOfflineMapper.ExtractedRow(period, MospiCpiOfflineMapper.Population.COMBINED, 2024,
+                        MospiCpiOfflineMapper.Stage.PROVISIONAL, MospiCpiOfflineMapper.SeriesBasis.AS_PUBLISHED, firstEdition,
+                        Optional.of(new OfflineEconomicRelease.DecimalField("107.1300", Observation.Unit.INDEX_POINTS)),
+                        Optional.empty()), Optional.empty())).observations().getFirst();
+        assertEquals(QUALIFIED, cpiFixture.journal.append(cpiPolicy, initial).outcome());
+        assertEquals(DUPLICATE, cpiFixture.journal.append(cpiPolicy, initial).outcome());
+        var earlier = cpiFixture.advance();
+
+        var finalEdition = new OfflineEconomicRelease.Edition("fixture-second", Observation.Change.REVISION,
+                Optional.of("fixture-first"));
+        var revised = cpi.map(new MospiCpiOfflineMapper.ExtractedRelease(
+                offlinePublication(cpiFixture, cpiPolicy, "fixture-cpi-final"),
+                new MospiCpiOfflineMapper.ExtractedRow(period, MospiCpiOfflineMapper.Population.COMBINED, 2024,
+                        MospiCpiOfflineMapper.Stage.FINAL, MospiCpiOfflineMapper.SeriesBasis.AS_PUBLISHED, finalEdition,
+                        Optional.of(new OfflineEconomicRelease.DecimalField("107.2300", Observation.Unit.INDEX_POINTS)),
+                        Optional.empty()), Optional.empty())).observations().getFirst();
+        assertEquals(CORRECTION, cpiFixture.journal.append(cpiPolicy, revised).outcome());
+        var restarted = new FixtureJournal(FixtureDatabase.activate(configuration), cpiFixture.clock);
+        assertEquals(initial, restarted.asOf(cpiPolicy, cpiFixture.query(initial, earlier)).observation().orElseThrow());
+        assertEquals(revised, restarted.asOf(cpiPolicy, cpiFixture.query(initial, cpiFixture.advance())).observation().orElseThrow());
+
+        var mpcFixture = new Fixture("offline-india-mpc");
+        var mpcPolicy = offlineMappingPolicy(mpcFixture, RbiMpcOfflineMapper.SCHEMA);
+        var mpc = new RbiMpcOfflineMapper(mpcPolicy.dataset());
+        var release = offlinePublication(mpcFixture, mpcPolicy, "fixture-mpc-first");
+        var repo = mpc.map(new RbiMpcOfflineMapper.ExtractedDecision(release, firstEdition,
+                RbiMpcOfflineMapper.DocumentKind.MPC_RESOLUTION, "fixture-mpc-rate", RbiMpcOfflineMapper.Instrument.LAF_POLICY_REPO,
+                release.displayedDate(), Optional.empty(),
+                new OfflineEconomicRelease.DecimalField("4.125", Observation.Unit.PERCENT), Optional.empty(), Optional.empty(),
+                Optional.empty(), Optional.empty(), Optional.empty())).observations().getFirst();
+        assertEquals(INVALID, mpcFixture.journal.append(mpcPolicy, initial).outcome());
+        assertEquals(QUALIFIED, mpcFixture.journal.append(mpcPolicy, repo).outcome());
+        assertEquals(repo, mpcFixture.journal.asOf(mpcPolicy, mpcFixture.query(repo, mpcFixture.advance())).observation().orElseThrow());
+    }
+
+    private static Policy offlineMappingPolicy(Fixture fixture, String schema) {
+        var base = fixture.policy();
+        var source = base.dataset();
+        var configured = new Dataset(source.id(), source.route(), source.capabilities(), source.categories(),
+                source.qualification(), schema, source.entitlementReference());
+        return new Policy(configured, base.category(), base.rights(), base.temporalPolicies());
+    }
+
+    private static OfflineEconomicRelease.Publication offlinePublication(Fixture fixture, Policy policy, String document) {
+        var at = fixture.clock.instant();
+        return new OfflineEconomicRelease.Publication(policy.dataset().id(), policy.dataset().definitionVersion(),
+                document, document, LocalDate.ofInstant(at, ZoneOffset.ofHoursMinutes(5, 30)), Optional.empty(),
+                Optional.empty(), Optional.of(Stamp.exact(at.minusSeconds(1), Origin.SYNTHETIC, "invented-publication-clock")),
+                Optional.of(at), Optional.of(at));
+    }
 
     private static FixtureDatabase.Settings settings(int port, UUID marker, Duration retention) {
         return new FixtureDatabase.Settings(true, port, marker, configuration.migrationPassword(),

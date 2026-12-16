@@ -50,3 +50,7 @@ Run `powershell -NoProfile -File scripts/verify-phase-4.1d.ps1 -Offline` to exer
 ## Phase 4.1D-R.1 independent review regressions
 
 Use the fixture verifier from the GMIE repository root. The normal run exercises all prior tests plus the new storage regressions. For a separate populated upgrade run, set `MAVEN_ARGS=-Dtest=FixtureV1UpgradeIT` in the child shell before running the same verifier. It provisions V1, seeds it, and activates V2 in a separate disposable PostgreSQL instance. The four reproduction methods can be selected using `-Dtest=FixturePostgresTest#reviewP1*`. [Before-and-after ledger](../status/phase-4.1d-r.1.md)
+
+## Phase 4.1B.0 offline qualification verification
+
+Use the existing isolated fixture verifier from GMIE root to run the full suite. The new `IndianPublicationOfflineTest` exercises document-level field contracts with invented inputs. `FixturePostgresTest.syntheticIndianReleaseFactsRoundTripThroughTheReviewedJournal` independently exercises compatibility with the reviewed PostgreSQL journal and revision visibility. See [the acceptance ledger](../status/phase-4.1b.0.md) for executed counts, scope and unverified real-provider behavior.

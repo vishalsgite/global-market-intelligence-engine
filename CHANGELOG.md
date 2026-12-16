@@ -16,3 +16,5 @@
 - Added the Phase 4.1D causal revision visibility fix, PostgreSQL fixture journal, current authorization gates, bounded progress checkpoints, recovery witnesses and atomic local outbox preparation. The PostgreSQL path is opt-in and fixture-only.
 
 - Remediated the four Phase 4.1D independent-review findings under `GMIE-4.1D-IR-001`. Added V2 fixture retention proof, PostgreSQL expiry and commit checks, scoped replay floors, and authorized causal conflict metadata. The published V1 migration remains intact.
+
+- Qualified official documentation for RBI MPC and MoSPI headline CPI in Phase 4.1B.0. Added synthetic offline mapping and verified compatibility with the existing journal. Actual acquisition remains gated.
