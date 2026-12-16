@@ -1,0 +1,58 @@
+# Operations runbook
+
+Use JDK 21, Maven and Docker Desktop with Linux containers. Work from the GMIE project root. Inspect current listeners and Docker inventory before startup, then override a published port if needed. The foundation app works on its own in either app profile, subject to configuration checks.
+
+## Standalone development
+
+Set `GMIE_POSTGRES_PASSWORD` for Compose through a secure environment or a private GMIE-only `.env`. Keep that value for the named volume. Set alternate ports only if needed. Use the same values in the app environment when overriding Compose ports.
+
+```powershell
+docker compose --profile standalone config --quiet
+docker compose --profile standalone up -d --wait
+docker compose --profile standalone ps
+mvn -B -ntp verify
+java -jar target/gmie.jar --spring.profiles.active=local
+```
+
+| Component | Host binding | Container identity and storage |
+| --- | --- | --- |
+| Spring Boot (host default) | 127.0.0.1:18084 | Packaged jar, no infrastructure client |
+| PostgreSQL | 127.0.0.1:15484 → 5432 | `gmie-local-postgres-1`; `gmie-local_postgres-data`; local database/owner `gmie` |
+| Kafka KRaft | 127.0.0.1:19084 → 9092 | `gmie-local-kafka-1`; `gmie-local_kafka-data`; internal Kafka 29092 and controller 29093 |
+| Network | Compose bridge | `gmie-local_dev`; local plaintext broker isolated from existing platform networks |
+
+An explicit Compose project name changes the container, volume and network prefixes. Initial verification used `gmie` and a throwaway password. The default `gmie-local` uses separate volumes for owner-managed development.
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:18084/actuator/health
+Invoke-RestMethod http://127.0.0.1:18084/actuator/health/readiness
+Invoke-RestMethod http://127.0.0.1:18084/actuator/metrics
+Invoke-WebRequest -UseBasicParsing http://127.0.0.1:18084/actuator/prometheus
+docker compose --profile standalone exec -T postgres psql -U gmie -d gmie -tAc "select current_database(), current_user;"
+docker compose --profile standalone exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --list
+```
+
+Foundation readiness reports successful startup and lifecycle acceptance of traffic. Liveness reports the local lifecycle state. Infrastructure health, provider connectivity and freshness, processing readiness, analytics eligibility and downstream readiness require independent checks when those components exist. Compose checks broker and database availability independently. Confirm scrape output through a private Micrometer/Prometheus-compatible endpoint. Future metrics include age and gap buckets, ingest and queue timings, outbox lag, drops/quarantine and degraded states with bounded cardinality. Correlate via structured logs and use only approved operational sinks.
+
+To stop, use Ctrl+C for the host application and `docker compose --profile standalone stop` for GMIE services. Volumes remain. On unhealthy startup use `docker compose --profile standalone ps` and filtered GMIE logs. Check port conflicts, image availability, memory budgets, and PostgreSQL password/configuration. Restore the known local password configuration for persisted data and avoid volume resets. In Kafka, verify advertised addresses from the caller's network. Missing credentials for disabled external providers do not affect the app. A binding exception identifies invalid GMIE settings.
+
+## Shared platform
+
+Set `GMIE_KAFKA_BOOTSTRAP_SERVERS` and `GMIE_POSTGRES_JDBC_URL` with authorized GMIE descriptors, and start only the app. No Compose profile is needed.
+
+```powershell
+java -jar target/gmie.jar --spring.profiles.active=integration
+```
+
+GMIE validates exclusive profile selection, matching infrastructure mode and endpoint syntax without connecting. Production credentials, TLS, Kafka ACLs and ownership, database permissions, and environment topology must be reconciled first. Keep deployment separately authorized, even when infrastructure is shared.
+
+## Application image
+
+```powershell
+mvn -B -ntp verify
+docker build --check .
+docker build -t gmie:phase-4.0a-r.1 .
+docker run --rm --name gmie-app -p 127.0.0.1:18084:18084 gmie:phase-4.0a-r.1 --spring.profiles.active=local
+```
+
+The image packages the verified jar and runs as a non-root user. For future connectivity inside the standalone network, container-side descriptors must reference service DNS and the internal Kafka listener. Host loopback within the app container addresses only that app container. Check operational and image versions in the [ADR](../architecture/adr/decisions.md). For a repeat of the 4.0A-R.1 verification, select a unique GMIE-only Compose project with fresh volumes and inspect existing containers, network ownership and port bindings before starting. The Kafka major version changed for this local fixture. Preserve old volumes and use a fresh project until an isolated upgrade has been separately qualified. Inspect broker log and KRaft metadata paths against volume mounts and query SHOW data_directory in the isolated PostgreSQL database. Verify fixture identities and consumer positions before and after restarting only owned containers. The [closure report](../status/phase-4.0a-r.1.md) records actual outcomes and the Docker backend recovery procedure.

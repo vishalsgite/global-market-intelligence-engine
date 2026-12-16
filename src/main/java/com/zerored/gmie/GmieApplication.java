@@ -1,0 +1,40 @@
+package com.zerored.gmie;
+
+import com.zerored.gmie.config.GmieProperties;
+import com.zerored.gmie.config.GmieProperties.Mode;
+import org.springframework.beans.factory.config.BeanFactoryPostProcessor;
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.context.annotation.Bean;
+import org.springframework.core.env.Environment;
+
+@SpringBootApplication
+@EnableConfigurationProperties(GmieProperties.class)
+public class GmieApplication {
+
+    public static void main(String[] args) {
+        SpringApplication.run(GmieApplication.class, args);
+    }
+
+    @Bean
+    static BeanFactoryPostProcessor deploymentProfileGuard(Environment environment) {
+        return beanFactory -> {
+            boolean local = environment.matchesProfiles("local");
+            boolean integration = environment.matchesProfiles("integration");
+            if (local && integration) {
+                throw new IllegalStateException("GMIE profiles local and integration are mutually exclusive");
+            }
+
+            Mode expected = Mode.FOUNDATION;
+            if (local) {
+                expected = Mode.STANDALONE;
+            } else if (integration) {
+                expected = Mode.SHARED;
+            }
+            if (!expected.name().equalsIgnoreCase(environment.getProperty("gmie.infrastructure.mode"))) {
+                throw new IllegalStateException("GMIE infrastructure mode must match the selected profile: " + expected);
+            }
+        };
+    }
+}

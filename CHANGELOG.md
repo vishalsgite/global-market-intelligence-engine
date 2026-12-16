@@ -1,0 +1,8 @@
+# Changelog
+
+## 0.1.0-SNAPSHOT
+
+- Established the GMIE Phase 4.0A application, local Kafka/PostgreSQL infrastructure, shared-platform profile and baseline verification.
+- Recorded requirements, architecture, provider documentation, temporal semantics, research methodology, integration proposals and implementation gates.
+
+- Qualified the pinned standalone Docker stack, patched embedded Tomcat, and verified authenticated PostgreSQL and Kafka persistence using isolated fixtures in Phase 4.0A-R.1.

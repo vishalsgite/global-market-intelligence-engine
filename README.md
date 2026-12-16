@@ -1,0 +1,32 @@
+# Global Market Intelligence Engine
+
+GMIE is Zerored Service 4. It will qualify external evidence that may add predictive or risk information for NIFTY 50, configured NIFTY futures and configured NIFTY CE and PE contracts. India VIX remains S1-owned domestic context. External instruments supply context. The current deployment admits only NIFTY as the primary underlying.
+
+Phase 4.0A provides a Java 21 Spring Boot application with configuration validation, JSON logs, Actuator and optional isolated development infrastructure. All eight source families are disabled. See the [4.0A-R.1 closure report](docs/status/phase-4.0a-r.1.md) for current verification and open gates. The [4.0A-R review](docs/status/phase-4.0a-r.md) and [4.0A execution record](docs/status/phase-4.0a.md) preserve earlier evidence.
+
+```powershell
+mvn -B -ntp verify
+java -jar target/gmie.jar --spring.profiles.active=local
+```
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:18084/actuator/health
+Invoke-RestMethod http://127.0.0.1:18084/actuator/metrics
+```
+
+The local app starts without a broker or database. Use the [runbook](docs/operations/runbook.md) for Compose and shared-platform settings.
+
+| Read | Content |
+| --- | --- |
+| [Requirements](docs/requirements/requirements.md) | Scope, use cases and traceability |
+| [High-level design](docs/architecture/hld/design.md) | Platform context, operating modes and lanes |
+| [Low-level design](docs/architecture/lld/design.md) | Proposed components, state and recovery |
+| [Architecture decisions](docs/architecture/adr/decisions.md) | Versions, separation and design rationale |
+| [Provider registry](docs/data-providers/registry.md) | Eight qualification records and open gates |
+| [Temporal model](docs/temporal-model/point-in-time.md) | Availability, revisions and session rules |
+| [Financial taxonomy](docs/financial-research/taxonomy.md) and [methodology](docs/financial-research/methodology.md) | Event interpretation, evaluation and promotion |
+| [Logical contracts](docs/contracts/integration.md) | S1–S8 ownership and unverified assumptions |
+| [Operations](docs/operations/runbook.md) and [configuration](docs/operations/configuration.md) | Setup, troubleshooting and settings |
+| [Verification strategy](docs/testing/verification.md) | Baseline, future correctness and benchmarking |
+| [Roadmap](docs/roadmap/phases.md) | Bounded implementation phases |
+| [AGENTS.md](AGENTS.md) and [security](SECURITY.md) | Repository rules and security model |

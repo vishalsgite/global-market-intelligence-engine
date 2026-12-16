@@ -1,0 +1,5 @@
+gmie:
+  infrastructure:
+    mode: STANDALONE
+    kafka-bootstrap-servers: ${GMIE_KAFKA_BOOTSTRAP_SERVERS:127.0.0.1:${GMIE_KAFKA_PORT:19084}}
+    postgres-jdbc-url: ${GMIE_POSTGRES_JDBC_URL:jdbc:postgresql://127.0.0.1:${GMIE_POSTGRES_PORT:15484}/gmie}

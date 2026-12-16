@@ -1,0 +1,39 @@
+# Configuration
+
+Spring Boot binds `gmie.*` with Bean Validation and rejects unknown settings under that prefix. Environment variables replace the explicit placeholders shown below. Use either the local profile, the integration profile or the baseline mode. GMIE rejects concurrent local and integration profiles and a mode override inconsistent with the selected profile.
+
+| Implemented setting | Default and validation |
+| --- | --- |
+| `GMIE_BIND_ADDRESS`, `GMIE_HTTP_PORT` | Host loopback and 18084. Dockerfile sets container binding to 0.0.0.0; publish only loopback on the host. |
+| `gmie.underlying` | NIFTY, the only supported deployment underlying in 4.0A |
+| `gmie.enabled-providers` | Empty; all enablement attempts fail startup during this phase |
+| `gmie.forecast-minutes` | 1, 3, 5, 10, 15, 25. Must be an increasing nonempty subset without duplicates. This is a configuration baseline pending downstream confirmation. |
+| `gmie.research-windows` | Longer intraday, remaining session, next session open and one trading day. A nonempty set of known categories. Actual intervals and session rules await qualification. |
+| `gmie.infrastructure.mode` | FOUNDATION by default, STANDALONE with `local`, SHARED with `integration` |
+| `GMIE_KAFKA_BOOTSTRAP_SERVERS` | Local default loopback and `GMIE_KAFKA_PORT` (19084). Shared requires a comma-separated list of host:port endpoints. Bracket IPv6 literals. |
+| `GMIE_POSTGRES_JDBC_URL` | Local default database `gmie` on loopback and `GMIE_POSTGRES_PORT` (15484). Shared requires a PostgreSQL JDBC descriptor with a host, optional port, and explicit database name. A comma-separated host list is supported. Send no credentials or query parameters in this URL. |
+| `GMIE_POSTGRES_PASSWORD` | Local Compose bootstrap password. Supply before first start, retain securely for that volume. PostgreSQL refuses empty initialization. Spring does not bind this value. |
+| Logging and Actuator | Boot JSON logs using Logstash format; health, metrics and Prometheus only. Standard `logging.level.*` settings apply. |
+
+The app accepts inert infrastructure references. They have syntactic endpoint checks, including port range and an explicit PostgreSQL database name. There is currently no address reachability, authentication, database, broker or provider check in readiness. The other names in `.env.example` are placeholders. Spring does not load a Compose dotenv file automatically. Export only the variables needed by the selected process, and leave defaults unset rather than exporting empty values. `GMIE_POSTGRES_USERNAME`, `GMIE_UPSTOX_ANALYTICS_TOKEN` and `GMIE_FRED_API_KEY` are reserved for later qualification.
+
+## Proposed categories and validation
+
+These are design placeholders. Introduce concrete binding only when a component and its external contract are qualified. Leave all unresolved values unset.
+
+| Category | Future keys or values to qualify | Validation |
+| --- | --- | --- |
+| Provider identity and acquisition | source enablement, account secret reference, allowlisted endpoints and permissions, capabilities, external instrument assignments | Eight-source allowlist, explicit credential for enabled auth sources, approved HTTPS host/path and redirects, effective identity/currency/units/product and rights scope; hard failure for enabled misconfiguration |
+| Live and historical execution | operating mode, calendar/version, IANA timezone, scenario and research intervals, retention/archival policy | Separate ACLs and namespaces; bounded intervals; provable availability; retention permitted and consistent with mode and rights |
+| Provider scheduling and quality | polling intervals, quotas/burst budgets, request and total timeouts, retries, freshness, source health | Positive finite timeouts, retry limits, provider ceilings, workable cadence versus freshness, session and delay-aware validation |
+| Taxonomy and analytics | taxonomy revision, expectation policy, horizon mapping, research match/calibration policies | Versioned effective config, valid enumerations, no active new periods or inferred production weights; require approved evidence |
+| Worker and resource budgets | concurrency by lane, bounded queues, batch limits, CPU/memory, replay quota | Positive finite and cross-checked against provider and shared cluster budgets; isolated live/replay numerical/text pools |
+| Kafka and PostgreSQL | authentication, TLS, service role, schema, topic namespace, groups, retention/security quotas and migrations | Verify deployed versions, owned namespaces, writer/reader scopes, ACLs, transaction and migration behavior before readiness admits traffic |
+| Risk and forecasting gates | feature-group qualification reference, risk destination, publication permissions, expiry, fallback revision | Deny by default, explicit authorization, supported horizons and evidence references; never risk-publish from replay |
+| Monitoring and logging | level, endpoint exposure, private scrape route, alert configuration | Bounded metric labels, redact secrets, restricted operator access and no raw evidence payloads |
+
+No provider thresholds, numerical financial weights or feature promotion criteria are populated in runtime settings.
+
+## Standalone fixture authentication and readiness
+
+Fresh PostgreSQL volumes initialize TCP access with SCRAM-SHA-256, including loopback TCP inside the container. The Unix socket retains the official image's local authentication policy. Initialization options apply to new volumes. Preserve existing databases and verify their effective host rules separately. The bounded Kafka readiness check lists topics through the internal listener with its own small JVM heap. The host connection uses the separate advertised loopback listener.

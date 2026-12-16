@@ -1,0 +1,17 @@
+# Low-level design
+
+All components below are proposed. The implemented Java packages contain the entry point and validated foundation properties only.
+
+| Component | Logical interfaces and direction | Ownership and recovery |
+| --- | --- | --- |
+| Source registry and adapters | Registry resolves approved source, capability, instrument, policy and entitlement. An adapter acquires bounded batches of source envelopes. | Source cursor plus immutable versioned policy. A disabled source makes no network requests. Repeat reads must be safe. |
+| Evidence validation and journal | Acquired envelope goes through identity, timestamp, units, schema and rights validation. Journal returns committed evidence reference or quarantine disposition. | Preserve allowed provenance, hash and payload references. Transactionally record accepted prefix and defer cursor advance until disposition is durable. |
+| Canonical normalization | Source evidence produces observations and events using effective-dated mappings. | Provider-native facts stay intact. Link normalized values and transformations to the evidence revision. |
+| Context and assessment | Join event revision to scoped S1/S2 context and earlier expectation snapshots. Produce distinct severity, relevance, dimension and horizon assessments. | Version taxonomy, logic and parameters. Delayed reaction updates have later knowledge. Conflicts retain independent source lineages. |
+| Qualification and publication | Check producer authorization, source rights, feature and risk policy, expiry, partition and destination. Commit assessment plus outbox together. | Immutable publication IDs, bounded delivery retries, idempotent consumers, explicit replay routing and audit. Duplicate delivery is expected after interruption. |
+| Source health and operations | Emit lightweight gap, staleness, throttling and entitlement states plus aggregate metrics. | Coalesce repeated errors with bounded dimensions. Preserve last accepted point and distinguish missing or stale from zero. |
+| Historical runner | Read pinned vintages and references under replay policy and produce research artifacts and provenance manifest. | Deterministic virtual clock, stable tie-breaks, explicit missing coverage. Separate execution identity and queues. |
+
+Evidence transitions from observed to validated or quarantined, then to normalized and optionally assessed. Corrections append distinct revisions with predecessor links, and retractions append tombstones with reasons. A changed object at the same source URL is a new evidence revision. Retry unchanged delivery with the same idempotency key. Preserve separate provider identities for syndicated stories and link them to a shared canonical event when supported. Conflicting factual claims remain visible pending resolution.
+
+Qualification is independent of evidence state. Default to disabled. Guard against backlog flushing across stale cutoffs. Use per-source deadlines, jittered bounded retries for transient failures, explicit circuit breaking, no retry storm for auth errors, bounded queues and backpressure. A full queue stops scheduling within that lane. Preserve committed work and document coverage gaps. Poison payloads use a restricted quarantine with reason metadata rather than endless retries. Test restart between evidence, outbox and broker acknowledgements. Standalone single-node infrastructure is intended for development only.

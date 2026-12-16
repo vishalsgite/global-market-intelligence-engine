@@ -1,0 +1,60 @@
+name: gmie-local
+services:
+  postgres:
+    profiles: [standalone]
+    image: postgres:16-alpine@sha256:74da1b01945a2d0fa0970e7fdcb172e5b8efc45f87d0ead19be6f95f0c0e663d
+    environment:
+      POSTGRES_DB: gmie
+      POSTGRES_USER: gmie
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
+      POSTGRES_PASSWORD: ${GMIE_POSTGRES_PASSWORD:-}
+    ports:
+      - "127.0.0.1:${GMIE_POSTGRES_PORT:-15484}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    networks: [dev]
+    mem_limit: 512m
+    cpus: 1
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "gmie", "-d", "gmie", "-h", "127.0.0.1"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+  kafka:
+    profiles: [standalone]
+    image: apache/kafka:4.3.2@sha256:852a0d49fc4e656b022e7f23785411802c9a088c78a7c5e39f33969de9c227a7
+    environment:
+      KAFKA_NODE_ID: "1"
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:29093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT,HOST:PLAINTEXT
+      KAFKA_LISTENERS: INTERNAL://:29092,CONTROLLER://:29093,HOST://:9092
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:29092,HOST://127.0.0.1:${GMIE_KAFKA_PORT:-19084}
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_HEAP_OPTS: "-Xms256m -Xmx384m"
+    ports:
+      - "127.0.0.1:${GMIE_KAFKA_PORT:-19084}:9092"
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    networks: [dev]
+    mem_limit: 1g
+    cpus: 1
+    healthcheck:
+      test: ["CMD", "env", "KAFKA_HEAP_OPTS=-Xms32m -Xmx128m", "/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server", "kafka:29092", "--list"]
+      interval: 15s
+      timeout: 25s
+      retries: 6
+      start_period: 25s
+networks:
+  dev:
+    driver: bridge
+volumes:
+  postgres-data:
+  kafka-data:

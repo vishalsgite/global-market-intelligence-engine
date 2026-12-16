@@ -1,0 +1,5 @@
+gmie:
+  infrastructure:
+    mode: SHARED
+    kafka-bootstrap-servers: ${GMIE_KAFKA_BOOTSTRAP_SERVERS:}
+    postgres-jdbc-url: ${GMIE_POSTGRES_JDBC_URL:}
