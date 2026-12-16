@@ -34,3 +34,7 @@ No provider or business tests were implemented during 4.0C. Use the [provider fi
 | T5 cross-service and degraded operation | Authorized S1/S2 snapshots and corrections, shared lineage, unauthorized private data, S3 point-in-time joins, S5 feature masks and domestic-only fallback, S7 retraction if separately opted in. | Golden cut manifests and consumer acceptance. Source failure cannot stop S1/S2. Replay credentials physically disallow live publication. |
 | T6 research and incremental value | Clock proofs, chronological replay, placebo, exact rank of observation age, duplicate cluster, leakage checks, equivalence, support metrics and paired S3/S5/S8 evaluation by regime. | Locked preregistered evaluation and independent S8/owner review with observed performance. Fail publication of unverified models or evidence of unacceptable degradation. |
 | T7 workload and live qualification | Local synthetic and permitted measured rates, source burst, resource saturation, per-source queues, rights revocation, schema drift and graceful degradation. | GMIE-owned isolated quotas, query plans, queue/cutoff misses and cutoff witness timings. No upstream benchmarks. Qualify source-to-feature value, not only internal speed. |
+
+## Phase 4.1A executed evidence
+
+See the [Phase 4.1A status](../status/phase-4.1a.md) for test totals, command results, all twelve synthetic scenarios and requirement-to-test traceability. Results verify Java and in-memory fixture behavior. Real source rights, persistence and predictive accuracy remain separate qualification work.

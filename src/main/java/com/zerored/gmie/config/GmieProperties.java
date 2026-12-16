@@ -11,19 +11,27 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.DefaultValue;
 import org.springframework.validation.annotation.Validated;
 
 @Validated
 @ConfigurationProperties(prefix = "gmie", ignoreUnknownFields = false)
 public record GmieProperties(
         @NotNull Underlying underlying,
-        @NotNull @Size(max = 0, message = "providers must remain disabled in phase 4.0A")
+        @NotNull @Size(max = 0, message = "real providers must remain disabled in phase 4.1A")
         Set<Provider> enabledProviders,
         @NotEmpty List<Integer> forecastMinutes,
         @NotEmpty Set<ResearchWindow> researchWindows,
-        @NotNull @Valid Infrastructure infrastructure) {
+        @NotNull @Valid Infrastructure infrastructure,
+        @NotNull @Valid @DefaultValue FoundationSettings foundation) {
 
     private static final List<Integer> SUPPORTED_FORECAST_MINUTES = List.of(1, 3, 5, 10, 15, 25);
+
+    public GmieProperties {
+        enabledProviders = enabledProviders == null ? null : Set.copyOf(enabledProviders);
+        forecastMinutes = forecastMinutes == null ? null : List.copyOf(forecastMinutes);
+        researchWindows = researchWindows == null ? null : Set.copyOf(researchWindows);
+    }
 
     @AssertTrue(message = "forecast minutes must be a strictly increasing subset of 1, 3, 5, 10, 15, 25")
     public boolean isForecastConfigurationValid() {

@@ -36,3 +36,7 @@ The local app starts without a broker or database. Use the [runbook](docs/operat
 ## Phase 4.0C design review
 
 [Phase 4.0C report](docs/status/phase-4.0c.md) indexes market research, the proposed design and independent review gates. Start with [market behaviour and evidence](docs/financial-research/market-behaviour.md), [statistical methodology](docs/financial-research/methodology.md), [architecture diagrams](docs/architecture/diagrams/flows.md) and [implementation dependencies](docs/roadmap/phases.md). Provider and production implementation grants remain separate.
+
+## Phase 4.1A foundation
+
+The app now includes immutable provider discovery metadata and provider-neutral Java contracts for synthetic evidence processing. See the [implementation](docs/architecture/lld/ingestion-foundation.md), [test trace](docs/status/phase-4.1a.md) and [temporal rules](docs/temporal-model/point-in-time.md#41a-implemented-temporal-boundary). No provider connects at startup. Phase 4.1D requires separate authorization and independent implementation review.

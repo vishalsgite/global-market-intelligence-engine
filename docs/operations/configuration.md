@@ -6,7 +6,7 @@ Spring Boot binds `gmie.*` with Bean Validation and rejects unknown settings und
 | --- | --- |
 | `GMIE_BIND_ADDRESS`, `GMIE_HTTP_PORT` | Host loopback and 18084. Dockerfile sets container binding to 0.0.0.0; publish only loopback on the host. |
 | `gmie.underlying` | NIFTY, the only supported deployment underlying in 4.0A |
-| `gmie.enabled-providers` | Empty; all enablement attempts fail startup during this phase |
+| `gmie.enabled-providers` | Empty. All real provider enablement attempts fail startup. |
 | `gmie.forecast-minutes` | 1, 3, 5, 10, 15, 25. Must be an increasing nonempty subset without duplicates. This is a configuration baseline pending downstream confirmation. |
 | `gmie.research-windows` | Longer intraday, remaining session, next session open and one trading day. A nonempty set of known categories. Actual intervals and session rules await qualification. |
 | `gmie.infrastructure.mode` | FOUNDATION by default, STANDALONE with `local`, SHARED with `integration` |
@@ -45,3 +45,9 @@ The [provider configuration and verification blueprint](../data-providers/testin
 ## 4.0C proposed validation boundaries
 
 Future profiles declare source/dataset/purpose grants, typed selectors and effective mappings, dedicated live/replay identities, rate/deadline/budget knobs, role-specific timestamp precision/freshness and calendar revision, event expiry/supersession policy, research windows, dependency contract versions and S3 model capability. Validate at startup and policy changes that defaults deny, that rights and dataset scope and instruments agree, that configured timing roles and requested horizons fit consumer contracts, and that queued work cannot bypass a new policy. Make versions and activation approval reproducible. Event horizons, retained history, frequency and persistence are independent settings. Numerical model parameters require calibrated artifact evidence and owner approval, even when configured. No existing property or container setting changes in 4.0C.
+
+## Phase 4.1A discovery and synthetic boundary
+
+Under `gmie.foundation`, validated `datasets` entries carry provider family, unique dataset ID within that family, route, supported capabilities and observation categories, qualification, definition version and entitlement reference, and declared purpose/destination allowlists. A declared scope never creates a grant. Provider-level qualification ceilings and actual disablement remain enforced. The definition version is the schema discriminator used by the current fixture validator.
+
+The optional `roles` map declares maximum clock width and optional maximum observation age using durations. A current-market role requires an age cap. No production thresholds are populated. The development and integration profiles preserve the existing exclusivity and descriptor rules. `synthetic-processing-enabled=true` fails validation in every Spring profile. Controlled tests construct the fixture pipeline explicitly. All configuration collection values are defensively copied.

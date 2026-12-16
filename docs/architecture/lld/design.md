@@ -1,6 +1,6 @@
 # Proposed low-level module design
 
-The shipped Java source is the foundation entry point and validated properties. Names below are design candidates under `com.zerored.gmie`, not created classes or wire schemas. Keep dependencies explicit via immutable domain values and narrow ports. Use Java interfaces only for a boundary requiring substitution or isolation.
+The table summarizes the full design scope under `com.zerored.gmie`. Names are logical candidates and do not allocate wire schemas. See the implemented slice below. Keep dependencies explicit via immutable domain values and narrow ports. Use Java interfaces only for a boundary requiring substitution or isolation.
 
 | Package and proposed types | Inbound → outbound and config | State/concurrency, invariants and test seam |
 | --- | --- | --- |
@@ -19,3 +19,7 @@ The shipped Java source is the foundation entry point and validated properties. 
 Put JPA/JDBC, Kafka and provider transport behind owning package adapters when authorized. A modular monolith can use dedicated executors and transaction boundaries without cross-service database transactions. Use source reconnect or valid prefix resume, independent materialization checkpoints, reproducible derived assessment IDs and backpressure. Distinguish retryable network/429/5xx from terminal auth/contract/policy issues; quarantine reason and permitted reference rather than retain every rejected payload. Async data use must enforce policy again at assess, publish and replay. Readiness for optional sources stays separate from process/worker readiness.
 
 See [intelligence and lifecycle](intelligence.md), [storage and recovery](persistence.md), [contract](../../contracts/integration.md#proposed-40c-downstream-contract) and [qualification tests](../../testing/verification.md#40c-design-verification-plan).
+
+## Phase 4.1A implementation slice
+
+The table above describes the proposed full design. Use the [implemented 4.1A specification](ingestion-foundation.md) for actual classes and controls. The approved slice precedes durable journaling, external adapters, historical replay and publication.

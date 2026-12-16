@@ -8,3 +8,5 @@
 - Qualified the pinned standalone Docker stack, patched embedded Tomcat, and verified authenticated PostgreSQL and Kafka persistence using isolated fixtures in Phase 4.0A-R.1.
 
 - Documented Phase 4.0C market evidence, capability-aware architecture, immutable temporal contracts, statistical qualification and dependency gates for independent review.
+
+- Implemented the Phase 4.1A provider-neutral ingestion foundation, current scoped permission decisions, immutable observation and revision rules, conservative temporal eligibility and synthetic-only verification.

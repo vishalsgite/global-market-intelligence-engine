@@ -18,3 +18,7 @@ GMIE's remit excludes domestic market collection, pricing and Greeks, final feat
 | R08 | Reproducible event research and controlled activation | [Methodology](../financial-research/methodology.md), 4.6–4.7 | Eligible historical coverage, control windows, walk-forward, ablation and rollback drills |
 | R09 | Async interoperability, urgent evidence and domestic fallback | [Contracts](../contracts/integration.md), 4.0B and 4.6–4.7 | Owner-approved schemas, contract tests, S7 risk drills and S3/S5 fallback qualification |
 | R10 | Resource, rights and security isolation | [Runbook](../operations/runbook.md), [security](../../SECURITY.md), 4.1–4.7 | Local infra evidence, future quota, blast radius, failure and capacity tests |
+
+## Phase 4.1A foundation trace
+
+The [phase trace](../status/phase-4.1a.md#implementation-and-verification-trace) maps provider abstraction, entitlement, temporal precision, identity, quality, coverage, configuration and synthetic processing to classes and behavioral tests. At 4.1A, a positive result applies only to bounded synthetic evidence. No provider, prediction, publication or durable storage capability is granted by this phase.

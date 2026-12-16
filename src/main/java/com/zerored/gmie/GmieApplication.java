@@ -2,11 +2,13 @@ package com.zerored.gmie;
 
 import com.zerored.gmie.config.GmieProperties;
 import com.zerored.gmie.config.GmieProperties.Mode;
+import com.zerored.gmie.source.SourceCatalog;
 import org.springframework.beans.factory.config.BeanFactoryPostProcessor;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.core.env.Environment;
 
 @SpringBootApplication
@@ -15,6 +17,12 @@ public class GmieApplication {
 
     public static void main(String[] args) {
         SpringApplication.run(GmieApplication.class, args);
+    }
+
+    @Bean
+    @Lazy
+    SourceCatalog sourceCatalog(GmieProperties properties) {
+        return properties.foundation().catalog();
     }
 
     @Bean
