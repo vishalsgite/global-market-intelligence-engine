@@ -32,3 +32,7 @@ The local app starts without a broker or database. Use the [runbook](docs/operat
 | [Verification strategy](docs/testing/verification.md) | Baseline, future correctness and benchmarking |
 | [Roadmap](docs/roadmap/phases.md) | Bounded implementation phases |
 | [AGENTS.md](AGENTS.md) and [security](SECURITY.md) | Repository rules and security model |
+
+## Phase 4.0C design review
+
+[Phase 4.0C report](docs/status/phase-4.0c.md) indexes market research, the proposed design and independent review gates. Start with [market behaviour and evidence](docs/financial-research/market-behaviour.md), [statistical methodology](docs/financial-research/methodology.md), [architecture diagrams](docs/architecture/diagrams/flows.md) and [implementation dependencies](docs/roadmap/phases.md). Provider and production implementation grants remain separate.

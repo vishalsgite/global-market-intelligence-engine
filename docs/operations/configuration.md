@@ -41,3 +41,7 @@ Fresh PostgreSQL volumes initialize TCP access with SCRAM-SHA-256, including loo
 ## 4.0B research settings
 
 The [provider configuration and verification blueprint](../data-providers/testing.md) records future per-family settings, credential references, usage gates and unresolved values. No source settings are active.
+
+## 4.0C proposed validation boundaries
+
+Future profiles declare source/dataset/purpose grants, typed selectors and effective mappings, dedicated live/replay identities, rate/deadline/budget knobs, role-specific timestamp precision/freshness and calendar revision, event expiry/supersession policy, research windows, dependency contract versions and S3 model capability. Validate at startup and policy changes that defaults deny, that rights and dataset scope and instruments agree, that configured timing roles and requested horizons fit consumer contracts, and that queued work cannot bypass a new policy. Make versions and activation approval reproducible. Event horizons, retained history, frequency and persistence are independent settings. Numerical model parameters require calibrated artifact evidence and owner approval, even when configured. No existing property or container setting changes in 4.0C.
