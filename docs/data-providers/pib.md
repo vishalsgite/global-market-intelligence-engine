@@ -12,3 +12,15 @@
 | Runtime and open issues | No runtime testing. Confirm feed document bodies, correction practices, regions/languages, official publication semantics and rights. |
 
 **Proposed engineering decision.** Apply the [registry's shared acquisition, error and rights controls](registry.md#common-engineering-qualification). Keep the source disabled.
+
+## 4.0B release and rights evidence
+
+[PIB terms, Copyright Policy](https://www.pib.gov.in/ContentPage.aspx?lang=2&menuid=19&reg=48) are readable through the official terms link and allow accurate reuse with conditions, exclude third-party material and require attribution when published to others. This resolves discovery of reproduction terms. Systematic automation, non-display training and durable storage by artifact scope still need confirmation.
+
+| Operation or artifact | Record fields and meaning | Qualification |
+| --- | --- | --- |
+| Official RSS directory and press-feed GET | `ModId=6,Lang=1,Regid=1` are published feed selectors. Public feed body, content type, item requiredness, revision and time zone were inaccessible via the research tool. | **DOCUMENTED** feed discovery only. No supported REST, paging, rate or retry agreement established. |
+| [Archive view](https://www.pib.gov.in/allrelease.aspx?lang=1&reg=1) and [RoDTEP example](https://www.pib.gov.in/PressReleasePage.aspx?PRID=2318052&lang=1&reg=3) | `PRID` displayed release ID, ministry, headline, body, locality/byline, displayed posted time to minutes, language/region representations and linked original policy/attachment where present. The sample distinguishes posting from underlying notification and policy dates. | **OBSERVED** public document, no explicit offset in posted label, immutable update history and archive completeness unverified. Use document links for underlying authority. |
+| [Routine ministry publication](https://www.pib.gov.in/PressReleseDetailm.aspx?PRID=2350286&lang=1&reg=1) | Same release system contains ordinary notices. Visitor counters are display metadata, unrelated to market novelty. | No blanket market relevance for a ministry or title. Validate relationship to source notification, effective clauses, mirrors and translations. |
+
+**RESEARCH ONLY.** Future config may define permitted feed/region/language selectors, ministry scopes, licensed attachment rules, revision identity and timezone evidence. Do not assume translations independently corroborate a release.

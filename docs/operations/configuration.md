@@ -37,3 +37,7 @@ No provider thresholds, numerical financial weights or feature promotion criteri
 ## Standalone fixture authentication and readiness
 
 Fresh PostgreSQL volumes initialize TCP access with SCRAM-SHA-256, including loopback TCP inside the container. The Unix socket retains the official image's local authentication policy. Initialization options apply to new volumes. Preserve existing databases and verify their effective host rules separately. The bounded Kafka readiness check lists topics through the internal listener with its own small JVM heap. The host connection uses the separate advertised loopback listener.
+
+## 4.0B research settings
+
+The [provider configuration and verification blueprint](../data-providers/testing.md) records future per-family settings, credential references, usage gates and unresolved values. No source settings are active.

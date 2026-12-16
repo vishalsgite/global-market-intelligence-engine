@@ -80,3 +80,7 @@ The reviewed current MBDC service-boundary documents reserve forecasting to down
 2. Confirm which QFAE context could receive external read authority, how exact-expiry partial/stale/withdrawn states are exposed, and whether certified analytics are available at decision time. Decide how domestic evidence already used by S3 is attributed.
 3. Select shared Kafka and database ownership, licenses, deployed-version/client compatibility, ACLs, limits, consumer isolation, schema fixtures, delivery/recovery tests and absence behavior. Keep S1 and S2 progression independent of GMIE.
 4. Specify evidence and lineage delivery to S3/S7/S8, immutable availability semantics, expiration, domestic-only fallback qualification and owner-controlled activation. Leave final topic names, event schemas and thresholds open until review approval.
+
+### External-source boundaries carried from 4.0B
+
+The [source qualification report](../status/phase-4.0b.md) carries S1/S2 publication authority forward. No new integration is approved. For 4.0C, evaluate minimal S1 session/candle/correction context and approved S2 volatility/liquidity summaries for research controls and lineage. A slow or unavailable source must never block S1/S2. Keep temporally ineligible or private outputs unavailable to GMIE and keep domestic context distinct from external corroboration. Investigate release-time uncertainty, coverage gaps, no-consensus behavior and the domestic-only fallback.

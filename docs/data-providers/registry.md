@@ -1,32 +1,48 @@
-# Approved source registry
+# Approved external source catalogue
 
-Official-document review on 2026-12-16. This is a discovery and qualification register. All eight families are disabled in the app. No provider API, feed, entitlement, historical availability or runtime delay was tested by GMIE. Public documentation retrieval is documentation evidence.
+Research access on 2026-12-16. The phase covers eight source families; FRED and ALFRED share a family and preserve separate access/vintage semantics. Observe provider-specific scope and the [rights matrix](rights.md). All eight families remain disabled and no GMIE adapter exists. See [external requirements](../requirements/external-information.md), [feasibility](../financial-research/external-feasibility.md), [official evidence](evidence.md) and [phase report](../status/phase-4.0b.md).
 
-| Claim label | Meaning |
+| Evidence label | Interpretation |
 | --- | --- |
-| Officially documented | A linked official page describes the capability, field or policy |
-| Confirmed by actual runtime testing | Recorded execution of the named check, with date and evidence |
-| Proposed engineering decision | GMIE design pending relevant qualification |
-| Research hypothesis | Interpretation or incremental value that requires empirical testing |
-| Unverified | Documentation or permission is unresolved, or capability has yet to be measured |
-| Blocked | A known prerequisite such as a missing account, unreadable feed, or collection restriction prevents the planned check |
-| Deferred | Authorized later-phase work with open qualification criteria |
+| DOCUMENTED | Official reference or policy describes the named capability, restriction or field. |
+| OBSERVED | Public official artifact was visually inspected. Documentation examples fall under DOCUMENTED, and artifact inspection is separate from API execution. |
+| AUTHENTICATED-VERIFIED | Authorized credentialed test was actually executed. No such results exist in this phase. |
+| UNVERIFIED | Insufficient documentation, required contract detail, precision or measurement. |
+| BLOCKED | Specific authorization, access, technical or licensing prerequisite prevents verification or use. |
+| UNSUPPORTED | The reviewed mechanism lacks the needed field or capability. This is scoped to the named route. |
 
-| Source and document | Documented coverage | Account and rights | Open runtime gate |
-| --- | --- | --- | --- |
-| [Upstox](upstox.md) | Global master, quotes/candles, news, institutional APIs | Read-only Analytics Token unavailable. Private-use market data terms published; instrument and news rights need confirmation. | Entitlement, actual product identities, timestamps, cadence, historical depth |
-| [FRED / ALFRED](fred.md) | Nine series, vintage and release metadata | Account/key absent. API and individual series terms apply. | Timing, coverage of vintages and eligible uses by series |
-| [RBI](rbi.md) | MPC releases/calendar, notifications, liquidity and RSS discovery | Public discovery. RBI reproduction policy has conditions. | Actual feed bodies, operations and automated retention rights |
-| [SEBI](sebi.md) | Circulars, orders and releases with RSS discovery | Public discovery. Reproduction requires permission under policy. | Feed payload and effective-date/revision handling |
-| [NSE](nse.md) | Filings, circulars, downloadable reports, constituent reference | Public views are available. Systematic collection prohibited on website. | Approved distribution, license and effective-dated history |
-| [NSDL](nsdl.md) | FPI/DII report categories, archives and sector reporting | Pilot documentation visible. Primary pages inaccessible in review. | Production download mechanism, deadlines, revisions and rights |
-| [PIB](pib.md) | Government press releases and language/region feeds | Public discovery. Retention and ML rights unresolved. | Feed body, language deduplication, amendments and latency |
-| [MoSPI](mospi.md) | GDP, CPI, release calendars, revisions and statistical tables | Public discovery. Category-specific reuse conditions. | Data classifications, stable interface, availability and vintages |
+| Source family | Candidate scope | Disposition by use |
+| --- | --- | --- |
+| [Upstox Developer](upstox.md) | Global master, selected REST quotes and candles, status/calendar, WebSocket investigation, news, FII/DII. | CONDITIONALLY QUALIFIED selected global REST design inputs only. AUTHENTICATION BLOCKED for account verification; LICENSING BLOCKED for unsupported-by-agreement scopes; RESEARCH ONLY for limited instrument news and historical institutional details until qualified. |
+| [FRED and ALFRED](fred.md) | U.S. observations/releases and separate date-grain vintages. | RESEARCH ONLY for documentation and manual provenance discovery; LICENSING BLOCKED for intended automated ingestion, database retention or ML. TECHNICALLY UNSUITABLE as an intraday first-known/consensus feed. |
+| [RBI](rbi.md) | MPC, speeches, notifications, liquidity, DBIE and calendar. | RESEARCH ONLY, feed body/time/rights gaps; mature provenance for Indian monetary events. |
+| [SEBI](sebi.md) | Circulars, releases, orders, directives and amendments. | RESEARCH ONLY; LICENSING BLOCKED for automated archive pending clarification. |
+| [NSE](nse.md) | Corporate filings, notices, institutional reports, constituents; paid delivery options. | LICENSING BLOCKED for public-site automation. Paid daily corporate SFTP TECHNICALLY UNSUITABLE for immediate alerts; entitlement/other rights unresolved. |
+| [NSDL](nsdl.md) | Pilot FPI archive and reported basis differences. | RESEARCH ONLY; primary product mechanism and machine rights unverified. TECHNICALLY UNSUITABLE as live intraday flows. |
+| [PIB](pib.md) | Government economic and fiscal press releases. | RESEARCH ONLY; syndication and conditional reproduction do not establish pipeline entitlements. |
+| [MoSPI](mospi.md) | CPI/IIP/GDP, publication calendar, press notes, tables and documented legacy CPI API. | RESEARCH ONLY; Category A scope and programme access remain open. |
+
+## Qualification gates
+
+**Y** established for the current research scope, **P** partial, **U** unverified, **B** blocked, **X** inapplicable because supported access/entitlement does not exist for the intended path. These are evidence gates, independent of final approval. Compact group columns preserve individual positions.
+
+| Scope | G01 mechanism, G02 coverage, G03 account | G04 contract, G05 capacity, G06 clocks, G07 history | G08 automated, G09 retention/analysis, G10 ML, G11 cost | G12 risks, G13 horizon, G14 tests, G15 compliant research |
+| --- | --- | --- | --- | --- |
+| Upstox global REST | Y P P | P P P P | P P P P | Y Y Y Y |
+| Upstox socket/news/institutional | P P P | P P P P | U U U P | Y Y Y Y |
+| FRED API and ALFRED API | Y Y P | P P P P | B B B U | Y Y Y Y |
+| RBI documents/RSS/DBIE | P Y Y | P U P P | U U U U | Y Y Y Y |
+| SEBI releases/circulars/RSS | P Y Y | P U P P | U B U U | Y Y Y Y |
+| NSE public-site workflow | B Y Y | P X P P | B U U U | Y Y Y Y |
+| NSE licensed corporate delivery | Y P P | U U P U | P U U P | Y Y Y Y |
+| NSDL reports | P P P | P U U P | U U U U | Y Y Y Y |
+| PIB archive/RSS | P Y Y | P U P P | U P U P | Y Y Y Y |
+| MoSPI publications/catalogue and legacy API | Y Y P | P U P P | U P U P | Y Y Y Y |
+
+No route has approval for production adapter development. For timing and suitability insufficiencies, see [external feasibility](../financial-research/external-feasibility.md). External research methodology and architecture assessment can proceed offline with separate authorization.
 
 ## Common engineering qualification
 
-Before enablement, record endpoint- and instrument/series-specific authorization, response field matrix with required/optional/missing semantics, temporal evidence, all four usage rights (personal access, automated non-display, local retention, private research/ML), actual account and fee schedule including exchange charges, upstream rights, fixture and runtime outcomes. Capture documented and observed values distinctly. Leave unanswered fields unresolved. Review changes to policies as part of continued eligibility.
+Use validated per-source selectors and approved rate budgets; bound concurrency and retries below documented limits. Use conditional requests only when qualified. Observe Retry-After where provided; throttle with jitter, issue bounded transient retries for network failure or 5xx, stop on auth expiry/401/403 and escalate rights violations. Unpublished, unavailable, unauthorized, throttled, stale, incomplete and genuinely no new information require distinct status. Quarantine response/version shifts and preserve last eligible data with expiry and uncertainty.
 
-Use an owner-approved rate budget below applicable limits, bounded requests, conditional requests only when supported, and honor retry-after where present. Pause on authentication or entitlement failures, throttle with jitter and bounded retries for transient failures, and quarantine invalid or changed responses. Track measured publication-to-observation delay with precision and proof. Establish source-specific identities, preserve a revision for changed payloads, and verify rights before acquiring full text or retaining originals. Target INR 0 per month. No subscriptions have been initiated and no account-specific total has been verified. See [point-in-time rules](../temporal-model/point-in-time.md) and [security](../../SECURITY.md).
-
-Known coverage gaps include first-hand geopolitical events, direct FOMC decision releases, reliable pre-release consensus, long historical global quote histories, release minutes, and licensed historical NIFTY exposure. Route unsupported cases to explicit unknown or ineligible states.
+For public HTML/PDF/CSV/RSS records, the documented presence of a file or displayed field does not establish an API contract. Unless stated in the source record, GET/public view examples have no documented body, auth, required/optional parameters, syntax guarantees, compression, encoding, sort, page sizes, file limits, machine error or retry semantics. Rate, maintenance, status SLA and change notice may be unknown. Unverified field type/requiredness means future authorized fixtures and evidence are needed. Never probe a page via a reverse-engineered route. Cross-record identity distinguishes source observation, release, document version and canonical event; foreign market/U.S. sources remain context. No unqualified substitutes for gaps.

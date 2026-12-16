@@ -12,3 +12,16 @@
 | Runtime and open issues | No runtime testing. Confirm publication/availability semantics, rights, field contract and correction tracking. |
 
 **Proposed engineering decision.** Apply the [registry's shared acquisition, error and rights controls](registry.md#common-engineering-qualification). Keep the source disabled.
+
+## 4.0B document contract and legal clocks
+
+**RESEARCH ONLY** for official publications. **LICENSING BLOCKED** for any intended automated archive/non-display/ML until SEBI confirms rights. Account-free manual portal access is distinct from authorization for programme collection. No separate production REST or WebSocket contract established.
+
+| Record type | Observed fields or document semantics | Temporal rule |
+| --- | --- | --- |
+| Gazette/circular/order document | Document identifier where shown, issuing department, title, addressee, clause references, signed text, attachments and amendment references. [Commodity-derivatives circular example](https://www.sebi.gov.in/sebi_data/attachdocs/nov-2026/1794917100786.PDF#page=2) has a specific implementation clause. Numerical thresholds depend on the rule and instrument family. | Preserve displayed document date, effective date, compliance deadline and amendment/supersession separately. The commodity example demonstrates contract shape only. |
+| Press release | [Release 53/2026](https://www.sebi.gov.in/media-and-notifications/press-releases/sep-2026/sebi-to-review-settlement-price-methodology-for-derivative-contracts-in-the-light-of-cas-rollout_104260.html) documents review of derivatives settlement methodology. | A press release about review supplies no effective rule unless subsequent authoritative evidence does. |
+| Consultation | [Settlement consultation](https://www.sebi.gov.in/sebi_data/attachdocs/dec-2025/1764859538149.pdf) describes proposed changes and process. | Preserve proposal and adoption identities and link related evidence. |
+| RSS | Published `/sebirss.xml` GET maps to discovery of circulars, orders/rulings and press releases. | Exact time zone, time precision, GUID, history, source correction and feed ordering remain unverified. |
+
+Future config may include topic filters, canonical SEBI host/path, RSS and public document types, permitted retention and an amendment policy. Public views have no verified request/body/pagination/rate limits or stable machine fields. No live probe was executed.

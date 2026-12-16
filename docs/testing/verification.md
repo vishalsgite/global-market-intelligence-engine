@@ -16,3 +16,7 @@ The final embedded server logged completion of graceful shutdown when the test c
 ## 4.0A-R.1 isolated runtime evidence
 
 The [closure report](../status/phase-4.0a-r.1.md) records fresh Maven, Compose, container, persistence and security coverage separately. The fixtures use a generated GMIE-only PostgreSQL password and deterministic infrastructure test values. Runtime output and generated files remain ignored. The application has no infrastructure clients. A broker or database pass therefore establishes infrastructure behavior only.
+
+## 4.0B documentation verification
+
+The [phase report](../status/phase-4.0b.md) records the baseline and lightweight documentation checks. The [provider test blueprint](../data-providers/testing.md) reserves actual private fixtures, access checks and measured timing for approved later qualification.

@@ -14,12 +14,10 @@ Each phase requires explicit scope approval. Phase completion advances the evide
 | 4.6 Historical research and integration | Eligible history, as-of reconstruction, deterministic replay, event research, S1/S2 context and S3/S7/S8 shadow delivery under verified contracts | No leakage, no production replay alerts, reproducible manifests and shadow consumer confirmation |
 | 4.7 Qualification and production readiness | Authorized live access, data/temporal/recovery/integration tests, measured benchmarks, out-of-sample and ablation, controlled feature activation | S3/S5/S8 forecast approval, independent S7 risk approval if applicable, operations and rollback signoff |
 
-## 4.0B entry criteria
+## Foundation and 4.0B review gates
 
-1. Obtain owner authorization and an explicit review disposition for 4.0A-R.1, including the local commit and independent reviewer access.
-2. Complete the outstanding independent isolated Docker runtime checks for build, non-root filesystem behavior, readiness, graceful stop and effective Kafka/PostgreSQL data directories in a separate GMIE-only project on an available engine. Review patched image versions and digests and record any explicitly accepted residual limitations.
-3. Freeze the approved eight source families, NIFTY-only scope, six forecast horizons and complete separation of broader research horizons. Preserve the temporal and financial guardrails.
-4. Confirm 4.0B is evidence collection and contract/rights qualification. Record public documentation, data licensing for retention and research, entitlements, costs, qualified release clocks and permitted fixtures. Keep Upstox and FRED/ALFRED authenticated work deferred until owner-supplied accounts and approval are available. Do not require credentials for offline review.
-5. Carry proposed, deferred and unapproved platform interfaces into the later [4.0C architecture decisions](../contracts/integration.md#prompt-40c-decisions). Any new implementation awaits its own authorization.
+Local foundation verification and residual limitations are recorded in the [closure report](../status/phase-4.0a-r.1.md). Offline source research and later production implementation have separate authorization and evidence gates.
 
-See the [4.0A-R.1 closure report](../status/phase-4.0a-r.1.md) for current entry status and [4.0A-R evidence](../status/phase-4.0a-r.md) for the prior verification baseline.
+## 4.0C prerequisites
+
+The [4.0B report](../status/phase-4.0b.md) documents the authorized offline research. Its evidence does not close publication, independent review, full vulnerability scan, rights or authenticated account gates. The [4.0A-R.1 report](../status/phase-4.0a-r.1.md) records local Docker qualification, which does not need repeating for docs-only changes. For 4.0C, obtain separate owner authorization and independent review disposition, settle the research and integration questions in the [4.0B report](../status/phase-4.0b.md#40c-review-prerequisites), and carry each blocked route forward disabled.
