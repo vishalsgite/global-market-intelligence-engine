@@ -29,6 +29,7 @@ public final class EvidenceValidator {
 
         public Observation observation() { return observation; }
         public Entitlement.Decision fingerprintPermission() { return fingerprintPermission; }
+        public String assertionFingerprint() { return assertionFingerprint; }
         String contentFingerprint() { return contentFingerprint; }
         public boolean sameAssertion(QualifiedRevision other) {
             return observation.claim().revision().equals(other.observation.claim().revision())

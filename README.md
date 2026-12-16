@@ -40,3 +40,7 @@ The local app starts without a broker or database. Use the [runbook](docs/operat
 ## Phase 4.1A foundation
 
 The app now includes immutable provider discovery metadata and provider-neutral Java contracts for synthetic evidence processing. See the [implementation](docs/architecture/lld/ingestion-foundation.md), [test trace](docs/status/phase-4.1a.md) and [temporal rules](docs/temporal-model/point-in-time.md#41a-implemented-temporal-boundary). No provider connects at startup. Phase 4.1D requires separate authorization and independent implementation review.
+
+## Phase 4.1D isolated PostgreSQL evidence
+
+Database persistence is disabled by default. Phase 4.1D adds an explicitly authorized, synthetic-only journal, revision views, checkpoints and a transactional outbox repository. Run the reproducible fixture verifier with `powershell -NoProfile -File scripts/verify-phase-4.1d.ps1 -Offline` once Maven dependencies are cached and the pinned PostgreSQL image is present. Review the [storage contract](docs/architecture/lld/phase-4.1d-storage.md), [configuration](docs/operations/configuration.md#phase-41d-postgresql-fixture) and [verification evidence](docs/status/phase-4.1d.md). Provider adapters and an actual publication relay remain deferred.

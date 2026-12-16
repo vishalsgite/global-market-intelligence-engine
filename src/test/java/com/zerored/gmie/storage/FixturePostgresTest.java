@@ -1,0 +1,618 @@
+package com.zerored.gmie.storage;
+
+import static com.zerored.gmie.storage.FixtureJournal.Outcome.*;
+import static com.zerored.gmie.storage.FixtureJournal.Progress.*;
+import static com.zerored.gmie.storage.JournalRequest.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+import com.zerored.gmie.evidence.Eligibility;
+import com.zerored.gmie.evidence.Observation;
+import com.zerored.gmie.evidence.ObservationIdentity;
+import com.zerored.gmie.policy.Entitlement;
+import com.zerored.gmie.policy.Entitlement.Destination;
+import com.zerored.gmie.policy.Entitlement.Operation;
+import com.zerored.gmie.source.SourceCatalog.*;
+import com.zerored.gmie.temporal.TemporalEvidence;
+import com.zerored.gmie.temporal.TemporalEvidence.*;
+import java.math.BigDecimal;
+import java.net.ServerSocket;
+import java.sql.DriverManager;
+import java.sql.SQLException;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.EnumMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+
+/** Invented fixture evidence, exact fixture grants and an actual isolated PostgreSQL 16 process. */
+@EnabledIfSystemProperty(named = "gmie.fixture.it", matches = "true")
+class FixturePostgresTest {
+    private static final Duration RETENTION = Duration.ofMinutes(15);
+    private static final Entitlement.Evidence TRUST = new Entitlement.Evidence("invented-authority", "v1", "fixture-only");
+    private static final ProviderId PROVIDER = new ProviderId(Family.SYNTHETIC, "synthetic-db-fixture");
+    private static FixtureDatabase.Settings configuration;
+    private static FixtureDatabase.Session session;
+
+    @BeforeAll
+    static void migrateRealFixture() {
+        configuration = new FixtureDatabase.Settings(true, Integer.parseInt(System.getenv("GMIE_FIXTURE_IT_PORT")),
+                UUID.fromString(System.getenv("GMIE_FIXTURE_IT_INSTANCE")), System.getenv("GMIE_FIXTURE_IT_MIGRATOR"),
+                System.getenv("GMIE_FIXTURE_IT_RUNTIME"), 32, 5000, RETENTION, 3);
+        session = FixtureDatabase.activate(configuration);
+    }
+
+    @Test
+    void reproducibleMigrationsFenceAndPermissions() throws Exception {
+        assertNotNull(FixtureDatabase.activate(configuration));
+        assertEquals(1, scalar("SELECT count(*) FROM gmie_fixture.flyway_schema_history WHERE version='1' AND success"));
+        assertEquals(16, scalar("SELECT current_setting('server_version_num')::integer / 10000"));
+        assertThrows(FixtureDatabase.StorageUnavailable.class, () -> FixtureDatabase.activate(settings(
+                configuration.port(), UUID.randomUUID(), RETENTION)));
+        try (var connection = database(); var command = connection.createStatement()) {
+            assertEquals("42501", assertThrows(SQLException.class,
+                    () -> command.execute("DELETE FROM gmie_fixture.evidence")).getSQLState());
+            assertEquals("42501", assertThrows(SQLException.class,
+                    () -> command.execute("UPDATE gmie_fixture.evidence SET provider='synthetic-denied'")).getSQLState());
+            assertEquals("42501", assertThrows(SQLException.class,
+                    () -> command.execute("CREATE TABLE gmie_fixture.forbidden(ignored int)")).getSQLState());
+        }
+        try (var port = new ServerSocket(0)) {
+            assertThrows(FixtureDatabase.StorageUnavailable.class, () -> FixtureDatabase.activate(settings(
+                    port.getLocalPort(), configuration.instance(), RETENTION)));
+        }
+    }
+
+    @Test
+    void insertsOnceAndPreservesExactDecimalAndKnowledgeCutAcrossRestart() throws Exception {
+        var fixture = new Fixture("restart");
+        var original = fixture.original("economic");
+        assertEquals(QUALIFIED, fixture.journal.append(fixture.policy(), original).outcome());
+        var coincident = fixture.query(original, fixture.clock.instant());
+        assertEquals(FixtureJournal.QueryStatus.NOT_FOUND, fixture.journal.asOf(fixture.policy(), coincident).status());
+        var earlierCut = fixture.advance();
+        var accepted = fixture.journal.asOf(fixture.policy(), fixture.query(original, earlierCut));
+        assertEquals(original, accepted.observation().orElseThrow());
+        assertEquals(new BigDecimal("198724.123456789012300000"),
+                ((Observation.EconomicValue) accepted.observation().orElseThrow().value().orElseThrow()).value());
+        var restart = new FixtureJournal(FixtureDatabase.activate(configuration), fixture.clock);
+        assertEquals(accepted.observation(), restart.asOf(fixture.policy(), fixture.query(original, earlierCut)).observation());
+        assertEquals(DUPLICATE, restart.append(fixture.policy(), original).outcome());
+        assertEquals(1, fixture.countEvidence());
+        assertEquals(2, scalar("SELECT count(*) FROM gmie_fixture.disposition WHERE evidence_id IN "
+                + "(SELECT evidence_id FROM gmie_fixture.evidence WHERE dataset='restart')"));
+    }
+
+    @Test
+    void correctionWithdrawalAndCausalVisibilityReconstructHistoricalViews() {
+        var fixture = new Fixture("corrections");
+        var original = fixture.original("report");
+        fixture.journal.append(fixture.policy(), original);
+        var firstCut = fixture.advance();
+        var correction = fixture.revision(original, "correction", Observation.Change.CORRECTION, original.claim().revision());
+        correction = fixture.withPosition(correction, 11);
+        fixture.journal.append(fixture.policy(), correction);
+        var correctedCut = fixture.advance();
+        var historical = fixture.query(original, firstCut);
+        var causal = new AsOf(historical.subject(), new Cut(correctedCut, correctedCut, Mode.SYNTHETIC,
+                Use.KNOWN_CONTEXT, Optional.of(new Position("synthetic-order", 10))));
+        assertEquals(original, fixture.journal.asOf(fixture.policy(), causal).observation().orElseThrow());
+        assertEquals(correction, fixture.journal.asOf(fixture.policy(), fixture.query(original, correctedCut)).observation().orElseThrow());
+        var withdrawal = fixture.revision(original, "withdrawn", Observation.Change.WITHDRAWAL, correction.claim().revision());
+        assertEquals(WITHDRAWAL, fixture.journal.append(fixture.policy(), withdrawal).outcome());
+        var latest = fixture.advance();
+        var restart = new FixtureJournal(FixtureDatabase.activate(configuration), fixture.clock);
+        assertEquals(original, restart.asOf(fixture.policy(), historical).observation().orElseThrow());
+        assertEquals(correction, restart.asOf(fixture.policy(), fixture.query(original, correctedCut)).observation().orElseThrow());
+        assertEquals(FixtureJournal.QueryStatus.WITHHELD,
+                restart.asOf(fixture.policy(), fixture.query(original, latest)).status());
+    }
+
+    @Test
+    void outOfOrderReprintConflictsCyclesAndInvalidPredecessorsAreDurable() throws Exception {
+        var fixture = new Fixture("lineage");
+        var original = fixture.original("subject");
+        var correction = fixture.revision(original, "next", Observation.Change.REVISION, original.claim().revision());
+        assertEquals(WITHHELD, fixture.journal.append(fixture.policy(), correction).outcome());
+        var beforeParent = fixture.advance();
+        assertEquals(FixtureJournal.QueryStatus.WITHHELD,
+                fixture.journal.asOf(fixture.policy(), fixture.query(original, beforeParent)).status());
+        assertEquals(QUALIFIED, fixture.journal.append(fixture.policy(), original).outcome());
+        var reprint = fixture.revision(original, "report-again", Observation.Change.REPRINT, original.claim().revision());
+        assertEquals(REPRINT, fixture.journal.append(fixture.policy(), reprint).outcome());
+        var afterParent = fixture.advance();
+        assertEquals(correction, fixture.journal.asOf(fixture.policy(), fixture.query(original, afterParent)).observation().orElseThrow());
+        var conflicting = new Observation(correction.claim(), correction.category(), correction.role(),
+                Optional.of(new Observation.EconomicValue("invented-series", LocalDate.of(2025, 1, 1),
+                        BigDecimal.valueOf(2), Observation.Unit.PERCENT)), correction.temporal(), correction.provenance(),
+                correction.quality(), correction.coverage());
+        assertEquals(CONFLICT, fixture.journal.append(fixture.policy(), conflicting).outcome());
+        var afterConflict = fixture.advance();
+        assertEquals(correction, fixture.journal.asOf(fixture.policy(), fixture.query(original, afterParent)).observation().orElseThrow());
+        assertEquals(FixtureJournal.QueryStatus.WITHHELD,
+                fixture.journal.asOf(fixture.policy(), fixture.query(original, afterConflict)).status());
+        var cycle = fixture.original("cycle");
+        var a = fixture.revision(cycle, "a", Observation.Change.CORRECTION, fixture.ref("cycle", "b"));
+        var b = fixture.revision(cycle, "b", Observation.Change.CORRECTION, fixture.ref("cycle", "a"));
+        assertEquals(WITHHELD, fixture.journal.append(fixture.policy(), a).outcome());
+        assertEquals(CONFLICT, fixture.journal.append(fixture.policy(), b).outcome());
+        var cross = fixture.revision(cycle, "cross", Observation.Change.CORRECTION, original.claim().revision());
+        assertEquals(CONFLICT, fixture.journal.append(fixture.policy(), cross).outcome());
+        assertEquals(7, fixture.countEvidence());
+    }
+
+    @Test
+    void checkpointFaultsRollBackAndOrderedResumeUsesGenerationAndCas() throws Exception {
+        var fixture = new Fixture("checkpoint");
+        var start = fixture.checkpoint("part", new Ordered(0));
+        assertTrue(fixture.journal.openCheckpoint(fixture.policy(), start));
+        var first = fixture.original("first");
+        var second = fixture.original("second");
+        var batch = new Batch(start, new Ordered(2), List.of(new Delivery(first, Optional.of(new Ordered(1))),
+                new Delivery(second, Optional.of(new Ordered(2)))));
+        for (var boundary : List.of(FixtureJournal.Boundary.AFTER_JOURNAL, FixtureJournal.Boundary.BEFORE_CHECKPOINT)) {
+            var fault = fixture.withFault(boundary);
+            assertThrows(InjectedFailure.class, () -> fault.appendBatch(fixture.policy(), batch));
+            assertEquals(0, fixture.countEvidence());
+            assertEquals(start, fixture.journal.checkpoint(fixture.policy(), "part").orElseThrow());
+        }
+        var partialCount = new java.util.concurrent.atomic.AtomicInteger();
+        var partial = new FixtureJournal(session, fixture.clock, boundary -> {
+            if (boundary == FixtureJournal.Boundary.AFTER_JOURNAL && partialCount.incrementAndGet() == 2) {
+                throw new InjectedFailure();
+            }
+        });
+        assertThrows(InjectedFailure.class, () -> partial.appendBatch(fixture.policy(), batch));
+        assertEquals(0, fixture.countEvidence());
+        assertEquals(ADVANCED, fixture.journal.appendBatch(fixture.policy(), batch).progress());
+        var restart = new FixtureJournal(FixtureDatabase.activate(configuration), fixture.clock);
+        assertEquals(STALE_WRITER, restart.appendBatch(fixture.policy(), batch).progress());
+        assertEquals(2, fixture.countEvidence());
+        var saved = restart.checkpoint(fixture.policy(), "part").orElseThrow();
+        assertEquals(new Ordered(2), saved.cursor());
+        assertEquals(1, saved.version());
+        var stale = new Checkpoint("part", UUID.randomUUID(), 1, new Ordered(2));
+        assertEquals(STALE_WRITER, restart.appendBatch(fixture.policy(),
+                new Batch(stale, new Ordered(3), List.of(new Delivery(first, Optional.of(new Ordered(3)))))).progress());
+        assertEquals(INVALID_PROGRESS, restart.appendBatch(fixture.policy(),
+                new Batch(saved, new Ordered(5), List.of(new Delivery(first, Optional.of(new Ordered(5)))))).progress());
+        var resumed = restart.appendBatch(fixture.policy(),
+                new Batch(saved, new Ordered(3), List.of(new Delivery(first, Optional.of(new Ordered(3))))));
+        assertEquals(ADVANCED, resumed.progress());
+        assertEquals(DUPLICATE, resumed.dispositions().getFirst().outcome());
+    }
+
+    @Test
+    void opaqueAndPollingCursorsNeverAdvancePastUnresolvedEvidence() {
+        var fixture = new Fixture("watermarks");
+        var original = fixture.original("original");
+        var revision = fixture.revision(original, "waiting", Observation.Change.CORRECTION, original.claim().revision());
+        var opaque = fixture.checkpoint("opaque", new Opaque("invented-start"));
+        assertTrue(fixture.journal.openCheckpoint(fixture.policy(), opaque));
+        var batch = new Batch(opaque, new Opaque("invented-next"), List.of(new Delivery(revision)));
+        assertEquals(UNRESOLVED, fixture.journal.appendBatch(fixture.policy(), batch).progress());
+        assertEquals(opaque, fixture.journal.checkpoint(fixture.policy(), "opaque").orElseThrow());
+        assertEquals(UNRESOLVED, fixture.journal.appendBatch(fixture.policy(),
+                new Batch(opaque, new Opaque("invented-skip"), List.of(new Delivery(original)))).progress());
+        assertEquals(UNRESOLVED, fixture.journal.appendBatch(fixture.policy(),
+                new Batch(opaque, new Opaque("invented-next"), List.of(new Delivery(original)))).progress());
+        fixture.journal.append(fixture.policy(), original);
+        assertEquals(ADVANCED, fixture.journal.appendBatch(fixture.policy(), batch).progress());
+        var poll = fixture.checkpoint("poll", new Poll(fixture.clock.instant()));
+        assertTrue(fixture.journal.openCheckpoint(fixture.policy(), poll));
+        var then = fixture.advance();
+        var delivered = List.of(new Delivery(original));
+        assertEquals(INVALID_PROGRESS, fixture.journal.appendBatch(fixture.policy(),
+                new Batch(poll, new Poll(then.minusSeconds(20)), delivered)).progress());
+        assertEquals(ADVANCED, fixture.journal.appendBatch(fixture.policy(), new Batch(poll, new Poll(then), delivered)).progress());
+    }
+
+    @Test
+    void concurrentDeliveryAndCheckpointWritersAreIdempotent() throws Exception {
+        var fixture = new Fixture("concurrent");
+        var original = fixture.original("one");
+        var start = fixture.checkpoint("writer", new Ordered(0));
+        assertTrue(fixture.journal.openCheckpoint(fixture.policy(), start));
+        var batch = new Batch(start, new Ordered(1), List.of(new Delivery(original, Optional.of(new Ordered(1)))));
+        try (var executor = Executors.newFixedThreadPool(4)) {
+            var tasks = List.<Callable<FixtureJournal.Progress>>of(() -> fixture.journal.appendBatch(fixture.policy(), batch).progress(),
+                    () -> fixture.journal.appendBatch(fixture.policy(), batch).progress());
+            var writes = executor.invokeAll(tasks, 15, TimeUnit.SECONDS);
+            assertEquals(Set.of(ADVANCED, STALE_WRITER), Set.of(writes.get(0).get(), writes.get(1).get()));
+            var duplicates = executor.invokeAll(java.util.Collections.nCopies(4,
+                    () -> fixture.journal.append(fixture.policy(), original).outcome()), 15, TimeUnit.SECONDS);
+            for (var duplicate : duplicates) {
+                assertEquals(DUPLICATE, duplicate.get());
+            }
+        }
+        assertEquals(1, fixture.countEvidence());
+    }
+
+    @Test
+    void deniesRetentionWithoutRecordingRestrictedIdentifiersAndRechecksCurrentRights() throws Exception {
+        var fixture = new Fixture("authority");
+        var original = fixture.original("restricted-invented-identity");
+        assertEquals(RETENTION_PROHIBITED, fixture.journal.append(fixture.policy(Operation.NORMALIZED_RETENTION), original).outcome());
+        assertEquals(0, fixture.countEvidence());
+        assertTrue(scalar("SELECT count(*) FROM gmie_fixture.anonymous_disposition WHERE outcome='RETENTION_PROHIBITED'") > 0);
+        assertEquals(FixtureJournal.Outcome.UNAUTHORIZED, fixture.journal.append(fixture.policy(Operation.FINGERPRINT), original).outcome());
+        assertEquals(QUALIFIED, fixture.journal.append(fixture.policy(), original).outcome());
+        var query = fixture.query(original, fixture.advance());
+        assertEquals(FixtureJournal.QueryStatus.UNAUTHORIZED,
+                fixture.journal.asOf(fixture.policy(Operation.HISTORICAL_RETENTION), query).status());
+        assertEquals(FixtureJournal.QueryStatus.UNAUTHORIZED,
+                fixture.journal.asOf(fixture.policy(Operation.RESEARCH), query).status());
+        assertTrue(fixture.journal.outbox().prepare(fixture.policy(Operation.INTERNAL_PUBLISH), query, UUID.randomUUID()).isEmpty());
+        var policy = fixture.policy();
+        fixture.clock.move(fixture.clock.instant().plus(Duration.ofHours(3)));
+        assertEquals(FixtureJournal.QueryStatus.UNAUTHORIZED, fixture.journal.asOf(policy, query).status());
+    }
+
+    @Test
+    void outputAndOutboxAreAtomicAndRetriesSurviveRestart() throws Exception {
+        var fixture = new Fixture("outbox");
+        var original = fixture.original("publication");
+        fixture.journal.append(fixture.policy(), original);
+        var query = fixture.query(original, fixture.advance());
+        var owner = UUID.randomUUID();
+        var fault = fixture.withFault(FixtureJournal.Boundary.BETWEEN_OUTPUT_AND_OUTBOX);
+        assertThrows(InjectedFailure.class, () -> fault.outbox().prepare(fixture.policy(), query, owner));
+        assertEquals(0, fixture.countOutputs());
+        var first = fixture.journal.outbox().prepare(fixture.policy(), query, owner).orElseThrow();
+        assertEquals(1, fixture.countOutputs());
+        var restart = new FixtureJournal(FixtureDatabase.activate(configuration), fixture.clock).outbox();
+        assertEquals(first, restart.prepare(fixture.policy(), query, owner).orElseThrow());
+        assertTrue(restart.prepare(fixture.policy(), query, UUID.randomUUID()).isEmpty());
+        var retry = restart.recordFailure(fixture.policy(), first, FixtureOutbox.Failure.TEMPORARY,
+                Duration.ofSeconds(2)).orElseThrow();
+        assertEquals(FixtureOutbox.State.RETRY, retry.state());
+        var recovered = new FixtureJournal(FixtureDatabase.activate(configuration), fixture.clock).outbox();
+        assertEquals(retry, recovered.load(fixture.policy(), retry.publicationId(), owner).orElseThrow());
+        assertTrue(recovered.load(fixture.policy(), retry.publicationId(), UUID.randomUUID()).isEmpty());
+        assertTrue(restart.confirmFixtureAttempt(fixture.policy(), first).isEmpty());
+        assertTrue(restart.confirmFixtureAttempt(fixture.policy(), retry).isEmpty());
+        fixture.advance();
+        var second = restart.recordFailure(fixture.policy(), retry, FixtureOutbox.Failure.TEMPORARY,
+                Duration.ofSeconds(2)).orElseThrow();
+        fixture.advance();
+        var terminal = restart.recordFailure(fixture.policy(), second, FixtureOutbox.Failure.TEMPORARY,
+                Duration.ofSeconds(2)).orElseThrow();
+        assertEquals(FixtureOutbox.State.EXHAUSTED, terminal.state());
+        assertEquals(3, terminal.attempts());
+        assertTrue(restart.confirmFixtureAttempt(fixture.policy(), terminal).isEmpty());
+        assertEquals(1, fixture.countOutputs());
+    }
+
+    @Test
+    void cleanupRemovesExpiredSubjectAndItsProjections() throws Exception {
+        var fixture = new Fixture("cleanup");
+        var original = fixture.original("subject");
+        assertEquals(QUALIFIED, fixture.journal.append(fixture.policy(), original).outcome());
+        var ticket = fixture.journal.outbox().prepare(fixture.policy(), fixture.query(original, fixture.advance()),
+                UUID.randomUUID()).orElseThrow();
+        assertEquals(1, fixture.countOutputs());
+        try (var owner = DriverManager.getConnection("jdbc:postgresql://127.0.0.1:" + configuration.port() + "/gmie_fixture",
+                FixtureDatabase.MIGRATOR, configuration.migrationPassword());
+             var expire = owner.prepareStatement("UPDATE gmie_fixture.evidence SET expires_ns=0 WHERE logical_id=?")) {
+            // Move this disposable subject past server-time expiry without sleeping or weakening runtime permissions.
+            expire.setString(1, original.claim().revision().logicalId().key());
+            assertEquals(1, expire.executeUpdate());
+        }
+        assertTrue(fixture.journal.purgeExpired(256) >= 1);
+        assertEquals(0, fixture.countEvidence());
+        assertEquals(0, scalar("SELECT count(*) FROM gmie_fixture.eligible_output WHERE publication_id='" + ticket.publicationId() + "'"));
+        assertEquals(0, scalar("SELECT count(*) FROM gmie_fixture.outbox WHERE publication_id='" + ticket.publicationId() + "'"));
+    }
+
+    @Test
+    void reportsModerateSyntheticStorageGrowthAndPointInTimePlan() throws Exception {
+        var fixture = new Fixture("measurement");
+        var start = fixture.checkpoint("measurement", new Ordered(0));
+        fixture.journal.openCheckpoint(fixture.policy(), start);
+        long priorSize = scalar("SELECT pg_total_relation_size('gmie_fixture.evidence')");
+        var elapsed = System.nanoTime();
+        for (int block = 0; block < 3; block++) {
+            var rows = new ArrayList<Delivery>();
+            for (int i = 1; i <= 32; i++) {
+                int offset = block * 32 + i;
+                rows.add(new Delivery(fixture.original("invented-" + offset), Optional.of(new Ordered(offset))));
+            }
+            assertEquals(ADVANCED, fixture.journal.appendBatch(fixture.policy(),
+                    new Batch(start, new Ordered((block + 1) * 32L), rows)).progress());
+            start = fixture.journal.checkpoint(fixture.policy(), "measurement").orElseThrow();
+        }
+        long milliseconds = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - elapsed);
+        long delta = scalar("SELECT pg_total_relation_size('gmie_fixture.evidence')") - priorSize;
+        assertEquals(96, fixture.countEvidence());
+        var original = fixture.original("invented-48");
+        assertEquals(FixtureJournal.QueryStatus.ELIGIBLE,
+                fixture.journal.asOf(fixture.policy(), fixture.query(original, fixture.advance())).status());
+        System.out.printf("GMIE fixture measurement: 96 observations in %d ms, evidence relation growth %d bytes%n", milliseconds, delta);
+        try (var connection = database(); var statement = connection.prepareStatement("""
+                EXPLAIN (ANALYZE, BUFFERS)
+                SELECT e.evidence_id,e.source_evidence::text,e.assertion_fingerprint,e.expires_ns,v.observed_ns,
+                       min(e.expires_ns) OVER () AS subject_expiry
+                FROM gmie_fixture.evidence e LEFT JOIN gmie_fixture.visibility v USING(evidence_id)
+                WHERE e.provider=? AND e.dataset=? AND e.category=? AND e.logical_id=? ORDER BY e.evidence_id LIMIT 257
+                """)) {
+            statement.setString(1, PROVIDER.name());
+            statement.setString(2, fixture.dataset.name());
+            statement.setString(3, Category.ECONOMIC.name());
+            statement.setString(4, original.claim().revision().logicalId().key());
+            try (var result = statement.executeQuery()) {
+                while (result.next()) {
+                    System.out.println("GMIE fixture plan: " + result.getString(1));
+                }
+            }
+        }
+    }
+
+    @Test
+    void activatesThroughSpringAndRecoversACommittedRowWithoutBackdatingVisibility() throws Exception {
+        var fixture = new Fixture("visibility-recovery");
+        var original = fixture.original("recovery");
+        var interrupted = fixture.withFault(FixtureJournal.Boundary.AFTER_COMMIT_BEFORE_VISIBILITY);
+        assertThrows(InjectedFailure.class, () -> interrupted.append(fixture.policy(), original));
+        assertEquals(1, fixture.countEvidence());
+        var earlier = fixture.advance();
+        try (var context = new org.springframework.boot.builder.SpringApplicationBuilder(com.zerored.gmie.GmieApplication.class)
+                .web(org.springframework.boot.WebApplicationType.NONE)
+                .properties(Map.of("gmie-fixture.enabled", "true", "gmie-fixture.port", configuration.port(),
+                        "gmie-fixture.instance", configuration.instance().toString(),
+                        "gmie-fixture.migration-password", configuration.migrationPassword(),
+                        "gmie-fixture.runtime-password", configuration.runtimePassword(), "gmie-fixture.max-batch", "32",
+                        "gmie-fixture.statement-timeout-millis", "5000", "gmie-fixture.retention", "PT15M",
+                        "gmie-fixture.max-attempts", "3")).run()) {
+            assertNotNull(context.getBean(FixtureJournal.class));
+            var restart = new FixtureJournal(context.getBean(FixtureDatabase.Session.class), fixture.clock);
+            assertEquals(FixtureJournal.QueryStatus.NOT_FOUND, restart.asOf(fixture.policy(), fixture.query(original, earlier)).status());
+            fixture.advance();
+            assertEquals(1, restart.recoverVisibility(fixture.policy()));
+            assertEquals(0, restart.recoverVisibility(fixture.policy()));
+            assertEquals(FixtureJournal.QueryStatus.NOT_FOUND, restart.asOf(fixture.policy(), fixture.query(original, earlier)).status());
+            assertEquals(original, restart.asOf(fixture.policy(),
+                    fixture.query(original, fixture.advance())).observation().orElseThrow());
+        }
+    }
+
+    @Test
+    void exactWindowAndDateOnlyEvidenceRemainDistinctAfterStorage() {
+        var fixture = new Fixture("windows");
+        var source = fixture.original("window");
+        var when = fixture.clock.instant();
+        var valid = new Window(when.minusSeconds(30), when.plusSeconds(30));
+        var effective = new Window(when.plusSeconds(30), when.plusSeconds(60));
+        var time = new TemporalEvidence(source.temporal().clocks(), Optional.of(valid), Optional.of(effective));
+        var observation = new Observation(source.claim(), source.category(), source.role(), source.value(), time,
+                source.provenance(), source.quality(), source.coverage());
+        fixture.journal.append(fixture.policy(), observation);
+        var later = fixture.advance();
+        assertEquals(observation, fixture.journal.asOf(fixture.policy(),
+                fixture.query(observation, later)).observation().orElseThrow());
+        var validCut = new AsOf(source.claim().revision().logicalId(),
+                new Cut(later, when.minusSeconds(31), Mode.SYNTHETIC, Use.KNOWN_CONTEXT, Optional.empty()));
+        assertEquals(Reason.OUTSIDE_VALIDITY,
+                fixture.journal.asOf(fixture.policy(), validCut).decision().orElseThrow().temporal().orElseThrow().reason());
+        var effectiveCut = new AsOf(validCut.subject(),
+                new Cut(later, when, Mode.SYNTHETIC, Use.EFFECTIVE_STATE, Optional.empty()));
+        assertEquals(Reason.NOT_EFFECTIVE,
+                fixture.journal.asOf(fixture.policy(), effectiveCut).decision().orElseThrow().temporal().orElseThrow().reason());
+        var dates = fixture.original("dates");
+        var dateClocks = new EnumMap<Field, Stamp>(Field.class);
+        dateClocks.putAll(dates.temporal().clocks());
+        dateClocks.put(Field.SOURCE_PUBLICATION, Stamp.date(LocalDate.of(2025, 1, 1),
+                Optional.of(ZoneId.of("Asia/Kolkata")), Origin.SYNTHETIC, "invented-date"));
+        var dateOnly = new Observation(dates.claim(), dates.category(), dates.role(), dates.value(),
+                new TemporalEvidence(dateClocks, Optional.empty(), Optional.empty()), dates.provenance(),
+                dates.quality(), dates.coverage());
+        assertEquals(QUALIFIED, fixture.journal.append(fixture.policy(), dateOnly).outcome());
+        assertEquals(Reason.INSUFFICIENT_PRECISION,
+                fixture.journal.asOf(fixture.policy(), fixture.query(dateOnly, fixture.advance()))
+                        .decision().orElseThrow().temporal().orElseThrow().reason());
+    }
+
+    @Test
+    void migrationChecksumMismatchFailsBeforeApplicationServiceIsCreated() throws Exception {
+        try (var owner = DriverManager.getConnection("jdbc:postgresql://127.0.0.1:" + configuration.port() + "/gmie_fixture",
+                FixtureDatabase.MIGRATOR, configuration.migrationPassword());
+             var statement = owner.createStatement()) {
+            assertEquals(1, statement.executeUpdate("""
+                    UPDATE gmie_fixture.flyway_schema_history SET checksum=checksum # 1 WHERE version='1'
+                    """));
+            try {
+                assertThrows(FixtureDatabase.StorageUnavailable.class, () -> FixtureDatabase.activate(configuration));
+            } finally {
+                assertEquals(1, statement.executeUpdate("""
+                        UPDATE gmie_fixture.flyway_schema_history SET checksum=checksum # 1 WHERE version='1'
+                        """));
+            }
+        }
+        assertNotNull(FixtureDatabase.activate(configuration));
+    }
+
+    @Test
+    void malformedDelayedStaleAndUnsupportedReadingsPreserveDistinctQualityWithoutValues() throws Exception {
+        var fixture = new Fixture("quality");
+        var value = fixture.original("malformed");
+        for (var expected : Map.of(Observation.Coverage.STALE, Observation.Finding.STALE,
+                Observation.Coverage.NO_OBSERVATION_RECEIVED, Observation.Finding.MISSING,
+                Observation.Coverage.DATASET_UNSUPPORTED, Observation.Finding.UNSUPPORTED,
+                Observation.Coverage.DELAYED, Observation.Finding.PARTIAL).entrySet()) {
+            var noValue = new Observation(value.claim(), value.category(), value.role(), Optional.empty(), value.temporal(),
+                    value.provenance(), value.quality(), expected.getKey());
+            var result = fixture.journal.append(fixture.policy(), noValue);
+            assertEquals(INVALID, result.outcome());
+            assertEquals(expected.getKey(), result.coverage().orElseThrow());
+            assertTrue(result.quality().orElseThrow().findings().containsAll(
+                    Set.of(expected.getValue(), Observation.Finding.MISSING_VALUE)));
+        }
+        assertEquals(0, fixture.countEvidence());
+        assertEquals(4, scalar("SELECT count(*) FROM gmie_fixture.anonymous_disposition WHERE outcome='INVALID'"));
+    }
+
+    @Test
+    void incompatibleCategoriesForOneNativeIdentityBecomeVisibleConflictOnlyLater() {
+        var fixture = new Fixture("shape-conflict");
+        var economic = fixture.original("fixture-subject");
+        assertEquals(QUALIFIED, fixture.journal.append(fixture.policy(), economic).outcome());
+        var before = fixture.advance();
+        var altered = new Observation(economic.claim(), Category.PUBLICATION, Observation.Role.PUBLICATION_REFERENCE,
+                Optional.of(new Observation.PublicationReference("invented-reference")), economic.temporal(),
+                economic.provenance(), economic.quality(), economic.coverage());
+        assertEquals(CONFLICT, fixture.journal.append(fixture.policy(fixture.clock, null, Category.PUBLICATION), altered).outcome());
+        assertEquals(economic, fixture.journal.asOf(fixture.policy(), fixture.query(economic, before)).observation().orElseThrow());
+        assertEquals(FixtureJournal.QueryStatus.WITHHELD, fixture.journal.asOf(fixture.policy(),
+                fixture.query(economic, fixture.advance())).status());
+    }
+
+    private static FixtureDatabase.Settings settings(int port, UUID marker, Duration retention) {
+        return new FixtureDatabase.Settings(true, port, marker, configuration.migrationPassword(),
+                configuration.runtimePassword(), 32, 5000, retention, 3);
+    }
+
+    private static java.sql.Connection database() throws SQLException {
+        return DriverManager.getConnection("jdbc:postgresql://127.0.0.1:" + configuration.port() + "/gmie_fixture",
+                FixtureDatabase.RUNTIME, configuration.runtimePassword());
+    }
+
+    private static long scalar(String query) throws SQLException {
+        try (var connection = database(); var statement = connection.createStatement(); var result = statement.executeQuery(query)) {
+            assertTrue(result.next());
+            return result.getLong(1);
+        }
+    }
+
+    private static final class InjectedFailure extends RuntimeException { }
+
+    private static final class MutableClock extends Clock {
+        private volatile Instant instant;
+        MutableClock(Instant instant) { this.instant = instant; }
+        void move(Instant next) { instant = next; }
+        public Instant instant() { return instant; }
+        public ZoneId getZone() { return ZoneOffset.UTC; }
+        public Clock withZone(ZoneId zone) { return Clock.fixed(instant, zone); }
+    }
+
+    private static final class Fixture {
+        private final DatasetId dataset;
+        private final MutableClock clock = new MutableClock(Instant.now());
+        private final Instant created = clock.instant();
+        private final FixtureJournal journal = new FixtureJournal(session, clock);
+
+        Fixture(String id) { dataset = new DatasetId(PROVIDER, id); }
+
+        FixtureJournal withFault(FixtureJournal.Boundary target) {
+            return new FixtureJournal(session, clock, actual -> { if (actual == target) throw new InjectedFailure(); });
+        }
+
+        long countEvidence() throws SQLException {
+            return scalar("SELECT count(*) FROM gmie_fixture.evidence WHERE dataset='" + dataset.name() + "'");
+        }
+
+        long countOutputs() throws SQLException {
+            return scalar("SELECT count(*) FROM gmie_fixture.eligible_output q JOIN gmie_fixture.evidence e USING(evidence_id) "
+                    + "WHERE e.dataset='" + dataset.name() + "'");
+        }
+
+        Instant advance() { clock.move(clock.instant().plusSeconds(3)); return clock.instant(); }
+
+        Checkpoint checkpoint(String partition, Cursor cursor) {
+            return new Checkpoint(partition, UUID.randomUUID(), 0, cursor);
+        }
+
+        Policy policy() { return policy(clock, null); }
+        Policy policy(Operation excluded) { return policy(clock, excluded); }
+
+        Policy policy(Clock authClock, Operation excluded) {
+            return policy(authClock, excluded, Category.ECONOMIC);
+        }
+
+        Policy policy(Clock authClock, Operation excluded, Category category) {
+            var grants = new ArrayList<Entitlement.Grant>();
+            for (var entitlement : List.of(Map.entry(Operation.AUTO_ACQUIRE, Destination.IN_MEMORY),
+                    Map.entry(Operation.FINGERPRINT, Destination.IN_MEMORY), Map.entry(Operation.RESEARCH, Destination.IN_MEMORY),
+                    Map.entry(Operation.NORMALIZED_RETENTION, Destination.FIXTURE_STORAGE),
+                    Map.entry(Operation.HISTORICAL_RETENTION, Destination.FIXTURE_STORAGE),
+                    Map.entry(Operation.RESEARCH, Destination.FIXTURE_STORAGE),
+                    Map.entry(Operation.INTERNAL_PUBLISH, Destination.FIXTURE_STORAGE))) {
+                if (entitlement.getKey() == excluded) {
+                    continue;
+                }
+                var scope = new Entitlement.Scope(dataset, Route.IN_MEMORY, category.name(),
+                        Entitlement.Environment.SYNTHETIC, Entitlement.Purpose.FIXTURE, entitlement.getValue(),
+                        entitlement.getKey(), "invented-grant");
+                boolean retention = entitlement.getKey().boundary() == Entitlement.Boundary.OBSERVATION_RETENTION;
+                grants.add(new Entitlement.Grant("fixture-" + entitlement.getKey() + "-" + entitlement.getValue(), 1,
+                        scope, retention ? Entitlement.Effect.CONDITIONAL : Entitlement.Effect.ALLOW,
+                        created.minusSeconds(600), created.minusSeconds(600), created.plus(Duration.ofHours(1)), TRUST,
+                        retention ? List.of(new Entitlement.MaximumRetention(RETENTION)) : List.of()));
+            }
+            var definition = new Dataset(dataset, Route.IN_MEMORY, Set.of(Capability.SNAPSHOT),
+                    Set.of(category), Qualification.QUALIFIED, "invented-schema-v1", "invented-grant");
+            return new Policy(definition, category, new Entitlement(authClock, Set.of(TRUST), grants),
+                    Map.of(Observation.Role.MACRO_BACKGROUND, new Eligibility.RolePolicy(Duration.ZERO, Optional.empty())));
+        }
+
+        Observation.RevisionRef ref(String subject, String edition) {
+            return new Observation.RevisionRef(new ObservationIdentity.Scope(dataset, ObservationIdentity.Namespace.SYNTHETIC),
+                    subject, edition);
+        }
+
+        Observation original(String subject) {
+            var value = new Observation.EconomicValue("invented-series", LocalDate.of(2025, 1, 1),
+                    new BigDecimal("198724.123456789012300000"), Observation.Unit.PERCENT);
+            return new Observation(new Observation.Claim(ref(subject, "original"), Observation.Change.ORIGINAL,
+                    Optional.empty(), "invented"), Category.ECONOMIC, Observation.Role.MACRO_BACKGROUND, Optional.of(value),
+                    clocks(), Optional.of(new Observation.Provenance(Route.IN_MEMORY, Optional.of("invented-document"),
+                    "invented-schema-v1", "invented-qualification", Optional.of("invented-transform-v1"))),
+                    new Observation.Quality(Set.of()), Observation.Coverage.OBSERVED);
+        }
+
+        Observation revision(Observation original, String edition, Observation.Change change, Observation.RevisionRef parent) {
+            return new Observation(new Observation.Claim(ref(original.claim().revision().sourceObservation(), edition),
+                    change, Optional.of(parent), "invented-revision"), original.category(), original.role(),
+                    change == Observation.Change.WITHDRAWAL ? Optional.empty() : original.value(), clocks(),
+                    original.provenance(), original.quality(), original.coverage());
+        }
+
+        Observation withPosition(Observation observation, long offset) {
+            var temporal = observation.temporal();
+            var fields = new EnumMap<Field, Stamp>(Field.class);
+            fields.putAll(temporal.clocks());
+            var time = fields.get(Field.AVAILABILITY).bounds().orElseThrow().latest();
+            fields.put(Field.AVAILABILITY, Stamp.exact(time, Origin.SYNTHETIC, "ordered-invented",
+                    Optional.of(new Position("synthetic-order", offset))));
+            return new Observation(observation.claim(), observation.category(), observation.role(), observation.value(),
+                    new TemporalEvidence(fields, temporal.valid(), temporal.effective()), observation.provenance(),
+                    observation.quality(), observation.coverage());
+        }
+
+        private TemporalEvidence clocks() {
+            var at = clock.instant().minusSeconds(1);
+            var map = new EnumMap<Field, Stamp>(Field.class);
+            for (var field : List.of(Field.AVAILABILITY, Field.FIRST_OBSERVED, Field.RECEIPT, Field.FIRST_KNOWN,
+                    Field.QUALIFICATION, Field.SOURCE_PUBLICATION, Field.SOURCE_REVISION)) {
+                map.put(field, Stamp.exact(at, Origin.SYNTHETIC, "invented-clock"));
+            }
+            return new TemporalEvidence(map, Optional.empty(), Optional.empty());
+        }
+
+        AsOf query(Observation original, Instant at) {
+            return new AsOf(original.claim().revision().logicalId(), new Cut(at, at, Mode.SYNTHETIC,
+                    Use.KNOWN_CONTEXT, Optional.empty()));
+        }
+    }
+}

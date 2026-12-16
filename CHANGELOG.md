@@ -12,3 +12,5 @@
 - Implemented the Phase 4.1A provider-neutral ingestion foundation, current scoped permission decisions, immutable observation and revision rules, conservative temporal eligibility and synthetic-only verification.
 
 - Remediated independent Phase 4.1A findings on source-update cutoff enforcement, exact operation eligibility, and conflicting same-stream ordering. Added executable matrices and a 4.1D storage design handoff.
+
+- Added the Phase 4.1D causal revision visibility fix, PostgreSQL fixture journal, current authorization gates, bounded progress checkpoints, recovery witnesses and atomic local outbox preparation. The PostgreSQL path is opt-in and fixture-only.

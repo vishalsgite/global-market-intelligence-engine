@@ -37,3 +37,7 @@ The design gate was cleared under **GMIE-4.0C-IR-001** for the approved Phase 4.
 ## Phase 4.1A-R.1 remediation gate
 
 Independent review `GMIE-4.1A-IR-001` reproduced defects in source-update cutoff enforcement, operation authorization and contradictory causal ordering. The [remediation evidence](../status/phase-4.1a-r.1.md) is ready for independent re-review. Entry into 4.1D requires independent acceptance of the remediation and separate authorization, including GMIE storage and migration ownership, a revision and cursor contract, and isolated persistence and consumer-availability verification.
+
+## Phase 4.1D current review gate
+
+**GMIE-4.1A-R.1-IR-001** cleared bounded 4.1D entry at `ff84c5e424a2588af081623fc00f5dc923edc072` with a causal-revision regression prerequisite. See the [4.1D record](../status/phase-4.1d.md) and [storage contract](../architecture/lld/phase-4.1d-storage.md). Independent code, durability and architecture acceptance and separate authorization gate every subsequent implementation phase.

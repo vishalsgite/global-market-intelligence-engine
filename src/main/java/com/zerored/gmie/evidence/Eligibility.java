@@ -130,13 +130,12 @@ public final class Eligibility {
                 return result(Reason.HISTORY_UNRESOLVED, grant);
             }
             var clock = evidence.temporal().at(historicalCut, previousPolicy.maximumClockWidth());
-            switch (clock.reason()) {
-                case ELIGIBLE -> visible.add(previous);
-                case FUTURE -> unavailable.add(evidence.claim().revision());
-                case OUTSIDE_VALIDITY -> { }
-                default -> {
-                    return new Decision(Reason.HISTORY_UNRESOLVED, grant, Optional.of(clock), Optional.empty());
-                }
+            if (clock.eligible()) {
+                visible.add(previous);
+            } else if (evidence.temporal().knownUnavailable(clock, historicalCut)) {
+                unavailable.add(evidence.claim().revision());
+            } else if (clock.reason() != TemporalEvidence.Reason.OUTSIDE_VALIDITY) {
+                return new Decision(Reason.HISTORY_UNRESOLVED, grant, Optional.of(clock), Optional.empty());
             }
         }
         var revision = RevisionRules.evaluate(candidate, visible, unavailable);

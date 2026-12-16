@@ -16,7 +16,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
-/** Exact-scope policy snapshot. Phase 4.1A authorizes in-memory synthetic actions exclusively. */
+/** Exact-scope policy snapshot. Phase 4.1A authorizes synthetic actions exclusively. */
 public final class Entitlement {
     public enum Operation {
         AUTO_ACQUIRE(Boundary.ACQUISITION),
@@ -58,7 +58,7 @@ public final class Entitlement {
     }
     public enum Purpose { FIXTURE, RESEARCH, FORECAST, OPERATIONS }
     public enum Environment { SYNTHETIC, LIVE, HISTORICAL }
-    public enum Destination { IN_MEMORY, INTERNAL, EXTERNAL }
+    public enum Destination { IN_MEMORY, INTERNAL, EXTERNAL, FIXTURE_STORAGE }
     public enum Effect { ALLOW, CONDITIONAL, DENY, REVOKE }
     public enum Status { ALLOWED, ALLOWED_WITH_CONDITIONS, DENIED, UNKNOWN, EXPIRED, REVOKED, NOT_APPLICABLE }
     public enum Reason {
@@ -176,7 +176,7 @@ public final class Entitlement {
         var scope = request.scope();
         var now = clock.instant();
         if (!scope.dataset().provider().synthetic() || scope.route() != Route.IN_MEMORY
-                || scope.environment() != Environment.SYNTHETIC || scope.destination() != Destination.IN_MEMORY
+                || scope.environment() != Environment.SYNTHETIC || !syntheticDestinationAllowed(scope)
                 || scope.purpose() != Purpose.FIXTURE
                 || scope.operation().boundary() == Boundary.EXTERNAL_TRANSFER) {
             return decision(scope, now, Status.NOT_APPLICABLE, Reason.SYNTHETIC_FENCE, List.of());
@@ -230,6 +230,17 @@ public final class Entitlement {
         }
         return decision(scope, now, conditions.isEmpty() ? Status.ALLOWED : Status.ALLOWED_WITH_CONDITIONS,
                 Reason.MATCH, latest);
+    }
+
+    private static boolean syntheticDestinationAllowed(Scope scope) {
+        return switch (scope.destination()) {
+            case IN_MEMORY -> true;
+            case FIXTURE_STORAGE -> switch (scope.operation()) {
+                case NORMALIZED_RETENTION, HISTORICAL_RETENTION, RESEARCH, INTERNAL_PUBLISH -> true;
+                default -> false;
+            };
+            case INTERNAL, EXTERNAL -> false;
+        };
     }
 
     private static Decision decision(Scope scope, Instant now, Status status, Reason reason, List<Grant> evidence) {

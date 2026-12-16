@@ -32,3 +32,7 @@ These requirements apply to the current phase and every subsequent GMIE phase.
 ## Phase 4.1A implementation baseline
 
 Read the [4.1A evidence and review conditions](docs/status/phase-4.1a.md) and [implemented contracts](docs/architecture/lld/ingestion-foundation.md). Preserve independent current authorization, immutable identity, conservative consumer knowledge and explicit missingness. Synthetic evidence, grants and adapters are fenced from production. Do not begin 4.1D before independent 4.1A review and separate owner authorization. The owner explicitly approved public visibility for the existing GMIE GitHub repository. Verify that exact owner-approved destination and visibility before future pushes. Approval for this repository does not extend to other repositories or data.
+
+## Phase 4.1D fixture persistence
+
+Independent entry reference **GMIE-4.1A-R.1-IR-001** approved the bounded PostgreSQL fixture scope at `ff84c5e424a2588af081623fc00f5dc923edc072`. Read the [storage contract](docs/architecture/lld/phase-4.1d-storage.md) and [executed evidence](docs/status/phase-4.1d.md). Keep persistence opt-in and use the verifier's uniquely owned synthetic PostgreSQL resources. Preserve authorization boundaries and journal clocks. Independent acceptance of Phase 4.1D and separate owner authorization are required before subsequent implementation.

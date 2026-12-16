@@ -251,6 +251,20 @@ public record TemporalEvidence(Map<Field, Stamp> clocks, Optional<Window> valid,
         return new Decision(reason, reason == Reason.ELIGIBLE ? Optional.empty() : Optional.of(field));
     }
 
+    /** A known cutoff exclusion is safe to omit from a historical revision view. */
+    public boolean knownUnavailable(Decision rejection, Cut cut) {
+        if (rejection.field().isEmpty() || hasContradictoryClockOrder()) {
+            return false;
+        }
+        var stamp = clocks.get(rejection.field().orElseThrow());
+        return switch (rejection.reason()) {
+            case FUTURE -> stamp.bounds().orElseThrow().earliest().isAfter(cut.decisionAt());
+            case ORDER_NOT_BEFORE, ORDER_UNPROVEN ->
+                comparePositions(stamp.position(), cut.position()).filter(order -> order >= 0).isPresent();
+            default -> false;
+        };
+    }
+
     private boolean hasContradictoryClockOrder() {
         for (int i = 0; i < PROCESSING_ORDER.size(); i++) {
             var later = PROCESSING_ORDER.get(i);

@@ -48,7 +48,7 @@ public record FoundationSettings(
 
         Dataset definition() {
             if (provider == null || provider == Family.SYNTHETIC || purposes.contains(Purpose.FIXTURE)
-                    || destinations.contains(Destination.IN_MEMORY) || purposes.isEmpty() || destinations.isEmpty()) {
+                    || destinations.contains(Destination.IN_MEMORY) || destinations.contains(Destination.FIXTURE_STORAGE) || purposes.isEmpty() || destinations.isEmpty()) {
                 throw new IllegalArgumentException("Invalid configured dataset scope");
             }
             return new Dataset(new DatasetId(providerId(provider), id), route, capabilities, categories,

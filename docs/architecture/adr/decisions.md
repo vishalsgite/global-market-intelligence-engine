@@ -58,3 +58,7 @@ All entries await independent design review. Subsequent production work needs se
 ## Phase 4.1A reviewed subset
 
 Independent review reference **GMIE-4.0C-IR-001**, approved with conditions for 4.1A at `eb51e8df32fdce0007a060ce73ebf2e7c0d43d6b`. The [implementation record](../../status/phase-4.1a.md) traces IR-01 through IR-06. ADR-006's in-process boundaries, ADR-007's exact policy decision, ADR-008's immutable identity and conservative bounds, and ADR-010's factual eligibility/abstention are implemented for the synthetic slice. Historical execution under ADR-006, durable journal/outbox under ADR-009, upstream and downstream integration under ADR-011, and extraction research under ADR-012 remain deferred.
+
+## Phase 4.1D fixture subset
+
+ADR-007, ADR-008 and ADR-009 now have a fixture-only implementation under owner authorization and independent entry review **GMIE-4.1A-R.1-IR-001**. Exact fixture-storage grants, local post-commit visibility, the versioned journal, checkpoint CAS and output/outbox atomicity are specified in the [frozen contract](../lld/phase-4.1d-storage.md). Production persistence, delivery and consumer agreement remain separate decisions. Independent acceptance of the durability implementation is pending.

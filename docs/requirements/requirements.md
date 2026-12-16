@@ -26,3 +26,7 @@ The [phase trace](../status/phase-4.1a.md#implementation-and-verification-trace)
 ## Phase 4.1A-R.1 review trace
 
 `GMIE-4.1A-IR-001` adds regression and matrix evidence for R02, R07 and R10. The [remediation report](../status/phase-4.1a-r.1.md) records the three reproductions, their resolved behavior and the remaining 4.1D gates. See the [dependency-ordered roadmap](../roadmap/phases.md#dependency-ordered-implementation-prompts) for authorizations and exit criteria.
+
+## Phase 4.1D fixture trace
+
+The [4.1D evidence ledger](../status/phase-4.1d.md) maps R02, R07 and R10 to exact dataset retention, normalized evidence, known-as-of revision checks, checkpoint CAS and PostgreSQL failure-injection coverage. R09 and 4.3C streaming and downstream delivery remain independently gated. The [storage contract](../architecture/lld/phase-4.1d-storage.md) records boundaries cleared under GMIE-4.1A-R.1-IR-001.

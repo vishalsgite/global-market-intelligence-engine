@@ -51,3 +51,19 @@ Future profiles declare source/dataset/purpose grants, typed selectors and effec
 Under `gmie.foundation`, validated `datasets` entries carry provider family, unique dataset ID within that family, route, supported capabilities and observation categories, qualification, definition version and entitlement reference, and declared purpose/destination allowlists. A declared scope never creates a grant. Provider-level qualification ceilings and actual disablement remain enforced. The definition version is the schema discriminator used by the current fixture validator.
 
 The optional `roles` map declares maximum clock width and optional maximum observation age using durations. A current-market role requires an age cap. No production thresholds are populated. The development and integration profiles preserve the existing exclusivity and descriptor rules. `synthetic-processing-enabled=true` fails validation in every Spring profile. Controlled tests construct the fixture pipeline explicitly. All configuration collection values are defensively copied.
+
+## Phase 4.1D PostgreSQL fixture
+
+By default GMIE starts without database connectivity. The separate `gmie-fixture` namespace activates only when `enabled=true` and all values below are valid. The application generates a descriptor using `127.0.0.1`, the specified port and fixed database `gmie_fixture`. Local and integration infrastructure descriptors do not activate the journal.
+
+| Key under `gmie-fixture` | Required value |
+|---|---|
+| `enabled` | Explicit `true` for a disposable GMIE fixture. |
+| `port`, `instance` | Dynamically published loopback port and matching pre-provisioned fixture marker UUID. |
+| `migration-password`, `runtime-password` | Distinct generated fixture secrets, at least 24 characters, for the two fixed database roles. Pass in memory from a secure fixture runner. |
+| `max-batch` | 1–256 deliveries, 32 in qualification. |
+| `statement-timeout-millis` | 100–15,000 ms for database statements and locks, 5,000 ms in qualification. Connect and socket ceilings are separately fixed at 3 and 20 seconds. |
+| `retention` | Positive duration up to one day and within the evaluated grant. |
+| `max-attempts` | 1–10 synthetic outbox attempts, 3 in qualification. |
+
+The verifier provisions roles and marker, runs Maven and removes only its own labeled resources. It checks local PostgreSQL identity independently for migration and runtime. The fixture connection uses loopback and does not configure TLS. Use [the storage contract](../architecture/lld/phase-4.1d-storage.md) for authority, SQL permissions and cleanup.

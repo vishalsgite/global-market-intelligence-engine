@@ -42,3 +42,7 @@ See the [Phase 4.1A status](../status/phase-4.1a.md) for test totals, command re
 ## Phase 4.1A-R.1 independent-review regressions
 
 The same three `IndependentReviewRegressionTest` cases ran before and after the code edits. The [remediation record](../status/phase-4.1a-r.1.md) records both outcomes, the full Maven regression, the operation and clock matrices, and all original scenario results. Fixture evidence remains distinct from live or durable qualification.
+
+## Phase 4.1D PostgreSQL evidence
+
+Run `powershell -NoProfile -File scripts/verify-phase-4.1d.ps1 -Offline` to exercise Maven `clean verify` with PostgreSQL tests and a disposable, uniquely scoped PostgreSQL 16 fixture. Running Maven without the fixture switch exercises the non-database suite and intentionally skips the gated PostgreSQL group. See [the phase report](../status/phase-4.1d.md) for the result, failure injection, isolation and measurement.
