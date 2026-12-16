@@ -38,3 +38,7 @@ No provider or business tests were implemented during 4.0C. Use the [provider fi
 ## Phase 4.1A executed evidence
 
 See the [Phase 4.1A status](../status/phase-4.1a.md) for test totals, command results, all twelve synthetic scenarios and requirement-to-test traceability. Results verify Java and in-memory fixture behavior. Real source rights, persistence and predictive accuracy remain separate qualification work.
+
+## Phase 4.1A-R.1 independent-review regressions
+
+The same three `IndependentReviewRegressionTest` cases ran before and after the code edits. The [remediation record](../status/phase-4.1a-r.1.md) records both outcomes, the full Maven regression, the operation and clock matrices, and all original scenario results. Fixture evidence remains distinct from live or durable qualification.

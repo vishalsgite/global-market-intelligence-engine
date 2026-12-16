@@ -10,3 +10,5 @@
 - Documented Phase 4.0C market evidence, capability-aware architecture, immutable temporal contracts, statistical qualification and dependency gates for independent review.
 
 - Implemented the Phase 4.1A provider-neutral ingestion foundation, current scoped permission decisions, immutable observation and revision rules, conservative temporal eligibility and synthetic-only verification.
+
+- Remediated independent Phase 4.1A findings on source-update cutoff enforcement, exact operation eligibility, and conflicting same-stream ordering. Added executable matrices and a 4.1D storage design handoff.

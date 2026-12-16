@@ -20,8 +20,8 @@ import java.util.Optional;
 
 public final class Eligibility {
     public enum Reason {
-        ELIGIBLE, ENTITLEMENT_DENIED, SCOPE_MISMATCH, SOURCE_NOT_QUALIFIED, FUTURE_CUTOFF, POLICY_MISSING,
-        TEMPORAL, STALE, HISTORY_UNRESOLVED, REVISION
+        ELIGIBLE, UNSUPPORTED_OPERATION, SCHEDULE_ONLY, ENTITLEMENT_DENIED, SCOPE_MISMATCH, SOURCE_NOT_QUALIFIED,
+        FUTURE_CUTOFF, POLICY_MISSING, TEMPORAL, STALE, HISTORY_UNRESOLVED, REVISION
     }
 
     /** Age is measured from the oldest possible provider observation time. */
@@ -63,6 +63,9 @@ public final class Eligibility {
         var grant = entitlements.evaluate(request);
         var observation = candidate.observation();
         var scope = request.scope();
+        if (!scope.operation().boundary().acceptsObservationEligibility()) {
+            return result(Reason.UNSUPPORTED_OPERATION, grant);
+        }
         if (!grant.allowed()) {
             return result(Reason.ENTITLEMENT_DENIED, grant);
         }
@@ -76,6 +79,10 @@ public final class Eligibility {
         }
         if (cut.decisionAt().isAfter(grant.evaluatedAt())) {
             return result(Reason.FUTURE_CUTOFF, grant);
+        }
+
+        if (observation.category() == Category.SCHEDULE && cut.use() == TemporalEvidence.Use.EFFECTIVE_STATE) {
+            return result(Reason.SCHEDULE_ONLY, grant);
         }
 
         var policy = policies.get(observation.role());

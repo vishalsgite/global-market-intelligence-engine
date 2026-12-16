@@ -9,16 +9,20 @@ GMIE's remit excludes domestic market collection, pricing and Greeks, final feat
 | ID | Requirement | Design and future implementation | Test and acceptance evidence |
 | --- | --- | --- | --- |
 | R01 | Standalone identity, readiness, metrics, structured logs and validated NIFTY scope | [Architecture](../architecture/hld/design.md), foundation application and profiles | [Baseline verification](../status/phase-4.0a.md) |
-| R02 | Eight-source external data quality and acquisition rights | [Registry](../data-providers/registry.md), qualifications 4.0B and canonical evidence 4.1 | Official source records, allowed-use approval, real redacted fixtures, stale and outage tests |
-| R03 | Global quotes, currency, commodity, sessions and shocks | [Taxonomy](../financial-research/taxonomy.md), numerical lane 4.2 and context assessment 4.5 | Identity, units, freshness, gap, holiday and shock holdout fixtures |
-| R04 | Indian and global macro, scheduled surprises and regulatory changes | [Taxonomy](../financial-research/taxonomy.md), scheduled-event lane 4.3 | Dates and vintages, late and amended notices, policy-versus-value distinctions |
-| R05 | Institutional reports, corporate catalysts and effective exposure | [Taxonomy](../financial-research/taxonomy.md), 4.4 | Provisional versus final flow, aggregate scope, membership and exposure as of event |
-| R06 | Qualified financial text, novelty, relevance, impact and separate no-impact states | [Methodology](../financial-research/methodology.md), 4.5 | Labeled conflict/duplicate/stale fixtures, component uncertainty and held-out assessment |
-| R07 | Immutable availability, late correction and live/replay isolation | [Temporal model](../temporal-model/point-in-time.md), 4.1 and 4.6 | Deterministic manifests, known-as-of replay, rejection and publication fences |
-| R08 | Reproducible event research and controlled activation | [Methodology](../financial-research/methodology.md), 4.6–4.7 | Eligible historical coverage, control windows, walk-forward, ablation and rollback drills |
-| R09 | Async interoperability, urgent evidence and domestic fallback | [Contracts](../contracts/integration.md), 4.0B and 4.6–4.7 | Owner-approved schemas, contract tests, S7 risk drills and S3/S5 fallback qualification |
-| R10 | Resource, rights and security isolation | [Runbook](../operations/runbook.md), [security](../../SECURITY.md), 4.1–4.7 | Local infra evidence, future quota, blast radius, failure and capacity tests |
+| R02 | Eight-source external data quality and acquisition rights | [Registry](../data-providers/registry.md), 4.0B qualification, 4.1A-R.1 policy gates, 4.1B/4.1C acquisition and 4.1D evidence journal | Official source records, allowed-use approval, real redacted fixtures, stale and outage tests |
+| R03 | Global quotes, currency, commodity, sessions and shocks | [Taxonomy](../financial-research/taxonomy.md), 4.1C global adapters and 4.2C/4.2D context and impact research | Identity, units, freshness, gap, holiday and shock holdout fixtures |
+| R04 | Indian and global macro, scheduled surprises and regulatory changes | [Taxonomy](../financial-research/taxonomy.md), 4.1B Indian adapters and 4.2A/4.2B event classification and surprise | Dates and vintages, late and amended notices, policy-versus-value distinctions |
+| R05 | Institutional reports, corporate catalysts and effective exposure | [Taxonomy](../financial-research/taxonomy.md), 4.1B/4.2A/4.2C and 4.3A historical exposure | Provisional versus final flow, aggregate scope, membership and exposure as of event |
+| R06 | Qualified financial text, novelty, relevance, impact and separate no-impact states | [Methodology](../financial-research/methodology.md), 4.2A–4.2D and 4.3B | Labeled conflict/duplicate/stale fixtures, component uncertainty and held-out assessment |
+| R07 | Immutable availability, late correction and live/replay isolation | [Temporal model](../temporal-model/point-in-time.md), 4.1A-R.1, 4.1D and 4.3A | Deterministic manifests, known-as-of replay, rejection and publication fences |
+| R08 | Reproducible event research and controlled activation | [Methodology](../financial-research/methodology.md), 4.3A/4.3B and 4.4B | Eligible historical coverage, control windows, walk-forward, ablation and rollback drills |
+| R09 | Async interoperability, urgent evidence and domestic fallback | [Contracts](../contracts/integration.md), 4.0B, 4.3C and 4.4B | Owner-approved schemas, contract tests, S7 risk drills and S3/S5 fallback qualification |
+| R10 | Resource, rights and security isolation | [Runbook](../operations/runbook.md), [security](../../SECURITY.md), 4.1A-R.1, 4.1D and 4.4A/4.4B | Local infra evidence, future quota, blast radius, failure and capacity tests |
 
 ## Phase 4.1A foundation trace
 
 The [phase trace](../status/phase-4.1a.md#implementation-and-verification-trace) maps provider abstraction, entitlement, temporal precision, identity, quality, coverage, configuration and synthetic processing to classes and behavioral tests. At 4.1A, a positive result applies only to bounded synthetic evidence. No provider, prediction, publication or durable storage capability is granted by this phase.
+
+## Phase 4.1A-R.1 review trace
+
+`GMIE-4.1A-IR-001` adds regression and matrix evidence for R02, R07 and R10. The [remediation report](../status/phase-4.1a-r.1.md) records the three reproductions, their resolved behavior and the remaining 4.1D gates. See the [dependency-ordered roadmap](../roadmap/phases.md#dependency-ordered-implementation-prompts) for authorizations and exit criteria.

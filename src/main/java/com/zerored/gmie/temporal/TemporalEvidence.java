@@ -9,6 +9,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -26,7 +27,7 @@ public record TemporalEvidence(Map<Field, Stamp> clocks, Optional<Window> valid,
     public enum Mode { SYNTHETIC, LIVE, HISTORICAL_RESEARCH, HISTORICAL_REPLAY }
     public enum Use { KNOWN_CONTEXT, EFFECTIVE_STATE }
     public enum Reason {
-        ELIGIBLE, FUTURE, ORDER_UNPROVEN, UNKNOWN_AVAILABILITY, INSUFFICIENT_PRECISION,
+        ELIGIBLE, FUTURE, ORDER_UNPROVEN, ORDER_NOT_BEFORE, UNKNOWN_AVAILABILITY, INSUFFICIENT_PRECISION,
         MISSING_EVIDENCE, INVALID_CLOCK_ORDER, OUTSIDE_VALIDITY, NOT_EFFECTIVE, INCOMPATIBLE_ORIGIN
     }
 
@@ -188,19 +189,8 @@ public record TemporalEvidence(Map<Field, Stamp> clocks, Optional<Window> valid,
         if (maximumUncertainty.isNegative()) {
             throw new IllegalArgumentException("Clock uncertainty limit cannot be negative");
         }
-        if (contradicts(Field.ACTUAL_RELEASE, Field.FIRST_OBSERVED)
-                || contradicts(Field.SOURCE_PUBLICATION, Field.FIRST_OBSERVED)
-                || contradicts(Field.SOURCE_REVISION, Field.FIRST_OBSERVED)
-                || contradicts(Field.PROVIDER_OBSERVATION, Field.FIRST_OBSERVED)
-                || contradicts(Field.FIRST_OBSERVED, Field.RECEIPT) || contradicts(Field.RECEIPT, Field.FIRST_KNOWN)
-                || contradicts(Field.FIRST_KNOWN, Field.QUALIFICATION)
-                || contradicts(Field.QUALIFICATION, Field.ASSESSMENT)
-                || contradicts(Field.QUALIFICATION, Field.PRODUCER_DURABLE)
-                || contradicts(Field.ASSESSMENT, Field.PRODUCER_DURABLE)
-                || contradicts(Field.PRODUCER_DURABLE, Field.CONSUMER_DURABLE)) {
-            return new Decision(Reason.INVALID_CLOCK_ORDER, Optional.empty());
-        }
-        for (var field : requiredFields(cut.mode())) {
+        var required = requiredFields(cut.mode());
+        for (var field : required) {
             var stamp = clocks.get(field);
             if (stamp == null) {
                 return new Decision(Reason.MISSING_EVIDENCE, Optional.of(field));
@@ -210,15 +200,21 @@ public record TemporalEvidence(Map<Field, Stamp> clocks, Optional<Window> valid,
                 return decision;
             }
         }
-        for (var field : new Field[] {Field.ACTUAL_RELEASE, Field.SOURCE_PUBLICATION, Field.SOURCE_REVISION,
-                Field.DISSEMINATION, Field.ASSESSMENT}) {
+        // Required gates are evaluated first. An unavailable revision must not affect an earlier knowledge view.
+        for (var field : Field.values()) {
+            if (required.contains(field) || !isAssertionOrProcessingClock(field)) {
+                continue;
+            }
             var stamp = clocks.get(field);
-            if (stamp != null && stamp.bounds().isPresent()) {
+            if (stamp != null) {
                 var decision = check(field, stamp, cut, maximumUncertainty);
                 if (!decision.eligible()) {
                     return decision;
                 }
             }
+        }
+        if (hasContradictoryClockOrder()) {
+            return new Decision(Reason.INVALID_CLOCK_ORDER, Optional.empty());
         }
         if (cut.validAt().isAfter(cut.decisionAt()) || valid.filter(window -> !window.contains(cut.validAt())).isPresent()) {
             return new Decision(Reason.OUTSIDE_VALIDITY, Optional.empty());
@@ -243,11 +239,31 @@ public record TemporalEvidence(Map<Field, Stamp> clocks, Optional<Window> valid,
                 reason = Reason.FUTURE;
             } else if (bounds.width().compareTo(maximumUncertainty) > 0) {
                 reason = Reason.INSUFFICIENT_PRECISION;
-            } else if (bounds.latest().equals(cut.decisionAt()) && !strictlyPrecedes(stamp, cut)) {
-                reason = Reason.ORDER_UNPROVEN;
+            } else {
+                var order = comparePositions(stamp.position(), cut.position());
+                if (bounds.latest().equals(cut.decisionAt()) && order.orElse(0) >= 0) {
+                    reason = Reason.ORDER_UNPROVEN;
+                } else if (order.isPresent() && order.get() >= 0) {
+                    reason = Reason.ORDER_NOT_BEFORE;
+                }
             }
         }
         return new Decision(reason, reason == Reason.ELIGIBLE ? Optional.empty() : Optional.of(field));
+    }
+
+    private boolean hasContradictoryClockOrder() {
+        for (int i = 0; i < PROCESSING_ORDER.size(); i++) {
+            var later = PROCESSING_ORDER.get(i);
+            if (SOURCE_ASSERTIONS.stream().anyMatch(earlier -> contradicts(earlier, later))) {
+                return true;
+            }
+            for (int previous = 0; previous < i; previous++) {
+                if (contradicts(PROCESSING_ORDER.get(previous), later)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private boolean contradicts(Field earlier, Field later) {
@@ -256,13 +272,23 @@ public record TemporalEvidence(Map<Field, Stamp> clocks, Optional<Window> valid,
         if (left == null || right == null || left.bounds().isEmpty() || right.bounds().isEmpty()) {
             return false;
         }
-        return left.bounds().orElseThrow().earliest().isAfter(right.bounds().orElseThrow().latest());
+        return left.bounds().orElseThrow().earliest().isAfter(right.bounds().orElseThrow().latest())
+                || comparePositions(left.position(), right.position()).filter(order -> order > 0).isPresent();
     }
 
-    private static boolean strictlyPrecedes(Stamp stamp, Cut cut) {
-        return stamp.position().isPresent() && cut.position().isPresent()
-                && stamp.position().get().stream().equals(cut.position().get().stream())
-                && stamp.position().get().offset() < cut.position().get().offset();
+    private static Optional<Integer> comparePositions(Optional<Position> earlier, Optional<Position> later) {
+        return earlier.flatMap(left -> later
+                .filter(right -> left.stream().equals(right.stream()))
+                .map(right -> Long.compare(left.offset(), right.offset())));
+    }
+
+    private static boolean isAssertionOrProcessingClock(Field field) {
+        return switch (field) {
+            case SCHEDULED -> false;
+            case OCCURRENCE, ACTUAL_RELEASE, SOURCE_PUBLICATION, SOURCE_REVISION, SOURCE_UPDATE,
+                    PROVIDER_OBSERVATION, DISSEMINATION, RECEIPT, FIRST_OBSERVED, FIRST_KNOWN,
+                    AVAILABILITY, QUALIFICATION, ASSESSMENT, PRODUCER_DURABLE, CONSUMER_DURABLE, SUPERSESSION -> true;
+        };
     }
 
     private static boolean compatible(Origin origin, Mode mode) {
@@ -273,14 +299,23 @@ public record TemporalEvidence(Map<Field, Stamp> clocks, Optional<Window> valid,
         };
     }
 
-    private static Field[] requiredFields(Mode mode) {
+    private static final List<Field> SOURCE_ASSERTIONS = List.of(Field.OCCURRENCE, Field.ACTUAL_RELEASE,
+            Field.SOURCE_PUBLICATION, Field.SOURCE_REVISION, Field.SOURCE_UPDATE, Field.PROVIDER_OBSERVATION,
+            Field.DISSEMINATION);
+    private static final List<Field> PROCESSING_ORDER = List.of(Field.FIRST_OBSERVED, Field.RECEIPT, Field.FIRST_KNOWN,
+            Field.QUALIFICATION, Field.ASSESSMENT, Field.PRODUCER_DURABLE, Field.CONSUMER_DURABLE);
+    private static final List<Field> SYNTHETIC_REQUIRED = List.of(
+            Field.AVAILABILITY, Field.FIRST_OBSERVED, Field.RECEIPT, Field.FIRST_KNOWN, Field.QUALIFICATION);
+    private static final List<Field> DURABLE_REQUIRED = List.of(
+            Field.AVAILABILITY, Field.FIRST_OBSERVED, Field.RECEIPT, Field.FIRST_KNOWN, Field.QUALIFICATION,
+            Field.PRODUCER_DURABLE, Field.CONSUMER_DURABLE);
+    private static final List<Field> RESEARCH_REQUIRED = List.of(Field.AVAILABILITY);
+
+    private static List<Field> requiredFields(Mode mode) {
         return switch (mode) {
-            case SYNTHETIC -> new Field[] {
-                Field.AVAILABILITY, Field.FIRST_OBSERVED, Field.RECEIPT, Field.FIRST_KNOWN, Field.QUALIFICATION};
-            case LIVE, HISTORICAL_REPLAY -> new Field[] {
-                Field.AVAILABILITY, Field.FIRST_OBSERVED, Field.RECEIPT, Field.FIRST_KNOWN, Field.QUALIFICATION,
-                Field.PRODUCER_DURABLE, Field.CONSUMER_DURABLE};
-            case HISTORICAL_RESEARCH -> new Field[] {Field.AVAILABILITY};
+            case SYNTHETIC -> SYNTHETIC_REQUIRED;
+            case LIVE, HISTORICAL_REPLAY -> DURABLE_REQUIRED;
+            case HISTORICAL_RESEARCH -> RESEARCH_REQUIRED;
         };
     }
 }

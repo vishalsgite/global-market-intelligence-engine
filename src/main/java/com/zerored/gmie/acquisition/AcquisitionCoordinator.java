@@ -144,12 +144,8 @@ public final class AcquisitionCoordinator {
         var operation = scope.operation();
         var use = plan.use().scope();
         return scope.forOperation(use.operation()).equals(use)
-                && (operation == Entitlement.Operation.AUTO_ACQUIRE || operation == Entitlement.Operation.MANUAL_ACQUIRE)
-                && switch (use.operation()) {
-                    case DERIVE, FEATURE, TRAIN, RESEARCH, NORMALIZED_RETENTION, HISTORICAL_RETENTION,
-                            INTERNAL_PUBLISH -> true;
-                    default -> false;
-                }
+                && operation.boundary() == Entitlement.Boundary.ACQUISITION
+                && use.operation().boundary().acceptsObservationEligibility()
                 && plan.cut().mode() == com.zerored.gmie.temporal.TemporalEvidence.Mode.SYNTHETIC
                 && scope.dataset().equals(dataset.id()) && scope.route() == dataset.route()
                 && scope.entitlementReference().equals(dataset.entitlementReference())

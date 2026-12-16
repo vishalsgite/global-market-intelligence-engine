@@ -8,7 +8,7 @@ The [local foundation closure](../status/phase-4.0a-r.1.md) and [source qualific
 
 ## 4.0C prerequisites
 
-Review 4.0B gates, approved provider scope and upstream authority. Phase 4.0C provides proposed [HLD](../architecture/hld/design.md), [LLD](../architecture/lld/design.md), [contracts](../contracts/integration.md) and [research protocol](../financial-research/methodology.md) for external design review. The [phase report](../status/phase-4.0c.md) records current review status. Independent approval and implementation authorization remain pending.
+Review 4.0B gates, approved provider scope and upstream authority. Phase 4.0C provides proposed [HLD](../architecture/hld/design.md), [LLD](../architecture/lld/design.md), [contracts](../contracts/integration.md) and [research protocol](../financial-research/methodology.md) for external design review. The [phase report](../status/phase-4.0c.md) records current review status. The later 4.1A design approval and current implementation review gate are recorded below.
 
 ## Dependency-ordered implementation prompts
 
@@ -33,3 +33,7 @@ Temporal and identity invariants precede provider-specific processing. Historica
 ## Phase 4.1A execution and next gate
 
 The design gate was cleared under **GMIE-4.0C-IR-001** for the approved Phase 4.1A subset. The [implementation report](../status/phase-4.1a.md) records the result and limitations. 4.1D remains dependent on independent 4.1A implementation approval, separately authorized storage/migration boundaries, a cursor and revision contract, and isolated durability verification. Provider-specific acquisition and production publication remain separate gated phases.
+
+## Phase 4.1A-R.1 remediation gate
+
+Independent review `GMIE-4.1A-IR-001` reproduced defects in source-update cutoff enforcement, operation authorization and contradictory causal ordering. The [remediation evidence](../status/phase-4.1a-r.1.md) is ready for independent re-review. Entry into 4.1D requires independent acceptance of the remediation and separate authorization, including GMIE storage and migration ownership, a revision and cursor contract, and isolated persistence and consumer-availability verification.

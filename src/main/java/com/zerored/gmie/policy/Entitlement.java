@@ -19,8 +19,42 @@ import java.util.Set;
 /** Exact-scope policy snapshot. Phase 4.1A authorizes in-memory synthetic actions exclusively. */
 public final class Entitlement {
     public enum Operation {
-        AUTO_ACQUIRE, MANUAL_ACQUIRE, FINGERPRINT, RAW_RETENTION, NORMALIZED_RETENTION, HISTORICAL_RETENTION,
-        DERIVE, FEATURE, TRAIN, INTERNAL_PUBLISH, EXTERNAL_PUBLISH, REDISTRIBUTE, RESEARCH
+        AUTO_ACQUIRE(Boundary.ACQUISITION),
+        MANUAL_ACQUIRE(Boundary.ACQUISITION),
+        FINGERPRINT(Boundary.FINGERPRINT),
+        RAW_RETENTION(Boundary.RAW_RETENTION),
+        NORMALIZED_RETENTION(Boundary.OBSERVATION_RETENTION),
+        HISTORICAL_RETENTION(Boundary.OBSERVATION_RETENTION),
+        DERIVE(Boundary.ANALYTICS),
+        FEATURE(Boundary.ANALYTICS),
+        TRAIN(Boundary.ANALYTICS),
+        INTERNAL_PUBLISH(Boundary.INTERNAL_PUBLICATION),
+        EXTERNAL_PUBLISH(Boundary.EXTERNAL_TRANSFER),
+        REDISTRIBUTE(Boundary.EXTERNAL_TRANSFER),
+        RESEARCH(Boundary.ANALYTICS);
+
+        private final Boundary boundary;
+
+        Operation(Boundary boundary) {
+            this.boundary = boundary;
+        }
+
+        public Boundary boundary() {
+            return boundary;
+        }
+    }
+
+    public enum Boundary {
+        ACQUISITION, FINGERPRINT, RAW_RETENTION, OBSERVATION_RETENTION, ANALYTICS,
+        INTERNAL_PUBLICATION, EXTERNAL_TRANSFER;
+
+        public boolean acceptsObservationEligibility() {
+            return this == OBSERVATION_RETENTION || this == ANALYTICS || this == INTERNAL_PUBLICATION;
+        }
+
+        private boolean requiresRetentionLimit() {
+            return this == RAW_RETENTION || this == OBSERVATION_RETENTION;
+        }
     }
     public enum Purpose { FIXTURE, RESEARCH, FORECAST, OPERATIONS }
     public enum Environment { SYNTHETIC, LIVE, HISTORICAL }
@@ -144,7 +178,7 @@ public final class Entitlement {
         if (!scope.dataset().provider().synthetic() || scope.route() != Route.IN_MEMORY
                 || scope.environment() != Environment.SYNTHETIC || scope.destination() != Destination.IN_MEMORY
                 || scope.purpose() != Purpose.FIXTURE
-                || scope.operation() == Operation.EXTERNAL_PUBLISH || scope.operation() == Operation.REDISTRIBUTE) {
+                || scope.operation().boundary() == Boundary.EXTERNAL_TRANSFER) {
             return decision(scope, now, Status.NOT_APPLICABLE, Reason.SYNTHETIC_FENCE, List.of());
         }
 
@@ -183,10 +217,7 @@ public final class Entitlement {
             return decision(scope, now, Status.DENIED, Reason.EXPLICIT_DENIAL, latest);
         }
         var conditions = active.stream().flatMap(grant -> grant.conditions().stream()).toList();
-        var retentionRequired = switch (scope.operation()) {
-            case RAW_RETENTION, NORMALIZED_RETENTION, HISTORICAL_RETENTION -> true;
-            default -> false;
-        };
+        var retentionRequired = scope.operation().boundary().requiresRetentionLimit();
         var bounds = conditions.stream().filter(MaximumRetention.class::isInstance)
                 .map(MaximumRetention.class::cast).toList();
         if (conditions.stream().anyMatch(Unenforceable.class::isInstance)
