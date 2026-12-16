@@ -62,3 +62,7 @@ Independent review reference **GMIE-4.0C-IR-001**, approved with conditions for 
 ## Phase 4.1D fixture subset
 
 ADR-007, ADR-008 and ADR-009 now have a fixture-only implementation under owner authorization and independent entry review **GMIE-4.1A-R.1-IR-001**. Exact fixture-storage grants, local post-commit visibility, the versioned journal, checkpoint CAS and output/outbox atomicity are specified in the [frozen contract](../lld/phase-4.1d-storage.md). Production persistence, delivery and consumer agreement remain separate decisions. Independent acceptance of the durability implementation is pending.
+
+## Phase 4.1D-R.1 review dispositions
+
+**GMIE-4.1D-IR-001.** The fixture adopts PostgreSQL as the physical retention clock under ADR-007 and uses the earliest applicable retention proof. ADR-008 uses authorized clock-only conflict proof and a scoped purge replay floor. Scoped floors avoid indefinite observation tombstones and intentionally fail closed on historic catch-up for absent subjects. ADR-009 keeps V1 immutable, verifies the V2 upgrade through Flyway, and makes checkpoint and outbox writes dependent on PostgreSQL expiry at commit. Independent acceptance remains pending. [Storage contract](../lld/phase-4.1d-storage.md#phase-41d-r1-retention-and-conflict-boundaries)

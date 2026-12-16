@@ -15,6 +15,7 @@ import com.zerored.gmie.storage.JournalRequest.AsOf;
 import com.zerored.gmie.storage.JournalRequest.Batch;
 import com.zerored.gmie.storage.JournalRequest.Checkpoint;
 import com.zerored.gmie.storage.JournalRequest.Policy;
+import com.zerored.gmie.temporal.TemporalEvidence;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
@@ -83,30 +84,47 @@ public final class FixtureJournal {
             throw new IllegalArgumentException("Initial checkpoint version must be zero");
         }
         return database.write(connection -> {
-            var retention = permit(policy, Operation.NORMALIZED_RETENTION, Destination.FIXTURE_STORAGE);
-            if (!retention.allowed() || !permit(policy, Operation.AUTO_ACQUIRE, Destination.IN_MEMORY).allowed()) {
+            var retention = retention(policy);
+            var now = FixtureRetention.storageNow(connection);
+            if (!retention.allowed() || !retention.deadline(now, database.settings().retention()).isAfter(now)
+                    || !permit(policy, Operation.AUTO_ACQUIRE, Destination.IN_MEMORY).allowed()) {
+                return false;
+            }
+            var floor = replayFloor(connection, policy, null);
+            if (floor != null && (!(start.cursor() instanceof JournalRequest.Poll poll)
+                    || !poll.watermark().isAfter(floor) || poll.watermark().isAfter(now))) {
                 return false;
             }
             try (var statement = connection.prepareStatement("""
-                    INSERT INTO checkpoint(provider,dataset,route,environment,partition_id,generation,version,cursor_kind,cursor_value,expires_ns,category)
-                    VALUES (?,?,'IN_MEMORY','SYNTHETIC',?,?,0,?,?,?,?) ON CONFLICT DO NOTHING
+                    INSERT INTO checkpoint(provider,dataset,route,environment,partition_id,generation,version,cursor_kind,cursor_value,expires_ns,category,retention_evidence)
+                    VALUES (?,?,'IN_MEMORY','SYNTHETIC',?,?,0,?,?,?,?,?::jsonb) ON CONFLICT DO NOTHING
                     """)) {
                 bindScope(statement, policy);
                 statement.setString(3, start.partition());
                 statement.setObject(4, start.generation());
                 statement.setString(5, start.cursor().format());
                 statement.setString(6, start.cursor().value());
-                statement.setBigDecimal(7, epochNanos(expiry(connection, retention)));
+                statement.setBigDecimal(7, epochNanos(retention.deadline(now, database.settings().retention())));
                 statement.setString(8, policy.category().name());
-                return statement.executeUpdate() == 1;
+                statement.setString(9, EvidenceDocument.retention(retention));
+                boolean opened = statement.executeUpdate() == 1;
+                if (opened) {
+                    requireWriteRights(connection, policy, retention.deadline(now, database.settings().retention()), false);
+                }
+                return opened;
             }
         });
     }
 
     public Optional<Checkpoint> checkpoint(Policy policy, String partition) {
         var key = com.zerored.gmie.source.SourceCatalog.identifier(partition);
-        return database.read(connection -> canRead(policy)
-                ? checkpoint(connection, policy, key) : Optional.empty());
+        return database.read(connection -> {
+            if (!canRead(policy) || !retentionActive(connection, policy)) {
+                return Optional.empty();
+            }
+            var value = checkpoint(connection, policy, key);
+            return canRead(policy) && retentionActive(connection, policy) ? value : Optional.empty();
+        });
     }
 
     public BatchResult appendBatch(Policy policy, Batch batch) {
@@ -119,7 +137,7 @@ public final class FixtureJournal {
         var entries = new ArrayList<Entry>();
         var result = database.write(connection -> {
             if (!permit(policy, Operation.AUTO_ACQUIRE, Destination.IN_MEMORY).allowed()
-                    || !permit(policy, Operation.HISTORICAL_RETENTION, Destination.FIXTURE_STORAGE).allowed()) {
+                    || !retentionActive(connection, policy)) {
                 return new BatchResult(Progress.UNAUTHORIZED, List.of());
             }
             if (checkpoint(connection, policy, batch.expected().partition()).filter(batch.expected()::equals).isEmpty()) {
@@ -139,16 +157,29 @@ public final class FixtureJournal {
                 entries.clear();
                 return new BatchResult(Progress.UNRESOLVED, List.of());
             }
-            connection.releaseSavepoint(retryBoundary);
+
             if (dispositions.stream().anyMatch(disposition -> !disposition.resolved())) {
+                if (!retentionActive(connection, policy) || !permit(policy, Operation.AUTO_ACQUIRE, Destination.IN_MEMORY).allowed()) {
+                    connection.rollback(retryBoundary);
+                    entries.clear();
+                    return new BatchResult(Progress.UNAUTHORIZED, List.of());
+                }
+                protectCheckpoint(connection, policy, batch, entries);
                 holdCheckpoint(connection, policy, batch, entries);
                 return new BatchResult(Progress.UNRESOLVED, dispositions);
             }
             fault.at(Boundary.BEFORE_CHECKPOINT);
-            var retention = permit(policy, Operation.NORMALIZED_RETENTION, Destination.FIXTURE_STORAGE);
-            if (!retention.allowed() || !permit(policy, Operation.AUTO_ACQUIRE, Destination.IN_MEMORY).allowed()) {
-                return new BatchResult(Progress.UNAUTHORIZED, dispositions);
+            var retention = retention(policy);
+            var now = FixtureRetention.storageNow(connection);
+            if (!retention.allowed() || !retention.deadline(now, database.settings().retention()).isAfter(now)
+                    || entries.stream().anyMatch(entry -> entry.expires().isAfter(retention.deadline(now, database.settings().retention())))
+                    || !permit(policy, Operation.AUTO_ACQUIRE, Destination.IN_MEMORY).allowed()
+                    || !permit(policy, Operation.FINGERPRINT, Destination.IN_MEMORY).allowed()) {
+                connection.rollback(retryBoundary);
+                entries.clear();
+                return new BatchResult(Progress.UNAUTHORIZED, List.of());
             }
+            protectCheckpoint(connection, policy, batch, entries);
             updateCheckpoint(connection, policy, batch, entries);
             return new BatchResult(Progress.ADVANCED, dispositions);
         });
@@ -175,30 +206,42 @@ public final class FixtureJournal {
             return new Entry(new Disposition(Outcome.INVALID, Optional.empty(), Optional.of(quality),
                     Optional.of(observation.coverage())), 0, null);
         }
-        var retained = permit(policy, Operation.NORMALIZED_RETENTION, Destination.FIXTURE_STORAGE);
-        if (!retained.allowed()) {
-            aggregateDisposition(connection, Outcome.RETENTION_PROHIBITED, retained.reason().name());
+        var retained = retention(policy);
+        if (!retained.normalized().allowed()) {
+            aggregateDisposition(connection, Outcome.RETENTION_PROHIBITED, retained.normalized().reason().name());
             return denied(Outcome.RETENTION_PROHIBITED);
         }
-        var candidate = qualify(policy, observation).orElse(null);
-        if (candidate == null || !permit(policy, Operation.HISTORICAL_RETENTION, Destination.FIXTURE_STORAGE).allowed()) {
+        var now = FixtureRetention.storageNow(connection);
+        if (!retained.allowed() || !retained.deadline(now, database.settings().retention()).isAfter(now)) {
             return denied(Outcome.UNAUTHORIZED);
         }
         var subject = observation.claim().revision().logicalId().key();
+        if (subjectExpired(connection, subject) || !afterReplayFloor(connection, policy, observation, subject)) {
+            return denied(Outcome.WITHHELD);
+        }
+        var candidate = qualify(policy, observation).orElse(null);
+        if (candidate == null) {
+            return denied(Outcome.UNAUTHORIZED);
+        }
         var existing = load(connection, policy, subject, null);
         if (existing == null || existing.size() >= RevisionRules.MAX_HISTORY
                 && existing.stream().noneMatch(row -> candidate.sameAssertion(row.revision()))) {
             return denied(Outcome.WITHHELD);
         }
-        var expiry = expiry(connection, retained);
+        var expiry = retained.deadline(now, database.settings().retention());
+        var integrity = permit(policy, Operation.RESEARCH, Destination.FIXTURE_STORAGE);
         var same = existing.stream().filter(row -> candidate.sameAssertion(row.revision())).findFirst();
-        long id = same.isPresent() ? same.orElseThrow().id() : insert(connection, candidate, acquisition, retained, expiry);
+        long id = same.isPresent() ? same.orElseThrow().id() : insert(connection, candidate, acquisition, retained, integrity, expiry);
         var peers = existing.stream().filter(row -> row.id() != id).map(Stored::revision).toList();
         var revision = crossCategory(connection, policy, subject, null) ? RevisionRules.Status.CONFLICT
                 : RevisionRules.evaluate(candidate, peers, java.util.Set.of());
         var outcome = classify(observation, revision, same.isPresent());
         recordDisposition(connection, id, outcome, revision);
         fault.at(Boundary.AFTER_JOURNAL);
+        requireWriteRights(connection, policy, same.map(Stored::expires).orElse(expiry), true);
+        if (same.isEmpty() && integrity.allowed() && !permit(policy, Operation.RESEARCH, Destination.FIXTURE_STORAGE).allowed()) {
+            throw new FixtureDatabase.StorageUnavailable("integrity authorization at commit", null);
+        }
         return new Entry(new Disposition(outcome, Optional.of(revision), Optional.of(quality), Optional.of(observation.coverage())), id, same.map(Stored::expires).orElse(expiry));
     }
 
@@ -249,10 +292,10 @@ public final class FixtureJournal {
     }
 
     Selection select(Connection connection, Policy policy, AsOf query) throws SQLException {
-        if (!canRead(policy)) {
+        if (!canRead(policy) || !retentionActive(connection, policy)) {
             return new Selection(QueryStatus.UNAUTHORIZED, null, null);
         }
-        if (crossCategory(connection, policy, query.subject().key(), query.cut().decisionAt())) {
+        if (subjectExpired(connection, query.subject().key()) || crossCategory(connection, policy, query.subject().key(), query.cut())) {
             return new Selection(QueryStatus.WITHHELD, null, null);
         }
         var rows = load(connection, policy, query.subject().key(), query.cut().decisionAt());
@@ -280,39 +323,74 @@ public final class FixtureJournal {
                 rejection = decision;
             }
         }
-        if (!canRead(policy)) {
+        if (!canRead(policy) || !retentionActive(connection, policy)) {
             return new Selection(QueryStatus.UNAUTHORIZED, null, null);
+        }
+        if (subjectExpired(connection, query.subject().key())) {
+            return new Selection(QueryStatus.WITHHELD, null, null);
         }
         return accepted == null ? new Selection(QueryStatus.WITHHELD, null, rejection) : accepted;
     }
 
-    private static boolean crossCategory(Connection connection, Policy policy, String subject, Instant cutoff) throws SQLException {
-        // Only test conflict existence across category grants. No other category's content is loaded.
-        var query = """
-                SELECT 1 FROM evidence e WHERE e.logical_id=? AND e.provider=? AND e.dataset=? AND e.category<>?
-                """;
-        if (cutoff != null) {
-            query += " AND EXISTS (SELECT 1 FROM visibility v WHERE v.evidence_id=e.evidence_id AND v.observed_ns<?)";
-        }
-        try (var statement = connection.prepareStatement(query + " LIMIT 1")) {
-            statement.setString(1, subject);
-            statement.setString(2, policy.dataset().id().provider().name());
-            statement.setString(3, policy.dataset().id().name());
-            statement.setString(4, policy.category().name());
-            if (cutoff != null) {
-                statement.setBigDecimal(5, epochNanos(cutoff));
+    private static boolean crossCategory(Connection connection, Policy policy, String subject, TemporalEvidence.Cut cut)
+            throws SQLException {
+        if (cut == null) {
+            try (var statement = connection.prepareStatement("""
+                    SELECT EXISTS (SELECT 1 FROM evidence WHERE logical_id=? AND provider=? AND dataset=? AND category<>?)
+                    """)) {
+                bindConflictScope(statement, policy, subject);
+                try (var row = statement.executeQuery()) {
+                    row.next();
+                    return row.getBoolean(1);
+                }
             }
-            try (var row = statement.executeQuery()) {
-                return row.next();
+        }
+        // Only admission-authorized clock metadata crosses the internal integrity boundary.
+        var contextCut = new TemporalEvidence.Cut(cut.decisionAt(), cut.validAt(), cut.mode(),
+                TemporalEvidence.Use.KNOWN_CONTEXT, cut.position());
+        try (var statement = connection.prepareStatement("""
+                SELECT CASE WHEN e.integrity_expires_ns>fixture_now_ns() THEN e.integrity_temporal::text END
+                  FROM evidence e JOIN visibility v USING(evidence_id)
+                 WHERE e.logical_id=? AND e.provider=? AND e.dataset=? AND e.category<>? AND v.observed_ns<?
+                 ORDER BY e.evidence_id LIMIT ?
+                """)) {
+            bindConflictScope(statement, policy, subject);
+            statement.setBigDecimal(5, epochNanos(cut.decisionAt()));
+            statement.setInt(6, RevisionRules.MAX_HISTORY + 1);
+            try (var rows = statement.executeQuery()) {
+                int count = 0;
+                while (rows.next()) {
+                    var metadata = rows.getString(1);
+                    if (++count > RevisionRules.MAX_HISTORY || metadata == null) {
+                        return true;
+                    }
+                    var temporal = EvidenceDocument.integrity(metadata);
+                    if (!temporal.hasRequiredBounds(cut.mode())) {
+                        return true;
+                    }
+                    var decision = temporal.at(contextCut, Duration.ZERO);
+                    if (decision.reason() != TemporalEvidence.Reason.OUTSIDE_VALIDITY
+                            && !temporal.knownUnavailable(decision, contextCut)) {
+                        return true;
+                    }
+                }
+                return false;
             }
         }
     }
 
+    private static void bindConflictScope(PreparedStatement statement, Policy policy, String subject) throws SQLException {
+        statement.setString(1, subject);
+        statement.setString(2, policy.dataset().id().provider().name());
+        statement.setString(3, policy.dataset().id().name());
+        statement.setString(4, policy.category().name());
+    }
+
     private static final String READ_SUBJECT = """
-            SELECT e.evidence_id,e.source_evidence::text,e.assertion_fingerprint,e.expires_ns,v.observed_ns,
-                   min(e.expires_ns) OVER () AS subject_expiry
+            SELECT e.evidence_id,e.source_evidence::text,e.assertion_fingerprint,e.expires_ns,v.observed_ns
               FROM evidence e LEFT JOIN visibility v USING(evidence_id)
              WHERE e.provider=? AND e.dataset=? AND e.category=? AND e.logical_id=?
+               AND fixture_subject_expiry(e.logical_id)>fixture_now_ns()
              ORDER BY e.evidence_id LIMIT ?
             """;
 
@@ -327,7 +405,7 @@ public final class FixtureJournal {
             int count = 0;
             try (var result = statement.executeQuery()) {
                 while (result.next()) {
-                    if (++count > RevisionRules.MAX_HISTORY || result.getBigDecimal(6).compareTo(epochNanos(clock.instant())) <= 0) {
+                    if (++count > RevisionRules.MAX_HISTORY) {
                         return null;
                     }
                     var witness = result.getBigDecimal(5);
@@ -339,7 +417,7 @@ public final class FixtureJournal {
                     if (qualified.isEmpty() || !qualified.orElseThrow().assertionFingerprint().equals(result.getString(3))) {
                         return null;
                     }
-                    rows.add(new Stored(result.getLong(1), qualified.orElseThrow(), instant(result.getBigDecimal(4))));
+                    rows.add(new Stored(result.getLong(1), qualified.orElseThrow(), FixtureRetention.instant(result.getBigDecimal(4))));
                 }
             }
             return rows;
@@ -351,15 +429,17 @@ public final class FixtureJournal {
             return 0;
         }
         var ids = database.read(connection -> {
+            if (!retentionActive(connection, policy)) {
+                return List.<Long>of();
+            }
             try (var statement = connection.prepareStatement("""
                     SELECT e.evidence_id FROM evidence e LEFT JOIN visibility v USING(evidence_id)
-                    WHERE e.provider=? AND e.dataset=? AND e.category=? AND v.evidence_id IS NULL AND e.expires_ns>?
+                    WHERE e.provider=? AND e.dataset=? AND e.category=? AND v.evidence_id IS NULL AND fixture_subject_expiry(e.logical_id)>fixture_now_ns()
                     ORDER BY e.evidence_id LIMIT ?
                     """)) {
                 bindScope(statement, policy);
                 statement.setString(3, policy.category().name());
-                statement.setBigDecimal(4, epochNanos(clock.instant()));
-                statement.setInt(5, database.settings().maxBatch());
+                statement.setInt(4, database.settings().maxBatch());
                 var rows = new ArrayList<Long>();
                 try (var result = statement.executeQuery()) {
                     while (result.next()) {
@@ -373,12 +453,12 @@ public final class FixtureJournal {
     }
 
     private int witness(Policy policy, List<Long> ids) {
-        if (ids.isEmpty() || !permit(policy, Operation.HISTORICAL_RETENTION, Destination.FIXTURE_STORAGE).allowed()) {
+        if (ids.isEmpty() || !retention(policy).allowed()) {
             return 0;
         }
         return database.write(connection -> {
             int count = 0;
-            try (var committed = connection.prepareStatement("SELECT expires_ns,clock_timestamp() FROM evidence WHERE evidence_id=?");
+            try (var committed = connection.prepareStatement("SELECT clock_timestamp() FROM evidence WHERE evidence_id=? AND fixture_subject_expiry(logical_id)>fixture_now_ns()");
                  var visible = connection.prepareStatement("INSERT INTO visibility VALUES (?,?) ON CONFLICT DO NOTHING")) {
                 for (long id : ids) {
                     committed.setLong(1, id);
@@ -386,17 +466,19 @@ public final class FixtureJournal {
                         if (!row.next()) {
                             continue;
                         }
-                        var observed = row.getObject(2, java.time.OffsetDateTime.class).toInstant().plusNanos(1_000);
+                        var observed = row.getObject(1, java.time.OffsetDateTime.class).toInstant().plusNanos(1_000);
                         var local = clock.instant();
                         var at = epochNanos(local.isAfter(observed) ? local : observed);
-                        if (row.getBigDecimal(1).compareTo(at) > 0
-                                && permit(policy, Operation.HISTORICAL_RETENTION, Destination.FIXTURE_STORAGE).allowed()) {
+                        if (retentionActive(connection, policy)) {
                             visible.setLong(1, id);
                             visible.setBigDecimal(2, at);
                             count += visible.executeUpdate();
                         }
                     }
                 }
+            }
+            if (count > 0 && !retentionActive(connection, policy)) {
+                throw new FixtureDatabase.StorageUnavailable("witness retention at commit", null);
             }
             return count;
         });
@@ -418,13 +500,14 @@ public final class FixtureJournal {
     }
 
     private static long insert(Connection connection, QualifiedRevision revision, Decision acquisition,
-            Decision retention, Instant expiry) throws SQLException {
+            FixtureRetention.Rights retention, Decision integrity, Instant expiry) throws SQLException {
         var observation = revision.observation();
         var reference = observation.claim().revision();
         try (var statement = connection.prepareStatement("""
                 INSERT INTO evidence(provider,dataset,category,logical_id,revision_id,assertion_fingerprint,normalization_version,
-                    source_evidence,acquisition_evidence,fingerprint_evidence,retention_evidence,expires_ns)
-                VALUES (?,?,?,?,?,?,1,?::jsonb,?::jsonb,?::jsonb,?::jsonb,?) RETURNING evidence_id
+                    source_evidence,acquisition_evidence,fingerprint_evidence,retention_evidence,expires_ns,
+                    historical_retention_evidence,integrity_temporal,integrity_expires_ns,integrity_policy_evidence)
+                VALUES (?,?,?,?,?,?,1,?::jsonb,?::jsonb,?::jsonb,?::jsonb,?,?::jsonb,?::jsonb,?,?::jsonb) RETURNING evidence_id
                 """)) {
             statement.setString(1, reference.scope().dataset().provider().name());
             statement.setString(2, reference.scope().dataset().name());
@@ -435,8 +518,13 @@ public final class FixtureJournal {
             statement.setString(7, EvidenceDocument.encode(observation));
             statement.setString(8, EvidenceDocument.decision(acquisition));
             statement.setString(9, EvidenceDocument.decision(revision.fingerprintPermission()));
-            statement.setString(10, EvidenceDocument.decision(retention));
+            statement.setString(10, EvidenceDocument.decision(retention.normalized()));
             statement.setBigDecimal(11, epochNanos(expiry));
+            statement.setString(12, EvidenceDocument.decision(retention.historical()));
+            statement.setString(13, integrity.allowed() ? EvidenceDocument.integrity(observation.temporal()) : null);
+            statement.setBigDecimal(14, integrity.allowed()
+                    ? epochNanos(FixtureRetention.earlier(expiry, FixtureRetention.grantsExpire(integrity))) : null);
+            statement.setString(15, integrity.allowed() ? EvidenceDocument.decision(integrity) : null);
             try (var row = statement.executeQuery()) {
                 row.next();
                 return row.getLong(1);
@@ -457,12 +545,12 @@ public final class FixtureJournal {
     private Optional<Checkpoint> checkpoint(Connection connection, Policy policy, String partition) throws SQLException {
         try (var statement = connection.prepareStatement("""
                 SELECT generation,version,cursor_kind,cursor_value FROM checkpoint
-                WHERE provider=? AND dataset=? AND route='IN_MEMORY' AND environment='SYNTHETIC' AND partition_id=? AND expires_ns>? AND category=?
+                WHERE provider=? AND dataset=? AND route='IN_MEMORY' AND environment='SYNTHETIC' AND partition_id=? AND category=?
+                  AND fixture_checkpoint_expiry(provider,dataset,partition_id)>fixture_now_ns()
                 """)) {
             bindScope(statement, policy);
             statement.setString(3, partition);
-            statement.setBigDecimal(4, epochNanos(clock.instant()));
-            statement.setString(5, policy.category().name());
+            statement.setString(4, policy.category().name());
             try (var row = statement.executeQuery()) {
                 if (!row.next()) {
                     return Optional.empty();
@@ -559,28 +647,90 @@ public final class FixtureJournal {
     }
 
     Decision permit(Policy policy, Operation operation, Destination destination) {
-        var retention = operation.boundary() == Entitlement.Boundary.OBSERVATION_RETENTION
-                ? Optional.of(database.settings().retention()) : Optional.<Duration>empty();
-        return policy.rights().evaluate(new Entitlement.Request(policy.scope(operation, destination), retention));
-    }
-
-    private Instant expiry(Connection connection, Decision retention) throws SQLException {
-        Instant now;
-        try (var statement = connection.createStatement(); var row = statement.executeQuery("SELECT clock_timestamp()")) {
-            row.next();
-            now = row.getObject(1, java.time.OffsetDateTime.class).toInstant();
+        if (operation.boundary() == Entitlement.Boundary.OBSERVATION_RETENTION && destination == Destination.FIXTURE_STORAGE) {
+            return FixtureRetention.permission(policy, operation, database.settings().retention());
         }
-        var duration = database.settings().retention();
-        var evaluation = retention.evaluatedAt();
-        var limit = (now.isBefore(evaluation) ? now : evaluation).plus(duration);
-        return retention.evidence().stream()
-                .filter(grant -> retention.evaluatedAt().isBefore(grant.expiresAt()))
-                .map(Entitlement.Grant::expiresAt).filter(at -> at.isBefore(limit)).min(Instant::compareTo).orElse(limit);
+        return policy.rights().evaluate(Entitlement.Request.withoutRetention(policy.scope(operation, destination)));
     }
 
-    private static Instant instant(java.math.BigDecimal nanos) {
-        var seconds = nanos.divideToIntegralValue(java.math.BigDecimal.valueOf(1_000_000_000L));
-        return Instant.ofEpochSecond(seconds.longValueExact(), nanos.subtract(seconds.scaleByPowerOfTen(9)).longValueExact());
+    FixtureRetention.Rights retention(Policy policy) {
+        return FixtureRetention.rights(policy, database.settings().retention());
+    }
+
+    boolean retentionActive(Connection connection, Policy policy) throws SQLException {
+        var rights = retention(policy);
+        var now = FixtureRetention.storageNow(connection);
+        return rights.allowed() && rights.deadline(now, database.settings().retention()).isAfter(now);
+    }
+
+    private void requireWriteRights(Connection connection, Policy policy, Instant expiry, boolean fingerprint) throws SQLException {
+        var rights = retention(policy);
+        var now = FixtureRetention.storageNow(connection);
+        if (!expiry.isAfter(now) || !rights.allowed() || rights.deadline(now, database.settings().retention()).isBefore(expiry)
+                || !permit(policy, Operation.AUTO_ACQUIRE, Destination.IN_MEMORY).allowed()
+                || fingerprint && !permit(policy, Operation.FINGERPRINT, Destination.IN_MEMORY).allowed()) {
+            throw new FixtureDatabase.StorageUnavailable("authorization or retention at commit", null);
+        }
+    }
+
+    private static boolean subjectExpired(Connection connection, String subject) throws SQLException {
+        try (var query = connection.prepareStatement("SELECT coalesce(fixture_subject_expiry(?) <= fixture_now_ns(),false)")) {
+            query.setString(1, subject);
+            try (var row = query.executeQuery()) {
+                row.next();
+                return row.getBoolean(1);
+            }
+        }
+    }
+
+    private static boolean afterReplayFloor(Connection connection, Policy policy, Observation observation, String subject)
+            throws SQLException {
+        var floor = replayFloor(connection, policy, subject);
+        if (floor == null) {
+            return true;
+        }
+        var clocks = observation.temporal().clocks();
+        var fields = java.util.EnumSet.of(TemporalEvidence.Field.OCCURRENCE, TemporalEvidence.Field.ACTUAL_RELEASE,
+                TemporalEvidence.Field.SOURCE_PUBLICATION, TemporalEvidence.Field.SOURCE_REVISION,
+                TemporalEvidence.Field.SOURCE_UPDATE, TemporalEvidence.Field.PROVIDER_OBSERVATION,
+                TemporalEvidence.Field.DISSEMINATION);
+        return (clocks.containsKey(TemporalEvidence.Field.SOURCE_PUBLICATION)
+                || clocks.containsKey(TemporalEvidence.Field.ACTUAL_RELEASE)
+                || clocks.containsKey(TemporalEvidence.Field.PROVIDER_OBSERVATION))
+                && clocks.entrySet().stream().filter(stamp -> fields.contains(stamp.getKey()))
+                .allMatch(stamp -> stamp.getValue().origin() == TemporalEvidence.Origin.SYNTHETIC
+                        && stamp.getValue().bounds().filter(bounds -> bounds.earliest().isAfter(floor)).isPresent());
+    }
+
+    private static Instant replayFloor(Connection connection, Policy policy, String subject) throws SQLException {
+        try (var query = connection.prepareStatement("""
+                SELECT CASE WHEN fixture_subject_expiry(?) IS NULL THEN fixture_replay_floor(?,?) END
+                """)) {
+            query.setString(1, subject);
+            query.setString(2, policy.dataset().id().provider().name());
+            query.setString(3, policy.dataset().id().name());
+            try (var row = query.executeQuery()) {
+                row.next();
+                var floor = row.getBigDecimal(1);
+                return floor == null ? null : FixtureRetention.instant(floor);
+            }
+        }
+    }
+
+    private static void protectCheckpoint(Connection connection, Policy policy, Batch batch, List<Entry> entries) throws SQLException {
+        try (var statement = connection.prepareStatement("""
+                INSERT INTO checkpoint_dependency VALUES (?,?,'IN_MEMORY','SYNTHETIC',?,?) ON CONFLICT DO NOTHING
+                """)) {
+            bindScope(statement, policy);
+            statement.setString(3, batch.expected().partition());
+            for (var entry : entries) {
+                if (entry.id() != 0) {
+                    statement.setLong(4, entry.id());
+                    statement.addBatch();
+                }
+            }
+            statement.executeBatch();
+        }
     }
 
     public FixtureOutbox outbox() {

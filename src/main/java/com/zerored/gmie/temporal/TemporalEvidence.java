@@ -225,6 +225,14 @@ public record TemporalEvidence(Map<Field, Stamp> clocks, Optional<Window> valid,
         return new Decision(Reason.ELIGIBLE, Optional.empty());
     }
 
+    /** Internal conflict proof requires every mandatory clock even when an earlier gate decides exclusion. */
+    public boolean hasRequiredBounds(Mode mode) {
+        return requiredFields(mode).stream().allMatch(field -> {
+            var stamp = clocks.get(field);
+            return stamp != null && stamp.bounds().isPresent() && compatible(stamp.origin(), mode);
+        });
+    }
+
     public static Decision check(Field field, Stamp stamp, Cut cut, Duration maximumUncertainty) {
         var reason = Reason.ELIGIBLE;
         if (stamp.precision() == Precision.DATE_ONLY) {

@@ -36,7 +36,7 @@ public final class FixtureOutbox {
     public Optional<Ticket> prepare(Policy policy, AsOf query, UUID owner) {
         Objects.requireNonNull(owner);
         return database.write(connection -> {
-            if (!journal.permit(policy, Operation.INTERNAL_PUBLISH, Destination.FIXTURE_STORAGE).allowed()) {
+            if (!canPrepare(connection, policy)) {
                 return Optional.empty();
             }
             var selected = journal.select(connection, policy, query);
@@ -50,24 +50,40 @@ public final class FixtureOutbox {
                 return Optional.empty();
             }
             var row = selected.stored();
+            var deadline = FixtureRetention.earlier(FixtureRetention.grantsExpire(preparation),
+                    FixtureRetention.earlier(FixtureRetention.grantsExpire(research),
+                            FixtureRetention.grantsExpire(selected.decision().entitlement())));
+            if (!deadline.isAfter(FixtureRetention.storageNow(connection))) {
+                return Optional.empty();
+            }
             var reference = row.revision().observation().claim().revision();
             var id = reference.scope().id(Kind.PUBLICATION, "v1-" + reference.revisionId().key()).key();
             try (var statement = connection.prepareStatement("""
-                    INSERT INTO eligible_output(publication_id,evidence_id,contract_version,cut_ns,eligibility_evidence)
-                    VALUES (?,?,1,?,?::jsonb) ON CONFLICT DO NOTHING
+                    INSERT INTO eligible_output(publication_id,evidence_id,contract_version,cut_ns,eligibility_evidence,expires_ns)
+                    SELECT ?,?,1,?,?::jsonb,least(?::numeric,fixture_subject_expiry(?))
+                    WHERE NOT EXISTS (SELECT 1 FROM output_preparation WHERE evidence_id=?)
+                    ON CONFLICT DO NOTHING
                     """)) {
                 statement.setString(1, id);
                 statement.setLong(2, row.id());
                 statement.setBigDecimal(3, epochNanos(query.cut().decisionAt()));
                 statement.setString(4, EvidenceDocument.eligibility(selected.decision(), query.cut(),
                         preparation, archive, research));
+                statement.setBigDecimal(5, epochNanos(deadline));
+                statement.setString(6, reference.logicalId().key());
+                statement.setLong(7, row.id());
                 if (statement.executeUpdate() == 1) {
+                    try (var marker = connection.prepareStatement("INSERT INTO output_preparation VALUES (?)")) {
+                        marker.setLong(1, row.id());
+                        marker.executeUpdate();
+                    }
                     fault.at(FixtureJournal.Boundary.BETWEEN_OUTPUT_AND_OUTBOX);
                     try (var queue = connection.prepareStatement("INSERT INTO outbox(publication_id,owner_generation) VALUES (?,?)")) {
                         queue.setString(1, id);
                         queue.setObject(2, owner);
                         queue.executeUpdate();
                     }
+                    requirePreparation(connection, policy);
                 }
             }
             return current(connection, policy, id, row.id()).map(Current::ticket).filter(ticket -> ticket.owner().equals(owner));
@@ -79,11 +95,14 @@ public final class FixtureOutbox {
         if (publicationId == null || !publicationId.matches("[0-9a-f]{64}")) {
             throw new IllegalArgumentException("Invalid fixture publication identity");
         }
-        return database.read(connection -> journal.canRead(policy)
-                && journal.permit(policy, Operation.INTERNAL_PUBLISH, Destination.FIXTURE_STORAGE).allowed()
-                ? current(connection, policy, publicationId, null).map(Current::ticket)
-                        .filter(ticket -> ticket.owner().equals(owner))
-                : Optional.empty());
+        return database.read(connection -> {
+            if (!canPrepare(connection, policy)) {
+                return Optional.empty();
+            }
+            var value = current(connection, policy, publicationId, null).map(Current::ticket)
+                    .filter(ticket -> ticket.owner().equals(owner));
+            return canPrepare(connection, policy) ? value : Optional.empty();
+        });
     }
 
     public Optional<Ticket> recordFailure(Policy policy, Ticket expected, Failure failure, Duration retryDelay) {
@@ -103,7 +122,7 @@ public final class FixtureOutbox {
 
     private Optional<Ticket> transition(Policy policy, Ticket expected, State next, Failure failure, Duration delay) {
         return database.write(connection -> {
-            if (!journal.canRead(policy) || !journal.permit(policy, Operation.INTERNAL_PUBLISH, Destination.FIXTURE_STORAGE).allowed()) {
+            if (!canPrepare(connection, policy)) {
                 return Optional.empty();
             }
             var current = current(connection, policy, expected.publicationId(), null);
@@ -126,9 +145,21 @@ public final class FixtureOutbox {
                     return Optional.empty();
                 }
             }
+            requirePreparation(connection, policy);
             return Optional.of(new Ticket(expected.publicationId(), expected.owner(), expected.version() + 1,
                     expected.attempts() + 1, next));
         });
+    }
+
+    private boolean canPrepare(Connection connection, Policy policy) throws SQLException {
+        return journal.canRead(policy) && journal.retentionActive(connection, policy)
+                && journal.permit(policy, Operation.INTERNAL_PUBLISH, Destination.FIXTURE_STORAGE).allowed();
+    }
+
+    private void requirePreparation(Connection connection, Policy policy) throws SQLException {
+        if (!canPrepare(connection, policy)) {
+            throw new FixtureDatabase.StorageUnavailable("publication authorization at commit", null);
+        }
     }
 
     private record Current(Ticket ticket, boolean notDue) { }
@@ -138,13 +169,12 @@ public final class FixtureOutbox {
                 SELECT o.owner_generation,o.version,o.attempts,o.state,o.retry_ns,e.evidence_id
                 FROM outbox o JOIN eligible_output q USING(publication_id) JOIN evidence e USING(evidence_id)
                 WHERE o.publication_id=? AND e.provider=? AND e.dataset=? AND e.category=?
-                  AND NOT EXISTS (SELECT 1 FROM evidence x WHERE x.logical_id=e.logical_id AND x.expires_ns<=?)
+                  AND q.expires_ns>fixture_now_ns() AND fixture_subject_expiry(e.logical_id)>fixture_now_ns()
                 """)) {
             statement.setString(1, id);
             statement.setString(2, policy.dataset().id().provider().name());
             statement.setString(3, policy.dataset().id().name());
             statement.setString(4, policy.category().name());
-            statement.setBigDecimal(5, epochNanos(clock.instant()));
             try (var row = statement.executeQuery()) {
                 if (!row.next() || expectedEvidence != null && expectedEvidence != row.getLong(6)) {
                     return Optional.empty();

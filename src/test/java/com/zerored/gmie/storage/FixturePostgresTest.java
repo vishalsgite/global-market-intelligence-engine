@@ -55,6 +55,11 @@ class FixturePostgresTest {
         session = FixtureDatabase.activate(configuration);
     }
 
+    @org.junit.jupiter.api.AfterEach
+    void clearExpiredFixtureRowsBetweenCases() {
+        new FixtureJournal(session, Clock.systemUTC()).purgeExpired(256);
+    }
+
     @Test
     void reproducibleMigrationsFenceAndPermissions() throws Exception {
         assertNotNull(FixtureDatabase.activate(configuration));
@@ -477,6 +482,329 @@ class FixturePostgresTest {
         assertEquals(FixtureJournal.QueryStatus.WITHHELD, fixture.journal.asOf(fixture.policy(),
                 fixture.query(economic, fixture.advance())).status());
     }
+
+
+    @Test
+    void reviewP101PersistsEarliestIndependentRetentionDeadline() throws Exception {
+        var fixture = new Fixture("review-retention");
+        var end = fixture.clock.instant().plusSeconds(120);
+        var policy = reviewPolicy(fixture, Category.ECONOMIC, end, null);
+        var original = fixture.original("independent-deadlines");
+        var checkpoint = fixture.checkpoint("stream", new Ordered(0));
+        assertTrue(fixture.journal.openCheckpoint(policy, checkpoint));
+        assertEquals(QUALIFIED, fixture.journal.append(policy, original).outcome());
+        var expected = FixtureDatabase.epochNanos(end);
+        assertAll(
+                () -> assertEquals(0, expected.compareTo(reviewDeadline("evidence", fixture.dataset.name()))),
+                () -> assertEquals(0, expected.compareTo(reviewDeadline("checkpoint", fixture.dataset.name()))));
+    }
+
+    @Test
+    void reviewP102PurgedWithdrawalCannotBeUndoneByOldDelivery() throws Exception {
+        var fixture = new Fixture("review-resurrection");
+        var original = fixture.original("withdrawn-subject");
+        assertEquals(QUALIFIED, fixture.journal.append(fixture.policy(), original).outcome());
+        fixture.advance();
+        var withdrawal = fixture.revision(original, "withdrawal", Observation.Change.WITHDRAWAL,
+                original.claim().revision());
+        assertEquals(WITHDRAWAL, fixture.journal.append(fixture.policy(), withdrawal).outcome());
+        reviewExpire("evidence", fixture.dataset.name(), "0");
+        assertEquals(2, fixture.journal.purgeExpired(256));
+        assertEquals(0, fixture.countEvidence());
+        var retry = fixture.journal.append(fixture.policy(), original);
+        var eligibility = fixture.journal.asOf(fixture.policy(), fixture.query(original, fixture.advance()));
+        assertAll(
+                () -> assertFalse(retry.resolved(), () -> "expired delivery returned " + retry.outcome()),
+                () -> assertNotEquals(FixtureJournal.QueryStatus.ELIGIBLE, eligibility.status()),
+                () -> assertEquals(0, fixture.countEvidence()));
+    }
+
+    @Test
+    void reviewP103ExpiryUsesDatabaseTimeAcrossJournalCheckpointAndOutbox() throws Exception {
+        var fixture = new Fixture("review-clock");
+        var original = fixture.original("expired-without-purge");
+        var checkpoint = fixture.checkpoint("stream", new Ordered(0));
+        assertTrue(fixture.journal.openCheckpoint(fixture.policy(), checkpoint));
+        assertEquals(QUALIFIED, fixture.journal.append(fixture.policy(), original).outcome());
+        var later = fixture.advance();
+        var query = fixture.query(original, later);
+        var ticket = fixture.journal.outbox().prepare(fixture.policy(), query, UUID.randomUUID()).orElseThrow();
+        // The deadline is past PostgreSQL's wall clock and ahead of the deliberately slow application clock.
+        reviewExpire("evidence", fixture.dataset.name(), "trunc(extract(epoch FROM clock_timestamp())*1000000000)-2000000000");
+        reviewExpire("checkpoint", fixture.dataset.name(), "trunc(extract(epoch FROM clock_timestamp())*1000000000)-2000000000");
+        fixture.clock.move(later.minusSeconds(25));
+        var policy = reviewPolicy(fixture, Category.ECONOMIC, later.plusSeconds(300), Clock.fixed(later, ZoneOffset.UTC));
+        assertEquals(1, fixture.countEvidence());
+        assertAll(
+                () -> assertNotEquals(FixtureJournal.QueryStatus.ELIGIBLE, fixture.journal.asOf(policy, query).status()),
+                () -> assertTrue(fixture.journal.checkpoint(policy, "stream").isEmpty()),
+                () -> assertTrue(fixture.journal.outbox().load(policy, ticket.publicationId(), ticket.owner()).isEmpty()),
+                () -> assertTrue(fixture.journal.outbox().recordFailure(policy, ticket, FixtureOutbox.Failure.PERMANENT,
+                        Duration.ofSeconds(1)).isEmpty()),
+                () -> assertTrue(fixture.journal.outbox().prepare(policy, query, ticket.owner()).isEmpty()));
+    }
+
+    @Test
+    void reviewP104DatabaseVisibleConflictAfterCausalCutDoesNotRewriteHistory() throws Exception {
+        var fixture = new Fixture("review-causal-conflict");
+        var original = fixture.original("shared-native-identity");
+        assertEquals(QUALIFIED, fixture.journal.append(fixture.policy(), original).outcome());
+        fixture.advance();
+        var category = Category.PUBLICATION;
+        var altered = fixture.withPosition(new Observation(original.claim(), category, Observation.Role.PUBLICATION_REFERENCE,
+                Optional.of(new Observation.PublicationReference("invented-restricted-reference")), original.temporal(),
+                original.provenance(), original.quality(), original.coverage()), 11);
+        assertEquals(CONFLICT, fixture.journal.append(fixture.policy(fixture.clock, null, category), altered).outcome());
+        var decision = fixture.advance();
+        var cutoff = new AsOf(original.claim().revision().logicalId(), new Cut(decision, decision, Mode.SYNTHETIC,
+                Use.KNOWN_CONTEXT, Optional.of(new Position("synthetic-order", 10))));
+        assertEquals(2, fixture.countEvidence());
+        assertEquals(FixtureJournal.QueryStatus.ELIGIBLE, fixture.journal.asOf(fixture.policy(), cutoff).status());
+    }
+
+    private static Policy reviewPolicy(Fixture fixture, Category category, Instant historicalEnd, Clock authClock) {
+        return reviewPolicy(fixture, category, historicalEnd, authClock, RETENTION, fixture.created.plusSeconds(3600));
+    }
+
+    private static Policy reviewPolicy(Fixture fixture, Category category, Instant historicalEnd, Clock authClock,
+            Duration historicalWindow, Instant publicationEnd) {
+        var clock = authClock == null ? fixture.clock : authClock;
+        var base = fixture.policy(clock, null, category);
+        var grants = new ArrayList<Entitlement.Grant>();
+        for (var scope : List.of(base.scope(Operation.AUTO_ACQUIRE, Destination.IN_MEMORY),
+                base.scope(Operation.FINGERPRINT, Destination.IN_MEMORY),
+                base.scope(Operation.RESEARCH, Destination.IN_MEMORY),
+                base.scope(Operation.NORMALIZED_RETENTION, Destination.FIXTURE_STORAGE),
+                base.scope(Operation.HISTORICAL_RETENTION, Destination.FIXTURE_STORAGE),
+                base.scope(Operation.RESEARCH, Destination.FIXTURE_STORAGE),
+                base.scope(Operation.INTERNAL_PUBLISH, Destination.FIXTURE_STORAGE))) {
+            var historical = scope.operation() == Operation.HISTORICAL_RETENTION;
+            var retention = scope.operation().boundary() == Entitlement.Boundary.OBSERVATION_RETENTION;
+            grants.add(new Entitlement.Grant("review-" + scope.operation() + "-" + scope.destination(), 1, scope,
+                    retention ? Entitlement.Effect.CONDITIONAL : Entitlement.Effect.ALLOW,
+                    fixture.created.minusSeconds(600), fixture.created.minusSeconds(600),
+                    historical ? historicalEnd : scope.operation() == Operation.INTERNAL_PUBLISH
+                            ? publicationEnd : fixture.created.plusSeconds(3600), TRUST,
+                    retention ? List.of(new Entitlement.MaximumRetention(historical ? historicalWindow : RETENTION)) : List.of()));
+        }
+        return new Policy(base.dataset(), category, new Entitlement(clock, Set.of(TRUST), grants), base.temporalPolicies());
+    }
+
+
+    @Test
+    void r1ShortConditionsAndPublicationDeadlineNeverExtendOnRetry() throws Exception {
+        var fixture = new Fixture("review-bounded-grants");
+        var cutoff = fixture.clock.instant().plusSeconds(60);
+        var rights = reviewPolicy(fixture, Category.ECONOMIC, cutoff.plusSeconds(600), null, Duration.ofMinutes(2), cutoff);
+        var value = fixture.original("grant-subject");
+        assertEquals(QUALIFIED, fixture.journal.append(rights, value).outcome());
+        var stored = reviewDeadline("evidence", fixture.dataset.name());
+        assertTrue(stored.compareTo(FixtureDatabase.epochNanos(cutoff.plusSeconds(75))) < 0);
+        assertEquals(1, scalar("SELECT count(*) FROM gmie_fixture.evidence WHERE dataset='review-bounded-grants' "
+                + "AND retention_evidence->'scope'->>'operation'='NORMALIZED_RETENTION' "
+                + "AND historical_retention_evidence->'scope'->>'operation'='HISTORICAL_RETENTION'"));
+        var query = fixture.query(value, fixture.advance());
+        var ticket = fixture.journal.outbox().prepare(rights, query, UUID.randomUUID()).orElseThrow();
+        assertEquals(1, scalar("SELECT count(*) FROM gmie_fixture.eligible_output WHERE publication_id='"
+                + ticket.publicationId() + "' AND expires_ns=" + FixtureDatabase.epochNanos(cutoff).toPlainString()));
+        assertEquals(DUPLICATE, fixture.journal.append(fixture.policy(), value).outcome());
+        assertEquals(stored, reviewDeadline("evidence", fixture.dataset.name()));
+        fixture.clock.move(cutoff.plusSeconds(1));
+        assertTrue(fixture.journal.outbox().load(rights, ticket.publicationId(), ticket.owner()).isEmpty());
+        assertTrue(fixture.journal.outbox().prepare(fixture.policy(), query, ticket.owner()).isPresent());
+        assertEquals(1, scalar("SELECT count(*) FROM gmie_fixture.eligible_output WHERE publication_id='"
+                + ticket.publicationId() + "' AND expires_ns=" + FixtureDatabase.epochNanos(cutoff).toPlainString()));
+        try (var owner = DriverManager.getConnection("jdbc:postgresql://127.0.0.1:" + configuration.port() + "/gmie_fixture",
+                FixtureDatabase.MIGRATOR, configuration.migrationPassword());
+             var expire = owner.prepareStatement("UPDATE gmie_fixture.eligible_output SET expires_ns=0 WHERE publication_id=?")) {
+            expire.setString(1, ticket.publicationId());
+            assertEquals(1, expire.executeUpdate());
+        }
+        assertEquals(0, fixture.journal.purgeExpired(256));
+        assertEquals(0, fixture.countOutputs());
+        assertTrue(fixture.journal.outbox().prepare(fixture.policy(), query, ticket.owner()).isEmpty());
+        assertEquals(1, fixture.countEvidence());
+        fixture.clock.move(cutoff.plusSeconds(601));
+        assertFalse(fixture.journal.append(rights, value).resolved());
+        assertEquals(stored, reviewDeadline("evidence", fixture.dataset.name()));
+    }
+
+    @Test
+    void r1CleanupRejectsRestampedRetryAndAdmitsFreshAcquisitionInSameDataset() throws Exception {
+        var fixture = new Fixture("review-replay-floor");
+        var original = fixture.original("retired");
+        assertEquals(QUALIFIED, fixture.journal.append(fixture.policy(), original).outcome());
+        reviewExpire("evidence", fixture.dataset.name(), "0");
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var cleanup = executor.submit(() -> fixture.journal.purgeExpired(256));
+            var retry = executor.submit(() -> fixture.journal.append(fixture.policy(), original).outcome());
+            assertEquals(1, cleanup.get(15, TimeUnit.SECONDS));
+            assertEquals(WITHHELD, retry.get(15, TimeUnit.SECONDS));
+        }
+        fixture.advance();
+        fixture.advance();
+        var oldClocks = new EnumMap<Field, Stamp>(Field.class);
+        oldClocks.putAll(original.temporal().clocks());
+        oldClocks.put(Field.RECEIPT, Stamp.exact(fixture.clock.instant(), Origin.SYNTHETIC, "invented-redelivery"));
+        var restamped = new Observation(original.claim(), original.category(), original.role(), original.value(),
+                new TemporalEvidence(oldClocks, Optional.empty(), Optional.empty()), original.provenance(),
+                original.quality(), original.coverage());
+        var restarted = new FixtureJournal(FixtureDatabase.activate(configuration), fixture.clock);
+        assertEquals(WITHHELD, restarted.append(fixture.policy(), restamped).outcome());
+        var fresh = fixture.original("new-acquisition");
+        assertEquals(QUALIFIED, restarted.append(fixture.policy(), fresh).outcome());
+        assertEquals(fresh, restarted.asOf(fixture.policy(), fixture.query(fresh, fixture.advance())).observation().orElseThrow());
+        assertEquals(1, fixture.countEvidence());
+        assertEquals(3, scalar("SELECT count(*) FROM information_schema.columns WHERE table_schema='gmie_fixture' "
+                + "AND table_name='replay_floor' AND column_name IN ('provider','dataset','floor_ns')"));
+    }
+
+    @Test
+    void r1FastAppClockCannotExpireLiveStorageAndDatabaseExpiryClosesDependencies() throws Exception {
+        var fixture = new Fixture("review-fast-clock");
+        var original = fixture.original("live-subject");
+        var start = fixture.checkpoint("part", new Ordered(0));
+        var auth = Clock.fixed(fixture.clock.instant().plusSeconds(100), ZoneOffset.UTC);
+        var policy = reviewPolicy(fixture, Category.ECONOMIC, fixture.clock.instant().plusSeconds(1200), auth);
+        assertTrue(fixture.journal.openCheckpoint(policy, start));
+        assertEquals(ADVANCED, fixture.journal.appendBatch(policy, new Batch(start, new Ordered(1),
+                List.of(new Delivery(original, Optional.of(new Ordered(1)))))).progress());
+        var cut = fixture.query(original, fixture.advance());
+        var ticket = fixture.journal.outbox().prepare(policy, cut, UUID.randomUUID()).orElseThrow();
+
+        fixture.clock.move(fixture.clock.instant().plusSeconds(1200));
+        assertTrue(fixture.journal.checkpoint(policy, "part").isPresent());
+        assertEquals(original, fixture.journal.asOf(policy, cut).observation().orElseThrow());
+        assertTrue(fixture.journal.outbox().load(policy, ticket.publicationId(), ticket.owner()).isPresent());
+        reviewExpire("evidence", fixture.dataset.name(), "0");
+        assertTrue(fixture.journal.checkpoint(policy, "part").isEmpty());
+        var expected = new Checkpoint("part", start.generation(), 1, new Ordered(1));
+        var second = new Batch(expected, new Ordered(2), List.of(new Delivery(original, Optional.of(new Ordered(2)))));
+        assertEquals(STALE_WRITER, fixture.journal.appendBatch(policy, second).progress());
+        assertTrue(fixture.journal.outbox().confirmFixtureAttempt(policy, ticket).isEmpty());
+        assertEquals(1, fixture.journal.purgeExpired(256));
+        assertEquals(0, scalar("SELECT count(*) FROM gmie_fixture.checkpoint WHERE dataset='review-fast-clock'"));
+        assertFalse(fixture.journal.openCheckpoint(policy, start));
+        assertFalse(fixture.journal.openCheckpoint(policy,
+                fixture.checkpoint("part", new Poll(cut.cut().decisionAt().minusSeconds(20)))));
+        var watermark = FixtureRetention.instant(BigDecimal.valueOf(scalar("SELECT gmie_fixture.fixture_now_ns()")));
+        assertTrue(fixture.journal.openCheckpoint(policy, fixture.checkpoint("part", new Poll(watermark))));
+    }
+
+    @Test
+    void r1RecoverySkipsExpiredUnwitnessedRowsAndAuthorizationLossRollsBack() throws Exception {
+        var fixture = new Fixture("review-commit");
+        var initial = fixture.clock.instant();
+        var auth = new MutableClock(initial);
+        var cutoff = initial.plusSeconds(120);
+        var rights = reviewPolicy(fixture, Category.ECONOMIC, cutoff, auth);
+        var observation = fixture.original("commit-boundary");
+        var loss = new FixtureJournal(session, fixture.clock, boundary -> {
+            if (boundary == FixtureJournal.Boundary.AFTER_JOURNAL) {
+                auth.move(cutoff.plusSeconds(1));
+            }
+        });
+        assertThrows(FixtureDatabase.StorageUnavailable.class, () -> loss.append(rights, observation));
+        assertEquals(0, fixture.countEvidence());
+        auth.move(initial);
+        var interrupted = fixture.withFault(FixtureJournal.Boundary.AFTER_COMMIT_BEFORE_VISIBILITY);
+        assertThrows(InjectedFailure.class, () -> interrupted.append(rights, observation));
+        assertEquals(1, fixture.countEvidence());
+        reviewExpire("evidence", fixture.dataset.name(), "0");
+        assertEquals(0, fixture.journal.recoverVisibility(rights));
+        assertEquals(0, scalar("SELECT count(*) FROM gmie_fixture.visibility JOIN gmie_fixture.evidence USING(evidence_id) "
+                + "WHERE dataset='review-commit'"));
+    }
+
+    @Test
+    void r1DeferredDatabaseGuardChecksActualExpiryEvenWithoutAppValidation() throws Exception {
+        var fixture = new Fixture("review-deferred");
+        var original = fixture.original("commit-deadline");
+        assertEquals(QUALIFIED, fixture.journal.append(fixture.policy(), original).outcome());
+        var ticket = fixture.journal.outbox().prepare(fixture.policy(), fixture.query(original, fixture.advance()),
+                UUID.randomUUID()).orElseThrow();
+        reviewExpire("evidence", fixture.dataset.name(), "0");
+        try (var connection = database();
+             var update = connection.prepareStatement("UPDATE gmie_fixture.outbox SET version=version+1 WHERE publication_id=?")) {
+            connection.setSchema("gmie_fixture");
+            connection.setAutoCommit(false);
+            update.setString(1, ticket.publicationId());
+            assertEquals(1, update.executeUpdate());
+            var failure = assertThrows(SQLException.class, connection::commit);
+            assertEquals("23514", failure.getSQLState());
+            connection.rollback();
+        }
+        assertEquals(1, scalar("SELECT count(*) FROM gmie_fixture.outbox WHERE publication_id='"
+                + ticket.publicationId() + "' AND version=0"));
+    }
+
+    @Test
+    void r1CrossCategoryCutoffMatrixAndMetadataAuthorizationSurviveRestart() {
+        var fixture = new Fixture("review-cross-matrix");
+        var cutoffTime = fixture.clock.instant().plusSeconds(60);
+        for (int i = 0; i < 7; i++) {
+            var original = fixture.original("matrix-" + i);
+            assertEquals(QUALIFIED, fixture.journal.append(fixture.policy(), original).outcome());
+            boolean earlier = i == 0;
+            boolean later = i == 1;
+            var time = earlier ? cutoffTime.minusSeconds(1) : later ? cutoffTime.plusSeconds(1) : cutoffTime;
+            var position = switch (i) {
+                case 0, 2 -> Optional.of(new Position("review-stream", 9));
+                case 3, 5, 6 -> Optional.of(new Position("review-stream", 11));
+                case 4 -> Optional.of(new Position("other-stream", 11));
+                default -> Optional.<Position>empty();
+            };
+            var clocks = new EnumMap<Field, Stamp>(Field.class);
+            original.temporal().clocks().keySet().forEach(field -> clocks.put(field,
+                    Stamp.exact(time, Origin.SYNTHETIC, "invented-private-clock-ref", position)));
+            if (i == 5) {
+                clocks.remove(Field.RECEIPT);
+            }
+            var conflict = new Observation(original.claim(), Category.PUBLICATION, Observation.Role.PUBLICATION_REFERENCE,
+                    Optional.of(new Observation.PublicationReference("fixture-private-content")),
+                    new TemporalEvidence(clocks, Optional.empty(), Optional.empty()), original.provenance(),
+                    original.quality(), original.coverage());
+            var other = fixture.policy(fixture.clock, i == 6 ? Operation.RESEARCH : null, Category.PUBLICATION);
+            assertEquals(CONFLICT, fixture.journal.append(other, conflict).outcome());
+        }
+        fixture.clock.move(cutoffTime.plusSeconds(5));
+        var restarted = new FixtureJournal(FixtureDatabase.activate(configuration), fixture.clock);
+        for (int i = 0; i < 7; i++) {
+            var reference = fixture.ref("matrix-" + i, "original");
+            var cut = new AsOf(reference.logicalId(), new Cut(cutoffTime, cutoffTime, Mode.SYNTHETIC,
+                    Use.KNOWN_CONTEXT, Optional.of(new Position("review-stream", 10))));
+            var expected = i == 1 || i == 3 ? FixtureJournal.QueryStatus.ELIGIBLE : FixtureJournal.QueryStatus.WITHHELD;
+            assertEquals(expected, fixture.journal.asOf(fixture.policy(), cut).status(), "before restart case " + i);
+            assertEquals(expected, restarted.asOf(fixture.policy(), cut).status(), "after restart case " + i);
+            if (expected == FixtureJournal.QueryStatus.ELIGIBLE) {
+                assertInstanceOf(Observation.EconomicValue.class, restarted.asOf(fixture.policy(), cut)
+                        .observation().orElseThrow().value().orElseThrow());
+            }
+        }
+    }
+
+
+    private static BigDecimal reviewDeadline(String table, String dataset) throws SQLException {
+        try (var connection = database();
+             var query = connection.prepareStatement("SELECT expires_ns FROM gmie_fixture." + table + " WHERE dataset=?")) {
+            query.setString(1, dataset);
+            try (var row = query.executeQuery()) {
+                assertTrue(row.next());
+                return row.getBigDecimal(1);
+            }
+        }
+    }
+
+    private static void reviewExpire(String table, String dataset, String deadlineExpression) throws SQLException {
+        try (var owner = DriverManager.getConnection("jdbc:postgresql://127.0.0.1:" + configuration.port() + "/gmie_fixture",
+                FixtureDatabase.MIGRATOR, configuration.migrationPassword());
+             var statement = owner.prepareStatement("UPDATE gmie_fixture." + table + " SET expires_ns="
+                     + deadlineExpression + " WHERE dataset=?")) {
+            statement.setString(1, dataset);
+            assertTrue(statement.executeUpdate() > 0);
+        }
+    }
+
 
     private static FixtureDatabase.Settings settings(int port, UUID marker, Duration retention) {
         return new FixtureDatabase.Settings(true, port, marker, configuration.migrationPassword(),

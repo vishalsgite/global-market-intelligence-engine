@@ -118,6 +118,31 @@ final class EvidenceDocument {
                 Optional.of(row.source().domain()), new Observation.Quality(java.util.Set.copyOf(row.quality())), row.coverage());
     }
 
+    private record IntegrityClocks(Map<TemporalEvidence.Field, SavedStamp> clocks, Window valid) { }
+
+    static String integrity(TemporalEvidence temporal) {
+        var clocks = new EnumMap<TemporalEvidence.Field, SavedStamp>(TemporalEvidence.Field.class);
+        temporal.clocks().forEach((field, stamp) -> {
+            if (field != TemporalEvidence.Field.SCHEDULED) {
+                var saved = SavedStamp.from(stamp);
+                clocks.put(field, new SavedStamp(saved.precision(), saved.origin(), saved.earliest(), saved.latest(),
+                        saved.sourceDate(), saved.zone(), saved.position(), "fixture-integrity-clock"));
+            }
+        });
+        return JSON.writeValueAsString(new IntegrityClocks(clocks, temporal.valid().map(Window::from).orElse(null)));
+    }
+
+    static TemporalEvidence integrity(String document) {
+        var proof = JSON.readValue(document, IntegrityClocks.class);
+        var clocks = new EnumMap<TemporalEvidence.Field, TemporalEvidence.Stamp>(TemporalEvidence.Field.class);
+        proof.clocks().forEach((field, stamp) -> clocks.put(field, stamp.toStamp()));
+        return new TemporalEvidence(clocks, Optional.ofNullable(proof.valid()).map(Window::domain), Optional.empty());
+    }
+
+    static String retention(FixtureRetention.Rights rights) {
+        return JSON.writeValueAsString(Map.of("normalized", rights.normalized(), "historical", rights.historical()));
+    }
+
     static String decision(Entitlement.Decision decision) {
         return JSON.writeValueAsString(decision);
     }

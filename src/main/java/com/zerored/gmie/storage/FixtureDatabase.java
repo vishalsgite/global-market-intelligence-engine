@@ -80,11 +80,11 @@ public class FixtureDatabase {
         try {
             var flyway = Flyway.configure().dataSource(migration).defaultSchema(SCHEMA).schemas(SCHEMA)
                     .createSchemas(false).cleanDisabled(true).validateMigrationNaming(true).ignoreMigrationPatterns(new String[0])
-                    .target("1").locations("classpath:db/gmie-fixture").load();
+                    .target("2").locations("classpath:db/gmie-fixture").load();
             flyway.migrate();
             flyway.validate();
             var current = flyway.info().current();
-            if (current == null || !current.getVersion().getVersion().equals("1")) {
+            if (current == null || !current.getVersion().getVersion().equals("2")) {
                 throw new StorageUnavailable("schema compatibility", null);
             }
         } catch (FlywayException failure) {

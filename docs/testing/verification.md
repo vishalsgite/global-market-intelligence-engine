@@ -46,3 +46,7 @@ The same three `IndependentReviewRegressionTest` cases ran before and after the 
 ## Phase 4.1D PostgreSQL evidence
 
 Run `powershell -NoProfile -File scripts/verify-phase-4.1d.ps1 -Offline` to exercise Maven `clean verify` with PostgreSQL tests and a disposable, uniquely scoped PostgreSQL 16 fixture. Running Maven without the fixture switch exercises the non-database suite and intentionally skips the gated PostgreSQL group. See [the phase report](../status/phase-4.1d.md) for the result, failure injection, isolation and measurement.
+
+## Phase 4.1D-R.1 independent review regressions
+
+Use the fixture verifier from the GMIE repository root. The normal run exercises all prior tests plus the new storage regressions. For a separate populated upgrade run, set `MAVEN_ARGS=-Dtest=FixtureV1UpgradeIT` in the child shell before running the same verifier. It provisions V1, seeds it, and activates V2 in a separate disposable PostgreSQL instance. The four reproduction methods can be selected using `-Dtest=FixturePostgresTest#reviewP1*`. [Before-and-after ledger](../status/phase-4.1d-r.1.md)
