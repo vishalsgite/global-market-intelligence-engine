@@ -30,3 +30,12 @@ The [phase trace](../status/phase-4.1a.md#implementation-and-verification-trace)
 ## Phase 4.1D fixture trace
 
 The [4.1D evidence ledger](../status/phase-4.1d.md) maps R02, R07 and R10 to exact dataset retention, normalized evidence, known-as-of revision checks, checkpoint CAS and PostgreSQL failure-injection coverage. R09 and 4.3C streaming and downstream delivery remain independently gated. The [storage contract](../architecture/lld/phase-4.1d-storage.md) records boundaries cleared under GMIE-4.1A-R.1-IR-001.
+
+## Phase 4.1C.0 global qualification trace
+
+| Requirements | Phase evidence | Next gate |
+|---|---|---|
+| R02, R10 | [Global dossiers and verification ledger](../status/phase-4.1c.0.md) exercise synthetic isolation and preserve all real-provider holds. | Verify actual per-key read-only coverage and written rights before separate acquisition authorization. |
+| R03 | [Global normalization contract](../architecture/lld/global-offline-normalization.md) maps explicit basis, currency, unit, clock, calendar version and market role. | Qualify actual source identity, vendor price and session semantics, then measure latency and evaluate horizon-specific relevance. |
+| R04, R08 | [Research prerequisites](../financial-research/global-market-prerequisites.md) document possible NIFTY and derivative effects, evidence gaps and lawful evaluation controls. | Qualified domestic controls, lawful histories and empirical evaluation. |
+| R07 | Synthetic cutoff and revision tests and isolated PostgreSQL restart verification preserve earlier views. | Qualify source update, revision and actual consumer-availability evidence on an approved path. |

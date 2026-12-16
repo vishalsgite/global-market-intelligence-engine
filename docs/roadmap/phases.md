@@ -45,3 +45,7 @@ Independent review `GMIE-4.1A-IR-001` reproduced defects in source-update cutoff
 ## Phase 4.1B.0 current gate
 
 **GMIE-4.1D-R.1-IR-001** closed the synthetic foundation and authorized bounded Indian source qualification at `1d688b58dada8c424ae01eb58fb190bd1bc09af5`. The [offline qualification record](../status/phase-4.1b.0.md) covers RBI MPC and MoSPI headline CPI only. Independent review, dataset and route rights, verified operational schema and timing, and separate authorization remain prerequisites to real acquisition. Other Indian and global provider implementation has separate gates.
+
+## Phase 4.1C.0 global qualification gate
+
+The bounded global slice follows the accepted 4.1B.0 baseline. [Phase record](../status/phase-4.1c.0.md) and [global contract](../architecture/lld/global-offline-normalization.md) cover official documentation and synthetic offline behavior. Real Upstox work requires separate owner authorization and independent confirmation of selected key, basis, origin, clocks, history, access rights and eligible use. FRED/ALFRED remain blocked under existing rights decisions. The Phase 4.1C adapter scope above remains prospective. Phase 4.2A requires a separate independent review and owner authorization.

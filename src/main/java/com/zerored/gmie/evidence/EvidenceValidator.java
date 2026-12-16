@@ -79,9 +79,10 @@ public final class EvidenceValidator {
         addWindow(fields, observation.temporal().effective());
         for (var sourceField : new Field[] {Field.OCCURRENCE, Field.SCHEDULED, Field.ACTUAL_RELEASE,
                 Field.SOURCE_PUBLICATION, Field.SOURCE_REVISION, Field.PROVIDER_OBSERVATION,
-                Field.DISSEMINATION, Field.SOURCE_UPDATE, Field.SUPERSESSION}) {
+                Field.DISSEMINATION, Field.SOURCE_UPDATE, Field.SUPERSESSION, Field.CANDLE_START, Field.CANDLE_END}) {
             var stamp = observation.temporal().clocks().get(sourceField);
-            if (sourceField == Field.SUPERSESSION && stamp == null) {
+            if (stamp == null && (sourceField == Field.SUPERSESSION || sourceField == Field.CANDLE_START
+                    || sourceField == Field.CANDLE_END)) {
                 continue;
             }
             fields.add(sourceField.name());

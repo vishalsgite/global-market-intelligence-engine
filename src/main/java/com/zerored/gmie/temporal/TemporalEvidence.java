@@ -18,7 +18,7 @@ import java.util.Optional;
 public record TemporalEvidence(Map<Field, Stamp> clocks, Optional<Window> valid, Optional<Window> effective) {
     public enum Field {
         OCCURRENCE, SCHEDULED, ACTUAL_RELEASE, SOURCE_PUBLICATION, SOURCE_REVISION, SOURCE_UPDATE,
-        PROVIDER_OBSERVATION, DISSEMINATION, RECEIPT, FIRST_OBSERVED, FIRST_KNOWN,
+        PROVIDER_OBSERVATION, PROVIDER_UPDATE, RESPONSE_GENERATED, DISSEMINATION, RECEIPT, FIRST_OBSERVED, FIRST_KNOWN, CANDLE_START, CANDLE_END,
         AVAILABILITY, QUALIFICATION, ASSESSMENT, PRODUCER_DURABLE, CONSUMER_DURABLE, SUPERSESSION
     }
     public enum Precision { EXACT, SECOND, MINUTE, DATE_ONLY, BOUNDED, UNKNOWN }
@@ -308,7 +308,7 @@ public record TemporalEvidence(Map<Field, Stamp> clocks, Optional<Window> valid,
         return switch (field) {
             case SCHEDULED -> false;
             case OCCURRENCE, ACTUAL_RELEASE, SOURCE_PUBLICATION, SOURCE_REVISION, SOURCE_UPDATE,
-                    PROVIDER_OBSERVATION, DISSEMINATION, RECEIPT, FIRST_OBSERVED, FIRST_KNOWN,
+                    PROVIDER_OBSERVATION, PROVIDER_UPDATE, RESPONSE_GENERATED, DISSEMINATION, RECEIPT, FIRST_OBSERVED, FIRST_KNOWN, CANDLE_START, CANDLE_END,
                     AVAILABILITY, QUALIFICATION, ASSESSMENT, PRODUCER_DURABLE, CONSUMER_DURABLE, SUPERSESSION -> true;
         };
     }
@@ -323,7 +323,7 @@ public record TemporalEvidence(Map<Field, Stamp> clocks, Optional<Window> valid,
 
     private static final List<Field> SOURCE_ASSERTIONS = List.of(Field.OCCURRENCE, Field.ACTUAL_RELEASE,
             Field.SOURCE_PUBLICATION, Field.SOURCE_REVISION, Field.SOURCE_UPDATE, Field.PROVIDER_OBSERVATION,
-            Field.DISSEMINATION);
+            Field.PROVIDER_UPDATE, Field.RESPONSE_GENERATED, Field.DISSEMINATION, Field.CANDLE_START, Field.CANDLE_END);
     private static final List<Field> PROCESSING_ORDER = List.of(Field.FIRST_OBSERVED, Field.RECEIPT, Field.FIRST_KNOWN,
             Field.QUALIFICATION, Field.ASSESSMENT, Field.PRODUCER_DURABLE, Field.CONSUMER_DURABLE);
     private static final List<Field> SYNTHETIC_REQUIRED = List.of(

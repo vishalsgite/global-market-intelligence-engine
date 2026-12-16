@@ -54,3 +54,7 @@ Use the fixture verifier from the GMIE repository root. The normal run exercises
 ## Phase 4.1B.0 offline qualification verification
 
 Use the existing isolated fixture verifier from GMIE root to run the full suite. The new `IndianPublicationOfflineTest` exercises document-level field contracts with invented inputs. `FixturePostgresTest.syntheticIndianReleaseFactsRoundTripThroughTheReviewedJournal` independently exercises compatibility with the reviewed PostgreSQL journal and revision visibility. See [the acceptance ledger](../status/phase-4.1b.0.md) for executed counts, scope and unverified real-provider behavior.
+
+## Phase 4.1C.0 global offline and PostgreSQL regression
+
+Executed the [Phase 4.1D fixture verifier](../../scripts/verify-phase-4.1d.ps1) with `-Offline`. The verifier ran `mvn -B -ntp -Dgmie.fixture.it=true -o clean verify` on PostgreSQL 16.16. **195 passed, 0 failures, 0 errors, 0 skipped**, including all 177 baseline cases, 13 new global offline tests, one new PostgreSQL test and four new temporal matrix executions. There were 28 PostgreSQL integration tests in total. The added storage test covers invented completed candle deduplication, correction, restart and unchanged historical cutoff outcome. The [phase ledger](../status/phase-4.1c.0.md) traces the twenty requested scenarios and records infrastructure cleanup. Provider network and market usefulness were outside execution scope.

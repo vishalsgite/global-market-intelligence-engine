@@ -18,3 +18,5 @@
 - Remediated the four Phase 4.1D independent-review findings under `GMIE-4.1D-IR-001`. Added V2 fixture retention proof, PostgreSQL expiry and commit checks, scoped replay floors, and authorized causal conflict metadata. The published V1 migration remains intact.
 
 - Qualified official documentation for RBI MPC and MoSPI headline CPI in Phase 4.1B.0. Added synthetic offline mapping and verified compatibility with the existing journal. Actual acquisition remains gated.
+
+- Completed Phase 4.1C.0 official Upstox and FRED/ALFRED qualification and added synthetic-only global instrument, clock, session and role normalization. Verified delayed quote age, cutoff ordering, DST, session dates and journal correction replay. Real access, storage and ML entitlements remain gated.

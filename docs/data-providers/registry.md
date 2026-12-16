@@ -59,3 +59,9 @@ For public HTML/PDF/CSV/RSS records, the documented presence of a file or displa
 | NSDL | Official pilot catalogue describes FPI/DII reports. Custodian reporting can cover previous trading days. | Approved production route, provisional/confirmed lineage, update time and as-of coverage, machine access and retention rights. [FPI catalogue](https://pilot.fpi.nsdl.co.in/Reports/ReportsListing.aspx) |
 
 The [offline contracts](../architecture/lld/indian-publication-contracts.md) neither register nor qualify a real provider. Database and fixture permissions retain their existing scope.
+
+## Phase 4.1C.0 global dataset queue
+
+The [instrument dossier](upstox.md#phase-41c0-global-instrument-qualification) separates exact documented keys from display labels, generic endpoint parameters from global product claims, and contractual permission from observed account access. Start any separately authorized Upstox qualification with a single identified key. Establish economic basis, origin, currency, scale, calendar, source timestamp, entitlements and historical corrections first. Global refresh categories are product documentation. No instrument coverage or latency was measured.
+
+The [FRED and ALFRED dossier](fred.md#phase-41c0-restrictions-and-candidate-roles) lists possible future research context. Both remain blocked. No alternate surface is approved. [Phase verification and gates](../status/phase-4.1c.0.md).

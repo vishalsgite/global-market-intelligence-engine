@@ -93,6 +93,11 @@ public final class Eligibility {
         if (!temporal.eligible()) {
             return new Decision(Reason.TEMPORAL, grant, Optional.of(temporal), Optional.empty());
         }
+        if (observation.role() == Role.CURRENT_MARKET
+                && observation.temporal().valid().filter(session -> !session.contains(cut.decisionAt())).isPresent()) {
+            var closed = new TemporalEvidence.Decision(TemporalEvidence.Reason.OUTSIDE_VALIDITY, Optional.empty());
+            return new Decision(Reason.TEMPORAL, grant, Optional.of(closed), Optional.empty());
+        }
         if (observation.category() == Category.MARKET
                 && (observation.role() != Role.HISTORICAL_RESEARCH || policy.maximumObservationAge().isPresent())
                 && observation.claim().change() != Observation.Change.WITHDRAWAL) {

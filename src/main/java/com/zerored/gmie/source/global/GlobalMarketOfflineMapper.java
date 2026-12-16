@@ -1,0 +1,248 @@
+package com.zerored.gmie.source.global;
+
+import static com.zerored.gmie.source.SourceCatalog.identifier;
+import static com.zerored.gmie.temporal.TemporalEvidence.Field.CANDLE_END;
+import static com.zerored.gmie.temporal.TemporalEvidence.Field.CANDLE_START;
+
+import com.zerored.gmie.evidence.Observation;
+import com.zerored.gmie.evidence.ObservationIdentity;
+import com.zerored.gmie.source.SourceCatalog;
+import com.zerored.gmie.temporal.TemporalEvidence;
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.Currency;
+import java.util.EnumMap;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+
+/** Invented structured market inputs only. Projects onto the reviewed synthetic market evidence contract. */
+public final class GlobalMarketOfflineMapper {
+    public static final String SCHEMA = "fixture-global-market-v1";
+    private static final Currency USD = Currency.getInstance("USD");
+    private static final Currency INR = Currency.getInstance("INR");
+
+    public enum Basis { CASH_INDEX, FUTURES_CONTRACT, SPOT_FX, CONTINUOUS_INDICATOR, UNQUALIFIED }
+    public enum Use { CURRENT, OVERNIGHT, VERIFIED_CLOSE }
+    public enum Category { QUOTE, COMPLETED_CANDLE_CLOSE, OFFICIAL_CLOSE, UNSUPPORTED }
+    public enum Disposition {
+        MAPPED, SOURCE_MISMATCH, UNKNOWN_INSTRUMENT, UNSUPPORTED_BASIS, UNIT_MISMATCH, UNSUPPORTED_CATEGORY,
+        MISSING_VALUE, COVERAGE_WITHHELD, MISSING_CLOCK, CONTRADICTORY_CLOCKS, SESSION_MISMATCH,
+        VERIFIED_CLOSE_REQUIRED, AMBIGUOUS_EDITION
+    }
+
+    public record Instrument(String id, String venue, String calendarVersion, Basis basis, Observation.Unit unit,
+            Optional<Currency> currency, String identityEvidence) {
+        public Instrument {
+            id = boundedId(id);
+            venue = identifier(venue);
+            calendarVersion = identifier(calendarVersion);
+            identityEvidence = identifier(identityEvidence);
+            Objects.requireNonNull(basis);
+            Objects.requireNonNull(unit);
+            Objects.requireNonNull(currency);
+            if (!unitMatches(basis, unit, currency)) {
+                throw new IllegalArgumentException("Synthetic instrument basis, unit or quote currency is unqualified");
+            }
+        }
+
+        private static boolean unitMatches(Basis basis, Observation.Unit unit, Optional<Currency> currency) {
+            return switch (basis) {
+                case CASH_INDEX -> unit == Observation.Unit.INDEX_POINTS && currency.isEmpty();
+                case SPOT_FX -> unit == Observation.Unit.INR_PER_USD && currency.filter(INR::equals).isPresent();
+                case FUTURES_CONTRACT -> unit == Observation.Unit.INDEX_POINTS && currency.isPresent()
+                        || unit == Observation.Unit.USD_PER_BARREL && currency.filter(USD::equals).isPresent();
+                case CONTINUOUS_INDICATOR -> switch (unit) {
+                    case INDEX_POINTS -> true;
+                    case INR_PER_USD -> currency.filter(INR::equals).isPresent();
+                    case USD_PER_BARREL -> currency.filter(USD::equals).isPresent();
+                    default -> false;
+                };
+                case UNQUALIFIED -> false;
+            };
+        }
+    }
+
+    public record Candle(Instant start, Instant end) {
+        public Candle {
+            Objects.requireNonNull(start);
+            Objects.requireNonNull(end);
+            if (!start.isBefore(end)) {
+                throw new IllegalArgumentException("Invalid completed candle interval");
+            }
+        }
+    }
+
+    public record Edition(String id, Observation.Change change, Optional<String> predecessor) {
+        public Edition {
+            id = identifier(id);
+            Objects.requireNonNull(change);
+            predecessor = predecessor.map(SourceCatalog::identifier);
+        }
+
+        boolean valid(GlobalMarketClocks clocks) {
+            return switch (change) {
+                case ORIGINAL -> predecessor.isEmpty() && clocks.revision().isEmpty();
+                case CORRECTION, REVISION -> predecessor.isPresent() && predecessor.filter(id::equals).isEmpty()
+                        && clocks.revision().isPresent();
+                default -> false;
+            };
+        }
+    }
+
+    public record Sample(SourceCatalog.DatasetId dataset, String schema, String instrument, Basis basis,
+            Observation.Unit unit, Optional<Currency> currency, Category category, Use use, String sourceEvent,
+            Edition edition, Optional<BigDecimal> value, Observation.Coverage coverage, String sessionId,
+            LocalDate sessionDate, Optional<Candle> candle, Optional<String> closingEvidence, GlobalMarketClocks clocks) {
+        public Sample {
+            Objects.requireNonNull(dataset);
+            schema = identifier(schema);
+            instrument = boundedId(instrument);
+            Objects.requireNonNull(basis);
+            Objects.requireNonNull(unit);
+            Objects.requireNonNull(currency);
+            Objects.requireNonNull(category);
+            Objects.requireNonNull(use);
+            sourceEvent = boundedId(sourceEvent);
+            Objects.requireNonNull(edition);
+            Objects.requireNonNull(value);
+            Objects.requireNonNull(coverage);
+            sessionId = identifier(sessionId);
+            Objects.requireNonNull(sessionDate);
+            Objects.requireNonNull(candle);
+            closingEvidence = closingEvidence.map(SourceCatalog::identifier);
+            Objects.requireNonNull(clocks);
+        }
+    }
+
+    public record Normalized(Sample sample, Instrument instrument, GlobalSession session, Observation observation) { }
+    public record Result(Disposition disposition, Observation.Coverage coverage, Optional<Normalized> normalized) { }
+
+    private final SourceCatalog.Dataset dataset;
+    private final Map<String, Instrument> instruments;
+    private final Map<String, GlobalSession> sessions;
+
+    public GlobalMarketOfflineMapper(SourceCatalog.Dataset dataset, Map<String, Instrument> instruments,
+            Map<String, GlobalSession> sessions) {
+        if (!dataset.id().provider().synthetic() || dataset.route() != SourceCatalog.Route.IN_MEMORY
+                || dataset.qualification() != SourceCatalog.Qualification.QUALIFIED
+                || !dataset.categories().contains(SourceCatalog.Category.MARKET)
+                || !dataset.definitionVersion().equals(SCHEMA)) {
+            throw new IllegalArgumentException("Global mapper requires the configured synthetic market dataset");
+        }
+        this.dataset = dataset;
+        this.instruments = Map.copyOf(instruments);
+        this.sessions = Map.copyOf(sessions);
+        if (this.instruments.isEmpty() || this.instruments.size() > 64 || this.sessions.isEmpty() || this.sessions.size() > 2048
+                || this.instruments.entrySet().stream().anyMatch(row -> !row.getKey().equals(row.getValue().id()))
+                || this.sessions.entrySet().stream().anyMatch(row -> !row.getKey().equals(row.getValue().id()))) {
+            throw new IllegalArgumentException("Invalid configured instrument or session evidence");
+        }
+    }
+
+    public Result map(Sample sample) {
+        if (!dataset.id().equals(sample.dataset()) || !dataset.definitionVersion().equals(sample.schema())) {
+            return withheld(sample, Disposition.SOURCE_MISMATCH);
+        }
+        var instrument = instruments.get(sample.instrument());
+        if (instrument == null) {
+            return withheld(sample, Disposition.UNKNOWN_INSTRUMENT);
+        }
+        if (instrument.basis() != sample.basis()) {
+            return withheld(sample, Disposition.UNSUPPORTED_BASIS);
+        }
+        if (instrument.unit() != sample.unit() || !instrument.currency().equals(sample.currency())) {
+            return withheld(sample, Disposition.UNIT_MISMATCH);
+        }
+        if (sample.category() == Category.UNSUPPORTED || (sample.category() == Category.COMPLETED_CANDLE_CLOSE)
+                != sample.candle().isPresent()) {
+            return withheld(sample, Disposition.UNSUPPORTED_CATEGORY);
+        }
+        if (!sample.edition().valid(sample.clocks())) {
+            return withheld(sample, Disposition.AMBIGUOUS_EDITION);
+        }
+        if (sample.value().isEmpty()) {
+            return withheld(sample, Disposition.MISSING_VALUE);
+        }
+        if (sample.coverage() != Observation.Coverage.OBSERVED) {
+            return withheld(sample, Disposition.COVERAGE_WITHHELD);
+        }
+        if (!sample.clocks().knownAndSynthetic()) {
+            return withheld(sample, Disposition.MISSING_CLOCK);
+        }
+        if (!sample.clocks().consistent()) {
+            return withheld(sample, Disposition.CONTRADICTORY_CLOCKS);
+        }
+        var session = sessions.get(sample.sessionId());
+        if (session == null || !session.venue().equals(instrument.venue())
+                || !session.calendarVersion().equals(instrument.calendarVersion())
+                || !session.sessionDate().equals(sample.sessionDate()) || session.window().isEmpty()) {
+            return withheld(sample, Disposition.SESSION_MISMATCH);
+        }
+        var window = session.window().orElseThrow();
+        var observed = sample.clocks().observed().orElseThrow().bounds().orElseThrow();
+        var qualification = sample.clocks().qualified().bounds().orElseThrow();
+        if (sample.use() == Use.VERIFIED_CLOSE) {
+            if (sample.category() != Category.OFFICIAL_CLOSE || sample.closingEvidence().isEmpty()
+                    || !observed.earliest().equals(window.until()) || !observed.latest().equals(window.until())) {
+                return withheld(sample, Disposition.VERIFIED_CLOSE_REQUIRED);
+            }
+        } else if (sample.category() == Category.OFFICIAL_CLOSE || sample.closingEvidence().isPresent()) {
+            return withheld(sample, Disposition.VERIFIED_CLOSE_REQUIRED);
+        } else if (observed.earliest().isBefore(window.from())
+                || (sample.use() == Use.CURRENT || sample.candle().isEmpty()
+                        ? !observed.latest().isBefore(window.until()) : observed.latest().isAfter(window.until()))
+                || sample.candle().filter(c -> c.start().isBefore(window.from()) || c.end().isAfter(window.until())
+                        || !observed.earliest().equals(c.end()) || !observed.latest().equals(c.end())).isPresent()
+                || sample.use() == Use.CURRENT && !qualification.latest().isBefore(window.until())
+                || sample.use() == Use.OVERNIGHT && qualification.earliest().isBefore(window.until())) {
+            return withheld(sample, Disposition.SESSION_MISMATCH);
+        }
+        var observation = project(sample, session, window);
+        return new Result(Disposition.MAPPED, sample.coverage(), Optional.of(new Normalized(sample, instrument, session, observation)));
+    }
+
+    private Observation project(Sample sample, GlobalSession session, TemporalEvidence.Window window) {
+        var scope = new ObservationIdentity.Scope(dataset.id(), ObservationIdentity.Namespace.SYNTHETIC);
+        var instrument = sample.instrument();
+        // Length framing keeps opaque identifiers unambiguous without hashing market payloads here.
+        var subject = instrument.length() + ":" + instrument + ":" + sample.use().name() + ":" + sample.sourceEvent();
+        var edition = sample.edition();
+        var claim = new Observation.Claim(new Observation.RevisionRef(scope, subject, edition.id()), edition.change(),
+                edition.predecessor().map(id -> new Observation.RevisionRef(scope, subject, id)), "fixture-global-edition");
+        var role = switch (sample.use()) {
+            case CURRENT -> Observation.Role.CURRENT_MARKET;
+            case OVERNIGHT -> Observation.Role.OVERNIGHT;
+            case VERIFIED_CLOSE -> Observation.Role.LAST_VERIFIED_CLOSE;
+        };
+        var basis = sample.use() == Use.VERIFIED_CLOSE ? Observation.PriceBasis.VERIFIED_CLOSE : Observation.PriceBasis.OBSERVATION;
+        var value = new Observation.MarketValue(instrument, sample.value().orElseThrow(), sample.unit(), basis, sample.closingEvidence());
+        var temporal = sample.clocks().temporal(sample.use() == Use.CURRENT ? Optional.of(window) : Optional.empty());
+        if (sample.candle().isPresent()) {
+            var candle = sample.candle().orElseThrow();
+            var stamps = new EnumMap<TemporalEvidence.Field, TemporalEvidence.Stamp>(TemporalEvidence.Field.class);
+            stamps.putAll(temporal.clocks());
+            stamps.put(CANDLE_START, TemporalEvidence.Stamp.exact(candle.start(), TemporalEvidence.Origin.SYNTHETIC, session.id()));
+            stamps.put(CANDLE_END, TemporalEvidence.Stamp.exact(candle.end(), TemporalEvidence.Origin.SYNTHETIC, session.id()));
+            temporal = new TemporalEvidence(stamps, temporal.valid(), temporal.effective());
+        }
+        var provenance = new Observation.Provenance(SourceCatalog.Route.IN_MEMORY, Optional.of(session.id()), SCHEMA,
+                "fixture-global-market", Optional.of(SCHEMA));
+        return new Observation(claim, SourceCatalog.Category.MARKET, role, Optional.of(value), temporal,
+                Optional.of(provenance), new Observation.Quality(Set.of()), sample.coverage());
+    }
+
+    private static Result withheld(Sample sample, Disposition disposition) {
+        return new Result(disposition, sample.coverage(), Optional.empty());
+    }
+
+    private static String boundedId(String id) {
+        var value = identifier(id);
+        if (value.length() > 42) {
+            throw new IllegalArgumentException("Identifier exceeds the synthetic market projection bound");
+        }
+        return value;
+    }
+}

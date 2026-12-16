@@ -12,6 +12,9 @@ import com.zerored.gmie.policy.Entitlement;
 import com.zerored.gmie.policy.Entitlement.Destination;
 import com.zerored.gmie.policy.Entitlement.Operation;
 import com.zerored.gmie.source.SourceCatalog.*;
+import com.zerored.gmie.source.global.GlobalMarketClocks;
+import com.zerored.gmie.source.global.GlobalMarketOfflineMapper;
+import com.zerored.gmie.source.global.GlobalSession;
 import com.zerored.gmie.source.india.MospiCpiOfflineMapper;
 import com.zerored.gmie.source.india.OfflineEconomicRelease;
 import com.zerored.gmie.source.india.RbiMpcOfflineMapper;
@@ -867,6 +870,64 @@ class FixturePostgresTest {
                 document, document, LocalDate.ofInstant(at, ZoneOffset.ofHoursMinutes(5, 30)), Optional.empty(),
                 Optional.empty(), Optional.of(Stamp.exact(at.minusSeconds(1), Origin.SYNTHETIC, "invented-publication-clock")),
                 Optional.of(at), Optional.of(at));
+    }
+
+    @Test
+    void syntheticGlobalCandleAndCorrectionRoundTripWithDistinctClocks() {
+        var fixture = new Fixture("offline-global-market");
+        var base = fixture.policy(fixture.clock, null, Category.MARKET);
+        var source = base.dataset();
+        var dataset = new Dataset(source.id(), source.route(), source.capabilities(), source.categories(),
+                source.qualification(), GlobalMarketOfflineMapper.SCHEMA, source.entitlementReference());
+        var policy = new Policy(dataset, Category.MARKET, base.rights(),
+                Map.of(Observation.Role.CURRENT_MARKET, new Eligibility.RolePolicy(Duration.ZERO, Optional.of(Duration.ofMinutes(5)))));
+        var time = fixture.clock.instant();
+        var date = LocalDate.ofInstant(time, ZoneOffset.UTC);
+        var instrument = new GlobalMarketOfflineMapper.Instrument("fixture-world-index-v1", "fixture-global-venue",
+                "fixture-calendar-v1", GlobalMarketOfflineMapper.Basis.CASH_INDEX, Observation.Unit.INDEX_POINTS,
+                Optional.empty(), "fixture-index-definition");
+        var session = new GlobalSession("fixture-window", instrument.venue(), instrument.calendarVersion(),
+                ZoneOffset.UTC, date, GlobalSession.Segment.REGULAR,
+                Optional.of(new TemporalEvidence.Window(time.minusSeconds(120), time.plusSeconds(120))));
+        var mapper = new GlobalMarketOfflineMapper(dataset, Map.of(instrument.id(), instrument), Map.of(session.id(), session));
+        var interval = new GlobalMarketOfflineMapper.Candle(time.minusSeconds(64), time.minusSeconds(4));
+        var candleEnd = Stamp.exact(interval.end(), Origin.SYNTHETIC, "fixture-bar-close");
+        var original = syntheticCandle(mapper, policy, instrument, session, interval,
+                new GlobalMarketOfflineMapper.Edition("fixture-original", Observation.Change.ORIGINAL, Optional.empty()),
+                new BigDecimal("1024.0700"), new GlobalMarketClocks(Optional.of(candleEnd), Optional.empty(),
+                        Optional.of(Stamp.exact(time.minusSeconds(3), Origin.SYNTHETIC, "fixture-update")),
+                        Optional.of(Stamp.exact(time.minusSeconds(2), Origin.SYNTHETIC, "fixture-response")),
+                        Stamp.exact(time.minusSeconds(1), Origin.SYNTHETIC, "fixture-receipt"),
+                        Stamp.exact(time, Origin.SYNTHETIC, "fixture-first-known"),
+                        Stamp.exact(time, Origin.SYNTHETIC, "fixture-qualified")));
+        assertEquals(QUALIFIED, fixture.journal.append(policy, original).outcome());
+        assertEquals(DUPLICATE, fixture.journal.append(policy, original).outcome());
+        var originalCut = fixture.advance();
+        var revisionAt = fixture.advance();
+        var revision = syntheticCandle(mapper, policy, instrument, session, interval,
+                new GlobalMarketOfflineMapper.Edition("fixture-correction", Observation.Change.CORRECTION, Optional.of("fixture-original")),
+                new BigDecimal("1024.1700"), new GlobalMarketClocks(Optional.of(candleEnd),
+                        Optional.of(Stamp.exact(revisionAt.minusSeconds(2), Origin.SYNTHETIC, "fixture-revision")),
+                        Optional.of(Stamp.exact(revisionAt.minusSeconds(2), Origin.SYNTHETIC, "fixture-update")),
+                        Optional.of(Stamp.exact(revisionAt.minusSeconds(1), Origin.SYNTHETIC, "fixture-response")),
+                        Stamp.exact(revisionAt, Origin.SYNTHETIC, "fixture-receipt"),
+                        Stamp.exact(revisionAt, Origin.SYNTHETIC, "fixture-first-known"),
+                        Stamp.exact(revisionAt, Origin.SYNTHETIC, "fixture-qualified")));
+        assertEquals(CORRECTION, fixture.journal.append(policy, revision).outcome());
+        var restarted = new FixtureJournal(FixtureDatabase.activate(configuration), fixture.clock);
+        assertEquals(original, restarted.asOf(policy, fixture.query(original, originalCut)).observation().orElseThrow());
+        assertEquals(revision, restarted.asOf(policy, fixture.query(original, fixture.advance())).observation().orElseThrow());
+    }
+
+    private static Observation syntheticCandle(GlobalMarketOfflineMapper mapper, Policy policy,
+            GlobalMarketOfflineMapper.Instrument instrument, GlobalSession session, GlobalMarketOfflineMapper.Candle interval,
+            GlobalMarketOfflineMapper.Edition edition, BigDecimal price, GlobalMarketClocks clocks) {
+        return mapper.map(new GlobalMarketOfflineMapper.Sample(policy.dataset().id(), policy.dataset().definitionVersion(),
+                instrument.id(), instrument.basis(), instrument.unit(), instrument.currency(),
+                GlobalMarketOfflineMapper.Category.COMPLETED_CANDLE_CLOSE, GlobalMarketOfflineMapper.Use.CURRENT,
+                "fixture-source-bar", edition, Optional.of(price), Observation.Coverage.OBSERVED,
+                session.id(), session.sessionDate(), Optional.of(interval), Optional.empty(), clocks))
+                .normalized().orElseThrow().observation();
     }
 
     private static FixtureDatabase.Settings settings(int port, UUID marker, Duration retention) {
