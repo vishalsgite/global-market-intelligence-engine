@@ -4,6 +4,7 @@ import static com.zerored.gmie.source.SourceCatalog.identifier;
 import static com.zerored.gmie.temporal.TemporalEvidence.Field.CANDLE_END;
 import static com.zerored.gmie.temporal.TemporalEvidence.Field.CANDLE_START;
 
+import com.zerored.gmie.evidence.MarketContext;
 import com.zerored.gmie.evidence.Observation;
 import com.zerored.gmie.evidence.ObservationIdentity;
 import com.zerored.gmie.source.SourceCatalog;
@@ -20,7 +21,7 @@ import java.util.Set;
 
 /** Invented structured market inputs only. Projects onto the reviewed synthetic market evidence contract. */
 public final class GlobalMarketOfflineMapper {
-    public static final String SCHEMA = "fixture-global-market-v1";
+    public static final String SCHEMA = MarketContext.NATIVE_SCHEMA;
     private static final Currency USD = Currency.getInstance("USD");
     private static final Currency INR = Currency.getInstance("INR");
 
@@ -129,7 +130,7 @@ public final class GlobalMarketOfflineMapper {
         if (!dataset.id().provider().synthetic() || dataset.route() != SourceCatalog.Route.IN_MEMORY
                 || dataset.qualification() != SourceCatalog.Qualification.QUALIFIED
                 || !dataset.categories().contains(SourceCatalog.Category.MARKET)
-                || !dataset.definitionVersion().equals(SCHEMA)) {
+                || !dataset.definitionVersion().equals(SCHEMA) || !dataset.id().name().endsWith("-v2")) {
             throw new IllegalArgumentException("Global mapper requires the configured synthetic market dataset");
         }
         this.dataset = dataset;
@@ -200,15 +201,19 @@ public final class GlobalMarketOfflineMapper {
                 || sample.use() == Use.OVERNIGHT && qualification.earliest().isBefore(window.until())) {
             return withheld(sample, Disposition.SESSION_MISMATCH);
         }
-        var observation = project(sample, session, window);
+        var observation = project(sample, instrument, session, window);
         return new Result(Disposition.MAPPED, sample.coverage(), Optional.of(new Normalized(sample, instrument, session, observation)));
     }
 
-    private Observation project(Sample sample, GlobalSession session, TemporalEvidence.Window window) {
+    private Observation project(Sample sample, Instrument instrument, GlobalSession session, TemporalEvidence.Window window) {
         var scope = new ObservationIdentity.Scope(dataset.id(), ObservationIdentity.Namespace.SYNTHETIC);
-        var instrument = sample.instrument();
-        // Length framing keeps opaque identifiers unambiguous without hashing market payloads here.
-        var subject = instrument.length() + ":" + instrument + ":" + sample.use().name() + ":" + sample.sourceEvent();
+        var subject = ObservationIdentity.versionedSourceKey("global-v2", instrument.id(), instrument.basis().name(),
+                instrument.unit().name(), instrument.currency().map(Currency::getCurrencyCode).orElse(""),
+                instrument.venue(), instrument.identityEvidence(), session.calendarVersion(), session.id(),
+                session.zone().getId(), session.sessionDate().toString(), session.segment().name(),
+                window.from().toString(), window.until().toString(), sample.category().name(), sample.sourceEvent(),
+                sample.candle().map(c -> c.start().toString()).orElse(""),
+                sample.candle().map(c -> c.end().toString()).orElse(""));
         var edition = sample.edition();
         var claim = new Observation.Claim(new Observation.RevisionRef(scope, subject, edition.id()), edition.change(),
                 edition.predecessor().map(id -> new Observation.RevisionRef(scope, subject, id)), "fixture-global-edition");
@@ -218,8 +223,8 @@ public final class GlobalMarketOfflineMapper {
             case VERIFIED_CLOSE -> Observation.Role.LAST_VERIFIED_CLOSE;
         };
         var basis = sample.use() == Use.VERIFIED_CLOSE ? Observation.PriceBasis.VERIFIED_CLOSE : Observation.PriceBasis.OBSERVATION;
-        var value = new Observation.MarketValue(instrument, sample.value().orElseThrow(), sample.unit(), basis, sample.closingEvidence());
-        var temporal = sample.clocks().temporal(sample.use() == Use.CURRENT ? Optional.of(window) : Optional.empty());
+        var value = new Observation.MarketValue(instrument.id(), sample.value().orElseThrow(), sample.unit(), basis, sample.closingEvidence());
+        var temporal = sample.clocks().temporal(Optional.of(window));
         if (sample.candle().isPresent()) {
             var candle = sample.candle().orElseThrow();
             var stamps = new EnumMap<TemporalEvidence.Field, TemporalEvidence.Stamp>(TemporalEvidence.Field.class);

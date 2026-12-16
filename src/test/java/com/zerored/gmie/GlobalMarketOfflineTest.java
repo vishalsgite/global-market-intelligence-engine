@@ -11,6 +11,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import com.zerored.gmie.config.GmieProperties;
 import com.zerored.gmie.evidence.Eligibility;
 import com.zerored.gmie.evidence.EvidenceValidator;
+import com.zerored.gmie.evidence.MarketContext;
 import com.zerored.gmie.evidence.Observation;
 import com.zerored.gmie.evidence.RevisionRules;
 import com.zerored.gmie.policy.Entitlement;
@@ -51,7 +52,7 @@ class GlobalMarketOfflineTest {
     private static final ZoneId INDIA = ZoneId.of("Asia/Kolkata");
     private static final LocalDate DAY = LocalDate.of(2025, 1, 3);
     private static final String SCHEMA = GlobalMarketOfflineMapper.SCHEMA;
-    private static final Dataset GLOBAL = new Dataset(new DatasetId(PROVIDER, "fixture-global"), Route.IN_MEMORY,
+    private static final Dataset GLOBAL = new Dataset(new DatasetId(PROVIDER, "fixture-global-v2"), Route.IN_MEMORY,
             Set.of(Capability.SNAPSHOT, Capability.HISTORY), Set.of(com.zerored.gmie.source.SourceCatalog.Category.MARKET),
             Qualification.QUALIFIED, SCHEMA, AGREEMENT);
     private static final Instrument INDEX = instrument("fixture-index-v1");
@@ -293,6 +294,116 @@ class GlobalMarketOfflineTest {
         assertArrayEquals(new GmieProperties.Underlying[]{GmieProperties.Underlying.NIFTY}, GmieProperties.Underlying.values());
     }
 
+    @Test
+    void crossSessionCorrectionResolvesTheNativeOriginalWithoutAnOvernightReplay() {
+        var observed = START.plusSeconds(3570);
+        var original = mapped(quote(INDEX.id(), Basis.CASH_INDEX, INDEX_POINTS, Use.CURRENT, "fixture-cross-session",
+                ORIGINAL, REGULAR, trace(observed, 3578, null)), REGULAR);
+        assertTrue(evaluate(original, cut(3581), List.of(), Duration.ofMinutes(5)).eligible());
+        var edition = new Edition("fixture-correction", Observation.Change.CORRECTION, Optional.of(ORIGINAL.id()));
+        var sameSession = mapped(quote(INDEX.id(), Basis.CASH_INDEX, INDEX_POINTS, Use.CURRENT, "fixture-cross-session",
+                edition, REGULAR, correctionTrace(observed, 3586)), REGULAR);
+        assertTrue(evaluate(sameSession, cut(3589), List.of(original), Duration.ofMinutes(5)).eligible());
+
+        var clocks = correctionTrace(observed, 3610);
+        assertEquals(SESSION_MISMATCH, mapper(REGULAR).map(quote(INDEX.id(), Basis.CASH_INDEX, INDEX_POINTS, Use.CURRENT,
+                "fixture-cross-session", edition, REGULAR, clocks)).disposition());
+        var afterClose = mapped(quote(INDEX.id(), Basis.CASH_INDEX, INDEX_POINTS, Use.OVERNIGHT, "fixture-cross-session",
+                edition, REGULAR, clocks), REGULAR);
+        var replayedOriginal = mapped(quote(INDEX.id(), Basis.CASH_INDEX, INDEX_POINTS, Use.OVERNIGHT, "fixture-cross-session",
+                ORIGINAL, REGULAR, trace(observed, 3603, null)), REGULAR);
+        assertTrue(evaluate(afterClose, cut(3613), List.of(replayedOriginal), Duration.ofMinutes(5)).eligible());
+        var nativeOnly = evaluate(afterClose, cut(3613), List.of(original), Duration.ofMinutes(5));
+        assertTrue(nativeOnly.eligible(), () -> "Same-session correction and artificial overnight replay succeeded. "
+                + "Post-close CURRENT rejected. Post-close OVERNIGHT with only native original: "
+                + nativeOnly.reason() + " " + nativeOnly.revision() + ", sameSubject="
+                + afterClose.claim().revision().sameSubject(original.claim().revision()));
+    }
+
+    @Test
+    void oneEditionCanBeViewedInDifferentRolesWithoutChangingSourceAgeOrInventingAuthority() {
+        var original = mapped(quote(INDEX.id(), Basis.CASH_INDEX, INDEX_POINTS, Use.CURRENT, "fixture-one-source",
+                ORIGINAL, REGULAR, trace(START, 4, null)), REGULAR);
+        var overnight = mapped(quote(INDEX.id(), Basis.CASH_INDEX, INDEX_POINTS, Use.OVERNIGHT, "fixture-one-source",
+                ORIGINAL, REGULAR, trace(START, 3610, null)), REGULAR);
+        assertNotEquals(original.role(), overnight.role());
+        assertEquals(original.claim().revision(), overnight.claim().revision());
+        assertEquals(original.temporal().valid(), overnight.temporal().valid());
+        assertEquals(RevisionRules.Status.DUPLICATE_DELIVERY, RevisionRules.evaluate(qualified(overnight), List.of(qualified(original)), Set.of()));
+        var requested = cut(3620);
+        var role = Observation.Role.OVERNIGHT;
+        var projection = MarketContext.view(original, role);
+        assertEquals(original.claim().revision(), projection.claim().revision());
+        assertEquals(instant(original, PROVIDER_OBSERVATION), instant(projection, PROVIDER_OBSERVATION));
+        assertEquals(Eligibility.Reason.STALE, evaluate(original, requested, List.of(), Duration.ofMinutes(10), role, true).reason());
+        assertTrue(evaluate(original, requested, List.of(), Duration.ofHours(2), role, true).eligible());
+        assertEquals(Eligibility.Reason.ENTITLEMENT_DENIED,
+                evaluate(original, requested, List.of(), Duration.ofHours(2), role, false).reason());
+        assertEquals(Eligibility.Reason.TEMPORAL,
+                evaluate(overnight, requested, List.of(), Duration.ofHours(2), CURRENT_MARKET, true).reason());
+        assertThrows(IllegalArgumentException.class, () -> MarketContext.view(original, Observation.Role.LAST_VERIFIED_CLOSE));
+    }
+
+    @Test
+    void conflictsAndBindingChangesDoNotTurnIntoContextDuplicates() {
+        var original = mapped(quote(INDEX.id(), Basis.CASH_INDEX, INDEX_POINTS, Use.CURRENT, "fixture-bound",
+                ORIGINAL, REGULAR, trace(START, 4, null)), REGULAR);
+        var conflicting = mapped(sample(INDEX.id(), Basis.CASH_INDEX, INDEX_POINTS, Optional.empty(), Category.QUOTE,
+                Use.OVERNIGHT, "fixture-bound", ORIGINAL, REGULAR, trace(START, 3610, null), Optional.of(PRICE.add(BigDecimal.ONE)),
+                Observation.Coverage.OBSERVED, Optional.empty(), Optional.empty()), REGULAR);
+        assertEquals(RevisionRules.Status.CONFLICT, RevisionRules.evaluate(qualified(conflicting), List.of(qualified(original)), Set.of()));
+
+        var venue = INDEX.venue();
+        var rebinding = new Instrument(INDEX.id(), venue, "fixture-calendar-v2", Basis.CASH_INDEX, INDEX_POINTS,
+                Optional.empty(), INDEX.identityEvidence());
+        var updatedCalendar = new GlobalSession(REGULAR.id(), venue, rebinding.calendarVersion(), NY,
+                REGULAR.sessionDate(), REGULAR.segment(), REGULAR.window());
+        var sample = quote(INDEX.id(), Basis.CASH_INDEX, INDEX_POINTS, Use.CURRENT, "fixture-bound",
+                ORIGINAL, updatedCalendar, trace(START, 4, null));
+        assertEquals(SESSION_MISMATCH, mapper(updatedCalendar).map(sample).disposition());
+        var newBinding = new GlobalMarketOfflineMapper(GLOBAL, Map.of(INDEX.id(), rebinding),
+                Map.of(updatedCalendar.id(), updatedCalendar));
+        var changed = newBinding.map(sample).normalized().orElseThrow().observation();
+        assertFalse(changed.claim().revision().sameSubject(original.claim().revision()));
+        var differentBasis = new Instrument(INDEX.id(), venue, INDEX.calendarVersion(), Basis.FUTURES_CONTRACT,
+                INDEX_POINTS, Optional.of(Currency.getInstance("USD")), INDEX.identityEvidence());
+        var differentMapper = new GlobalMarketOfflineMapper(GLOBAL, Map.of(INDEX.id(), differentBasis), Map.of(REGULAR.id(), REGULAR));
+        var futures = sample(INDEX.id(), differentBasis.basis(), INDEX_POINTS, differentBasis.currency(), Category.QUOTE,
+                Use.CURRENT, "fixture-bound", ORIGINAL, REGULAR, trace(START, 4, null), Optional.of(PRICE),
+                Observation.Coverage.OBSERVED, Optional.empty(), Optional.empty());
+        assertFalse(differentMapper.map(futures).normalized().orElseThrow().observation().claim().revision()
+                .sameSubject(original.claim().revision()));
+    }
+
+    @Test
+    void earlierCutKeepsOriginalAndUnknownPredecessorWithholdsCorrection() {
+        var observed = START.plusSeconds(3570);
+        var original = mapped(quote(INDEX.id(), Basis.CASH_INDEX, INDEX_POINTS, Use.CURRENT, "fixture-cut",
+                ORIGINAL, REGULAR, trace(observed, 3578, null)), REGULAR);
+        var edition = new Edition("fixture-fix", Observation.Change.CORRECTION, Optional.of(ORIGINAL.id()));
+        var changed = mapped(quote(INDEX.id(), Basis.CASH_INDEX, INDEX_POINTS, Use.OVERNIGHT, "fixture-cut",
+                edition, REGULAR, correctionTrace(observed, 3610)), REGULAR);
+        var since = instant(changed, AVAILABILITY);
+        var before = new Cut(since.minusNanos(1), since.minusNanos(1), TemporalEvidence.Mode.SYNTHETIC,
+                TemporalEvidence.Use.KNOWN_CONTEXT, Optional.empty());
+        var after = cut(3613);
+        var role = Observation.Role.HISTORICAL_RESEARCH;
+        var age = Duration.ofMinutes(5);
+        assertTrue(evaluate(original, before, List.of(changed), age, role, true).eligible());
+        assertFalse(evaluate(changed, before, List.of(original), age, role, true).eligible());
+        assertEquals(RevisionRules.Status.MISSING_PREDECESSOR, evaluate(changed, after, List.of(), age, role, true)
+                .revision().orElseThrow());
+        assertTrue(evaluate(changed, after, List.of(original), age, role, true).eligible());
+        assertEquals(RevisionRules.Status.SUPERSEDED, evaluate(original, after, List.of(changed), age, role, true)
+                .revision().orElseThrow());
+    }
+
+    private static GlobalMarketClocks correctionTrace(Instant observed, int receivedAt) {
+        return new GlobalMarketClocks(Optional.of(stamp(observed)), Optional.of(stamp(START.plusSeconds(receivedAt - 3))),
+                Optional.of(stamp(START.plusSeconds(receivedAt - 2))), Optional.of(stamp(START.plusSeconds(receivedAt - 1))),
+                stamp(START.plusSeconds(receivedAt)), stamp(START.plusSeconds(receivedAt + 1)), stamp(START.plusSeconds(receivedAt + 2)));
+    }
+
     private static GlobalSession localSession(String id, LocalDate day) {
         return GlobalSession.fromLocal(id, INDEX.venue(), INDEX.calendarVersion(), NY, day, Segment.REGULAR,
                 day.atTime(9, 30), Optional.empty(), day.atTime(16, 0), Optional.empty());
@@ -344,11 +455,21 @@ class GlobalMarketOfflineTest {
     }
 
     private static Eligibility.Decision evaluate(Observation observation, Cut cut, List<Observation> history, Duration age) {
-        var policy = privileges(GLOBAL.id(), observation.category());
+        return evaluate(observation, cut, history, age, observation.role(), true);
+    }
+
+    private static Eligibility.Decision evaluate(Observation observation, Cut cut, List<Observation> history, Duration age,
+            Observation.Role requested, boolean roleGrant) {
+        var scope = scope(GLOBAL.id(), observation.category(), Entitlement.Operation.RESEARCH);
+        var grants = new java.util.ArrayList<>(List.of(grant(scope)));
+        if (roleGrant) {
+            grants.add(grant(MarketContext.scope(scope, requested)));
+        }
+        var policy = new Entitlement(CLOCK, Set.of(TRUSTED), grants);
         var role = new Eligibility.RolePolicy(Duration.ZERO, Optional.of(age));
         return new Eligibility(policy, Map.of(CURRENT_MARKET, role, Observation.Role.OVERNIGHT, role,
-                Observation.Role.LAST_VERIFIED_CLOSE, role)).evaluate(qualified(observation), GLOBAL, cut,
-                Entitlement.Request.withoutRetention(scope(GLOBAL.id(), observation.category(), Entitlement.Operation.RESEARCH)),
-                history.stream().map(GlobalMarketOfflineTest::qualified).toList());
+                Observation.Role.LAST_VERIFIED_CLOSE, role, Observation.Role.HISTORICAL_RESEARCH, role))
+                .evaluate(qualified(observation), GLOBAL, cut, Entitlement.Request.withoutRetention(scope),
+                        history.stream().map(GlobalMarketOfflineTest::qualified).toList(), requested);
     }
 }

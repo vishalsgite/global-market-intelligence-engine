@@ -5,6 +5,7 @@ import static com.zerored.gmie.storage.FixtureDatabase.epochNanos;
 import com.zerored.gmie.evidence.Eligibility;
 import com.zerored.gmie.evidence.EvidenceValidator;
 import com.zerored.gmie.evidence.EvidenceValidator.QualifiedRevision;
+import com.zerored.gmie.evidence.MarketContext;
 import com.zerored.gmie.evidence.Observation;
 import com.zerored.gmie.evidence.RevisionRules;
 import com.zerored.gmie.policy.Entitlement;
@@ -291,7 +292,19 @@ public final class FixtureJournal {
                 Optional.ofNullable(selection.decision()));
     }
 
+    /** A role-specific view is computed on read. It never adds a journal or outbox row. */
+    public View asOf(Policy policy, AsOf query, Observation.Role role) {
+        var selection = database.read(connection -> select(connection, policy, query, Optional.of(role)));
+        var observation = Optional.ofNullable(selection.stored()).map(row -> row.revision().observation())
+                .map(evidence -> evidence.role() == role ? evidence : MarketContext.view(evidence, role));
+        return new View(selection.status(), observation, Optional.ofNullable(selection.decision()));
+    }
+
     Selection select(Connection connection, Policy policy, AsOf query) throws SQLException {
+        return select(connection, policy, query, Optional.empty());
+    }
+
+    private Selection select(Connection connection, Policy policy, AsOf query, Optional<Observation.Role> role) throws SQLException {
         if (!canRead(policy) || !retentionActive(connection, policy)) {
             return new Selection(QueryStatus.UNAUTHORIZED, null, null);
         }
@@ -313,7 +326,8 @@ public final class FixtureJournal {
         for (var candidate : rows) {
             // Other assertions influence qualification, but the same assertion is never its own duplicate.
             var peers = history.stream().filter(other -> other != candidate.revision()).toList();
-            var decision = validator.evaluate(candidate.revision(), policy.dataset(), query.cut(), request, peers);
+            var requestedRole = role.orElse(candidate.revision().observation().role());
+            var decision = validator.evaluate(candidate.revision(), policy.dataset(), query.cut(), request, peers, requestedRole);
             if (decision.eligible()) {
                 if (accepted != null) {
                     return new Selection(QueryStatus.WITHHELD, null, null);
@@ -325,6 +339,13 @@ public final class FixtureJournal {
         }
         if (!canRead(policy) || !retentionActive(connection, policy)) {
             return new Selection(QueryStatus.UNAUTHORIZED, null, null);
+        }
+        if (accepted != null && policy.dataset().definitionVersion().equals(MarketContext.NATIVE_SCHEMA)) {
+            var chosen = role.orElse(accepted.stored().revision().observation().role());
+            var projection = Entitlement.Request.withoutRetention(MarketContext.scope(request.scope(), chosen));
+            if (!policy.rights().evaluate(projection).allowed()) {
+                return new Selection(QueryStatus.UNAUTHORIZED, null, null);
+            }
         }
         if (subjectExpired(connection, query.subject().key())) {
             return new Selection(QueryStatus.WITHHELD, null, null);

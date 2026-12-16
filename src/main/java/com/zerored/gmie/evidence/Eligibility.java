@@ -60,6 +60,12 @@ public final class Eligibility {
 
     public Decision evaluate(QualifiedRevision candidate, Dataset dataset, Cut cut, Entitlement.Request request,
             Collection<QualifiedRevision> history) {
+        return evaluate(candidate, dataset, cut, request, history, candidate.observation().role());
+    }
+
+    public Decision evaluate(QualifiedRevision candidate, Dataset dataset, Cut cut, Entitlement.Request request,
+            Collection<QualifiedRevision> history, Role role) {
+        Objects.requireNonNull(role);
         var grant = entitlements.evaluate(request);
         var observation = candidate.observation();
         var scope = request.scope();
@@ -85,21 +91,39 @@ public final class Eligibility {
             return result(Reason.SCHEDULE_ONLY, grant);
         }
 
-        var policy = policies.get(observation.role());
+        boolean nativeMarket = MarketContext.nativeMarket(observation);
+        if (nativeMarket) {
+            if (!MarketContext.supports(observation, role)) {
+                return result(Reason.SCOPE_MISMATCH, grant);
+            }
+            grant = entitlements.evaluate(Entitlement.Request.withoutRetention(MarketContext.scope(scope, role)));
+            if (!grant.allowed()) {
+                return result(Reason.ENTITLEMENT_DENIED, grant);
+            }
+            if (cut.decisionAt().isAfter(grant.evaluatedAt())) {
+                return result(Reason.FUTURE_CUTOFF, grant);
+            }
+        } else if (role != observation.role()) {
+            return result(Reason.SCOPE_MISMATCH, grant);
+        }
+
+        var policy = policies.get(role);
         if (policy == null) {
             return result(Reason.POLICY_MISSING, grant);
         }
-        var temporal = observation.temporal().at(cut, policy.maximumClockWidth());
+        var clocks = nativeMarket ? MarketContext.knowledgeClocks(observation) : observation.temporal();
+        var temporal = clocks.at(cut, policy.maximumClockWidth());
         if (!temporal.eligible()) {
             return new Decision(Reason.TEMPORAL, grant, Optional.of(temporal), Optional.empty());
         }
-        if (observation.role() == Role.CURRENT_MARKET
-                && observation.temporal().valid().filter(session -> !session.contains(cut.decisionAt())).isPresent()) {
+        if (nativeMarket && !MarketContext.applies(observation, role, cut)
+                || !nativeMarket && role == Role.CURRENT_MARKET
+                    && observation.temporal().valid().filter(session -> !session.contains(cut.decisionAt())).isPresent()) {
             var closed = new TemporalEvidence.Decision(TemporalEvidence.Reason.OUTSIDE_VALIDITY, Optional.empty());
             return new Decision(Reason.TEMPORAL, grant, Optional.of(closed), Optional.empty());
         }
         if (observation.category() == Category.MARKET
-                && (observation.role() != Role.HISTORICAL_RESEARCH || policy.maximumObservationAge().isPresent())
+                && (role != Role.HISTORICAL_RESEARCH || policy.maximumObservationAge().isPresent())
                 && observation.claim().change() != Observation.Change.WITHDRAWAL) {
             var observed = observation.temporal().clocks().get(Field.PROVIDER_OBSERVATION);
             var observedTime = observed == null
@@ -127,17 +151,20 @@ public final class Eligibility {
             if (!target.sameSubject(evidence.claim().revision())) {
                 continue;
             }
-            if (!matches(previous.fingerprintPermission().scope(), evidence, dataset) || evidence.category() != observation.category()) {
+            if (!matches(previous.fingerprintPermission().scope(), evidence, dataset) || evidence.category() != observation.category()
+                    || MarketContext.nativeMarket(evidence) != nativeMarket) {
                 return result(Reason.HISTORY_UNRESOLVED, grant);
             }
-            var previousPolicy = policies.get(evidence.role());
+            // The request's policy applies to native lineage. The predecessor's earlier view is irrelevant.
+            var previousPolicy = nativeMarket ? policy : policies.get(evidence.role());
             if (previousPolicy == null) {
                 return result(Reason.HISTORY_UNRESOLVED, grant);
             }
-            var clock = evidence.temporal().at(historicalCut, previousPolicy.maximumClockWidth());
+            var historyClocks = nativeMarket ? MarketContext.knowledgeClocks(evidence) : evidence.temporal();
+            var clock = historyClocks.at(historicalCut, previousPolicy.maximumClockWidth());
             if (clock.eligible()) {
                 visible.add(previous);
-            } else if (evidence.temporal().knownUnavailable(clock, historicalCut)) {
+            } else if (historyClocks.knownUnavailable(clock, historicalCut)) {
                 unavailable.add(evidence.claim().revision());
             } else if (clock.reason() != TemporalEvidence.Reason.OUTSIDE_VALIDITY) {
                 return new Decision(Reason.HISTORY_UNRESOLVED, grant, Optional.of(clock), Optional.empty());

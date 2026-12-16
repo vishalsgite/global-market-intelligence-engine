@@ -2,6 +2,7 @@ package com.zerored.gmie.storage;
 
 import static com.zerored.gmie.storage.FixtureDatabase.epochNanos;
 
+import com.zerored.gmie.evidence.MarketContext;
 import com.zerored.gmie.evidence.ObservationIdentity.Kind;
 import com.zerored.gmie.policy.Entitlement.Destination;
 import com.zerored.gmie.policy.Entitlement.Operation;
@@ -152,7 +153,9 @@ public final class FixtureOutbox {
     }
 
     private boolean canPrepare(Connection connection, Policy policy) throws SQLException {
-        return journal.canRead(policy) && journal.retentionActive(connection, policy)
+        // The existing outbox contract has no native global projection grant slot.
+        return !policy.dataset().definitionVersion().equals(MarketContext.NATIVE_SCHEMA)
+                && journal.canRead(policy) && journal.retentionActive(connection, policy)
                 && journal.permit(policy, Operation.INTERNAL_PUBLISH, Destination.FIXTURE_STORAGE).allowed();
     }
 

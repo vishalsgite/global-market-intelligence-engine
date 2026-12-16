@@ -75,6 +75,11 @@ public final class ObservationIdentity {
 
     private ObservationIdentity() { }
 
+    /** Frames identity coordinates. These are identifiers and definition metadata, never market values. */
+    public static String versionedSourceKey(String version, String... coordinates) {
+        return identifier(version) + ":" + hash("gmie.source-coordinates." + version, coordinates);
+    }
+
     private static Id digest(Kind kind, String... fields) {
         return new Id(kind, hash("gmie.identity.v1." + kind.name(), fields));
     }

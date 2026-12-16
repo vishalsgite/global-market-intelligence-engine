@@ -49,3 +49,7 @@ Independent review `GMIE-4.1A-IR-001` reproduced defects in source-update cutoff
 ## Phase 4.1C.0 global qualification gate
 
 The bounded global slice follows the accepted 4.1B.0 baseline. [Phase record](../status/phase-4.1c.0.md) and [global contract](../architecture/lld/global-offline-normalization.md) cover official documentation and synthetic offline behavior. Real Upstox work requires separate owner authorization and independent confirmation of selected key, basis, origin, clocks, history, access rights and eligible use. FRED/ALFRED remain blocked under existing rights decisions. The Phase 4.1C adapter scope above remains prospective. Phase 4.2A requires a separate independent review and owner authorization.
+
+## Phase 4.1C.0-R.1 independent re-review gate
+
+**GMIE-4.1C.0-IR-001** requires independent re-review of native identity, late correction visibility, versioned compatibility, and projected authorization. The [remediation ledger](../status/phase-4.1c.0-r.1.md) records execution evidence. Phase 4.2A, provider activation, native v1 import and any publication contract for native projections each require separate authorization.

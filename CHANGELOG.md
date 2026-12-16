@@ -20,3 +20,5 @@
 - Qualified official documentation for RBI MPC and MoSPI headline CPI in Phase 4.1B.0. Added synthetic offline mapping and verified compatibility with the existing journal. Actual acquisition remains gated.
 
 - Completed Phase 4.1C.0 official Upstox and FRED/ALFRED qualification and added synthetic-only global instrument, clock, session and role normalization. Verified delayed quote age, cutoff ordering, DST, session dates and journal correction replay. Real access, storage and ML entitlements remain gated.
+
+- Remediated Phase 4.1C.0 review P1-01. Versioned native global assertions retain the same identity across analytical roles, allowing post-close correction lineage with separate role eligibility. Added isolated PostgreSQL restart, expiry and legacy compatibility regressions without a Flyway change.

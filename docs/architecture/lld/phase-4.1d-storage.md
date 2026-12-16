@@ -106,3 +106,7 @@ Independent review `GMIE-4.1D-IR-001` led to additive migration V2. V2 retains t
 | Existing V1 rows | V1 journal, checkpoint, and output rows lack V2 retention proof. The migration preserves their bytes and contains no cleanup. Runtime withholds those rows and the existing bounded fixture cleanup can remove them. Before cleanup their lineage still prevents reintroducing a superseded original. |
 
 Permissions and recovery remain synthetic-only. A dataset floor deliberately prevents historical replay for an absent subject that lacks a provably fresh source assertion. The fixture has no live policy distribution or infrastructure restore authority.
+
+## Phase 4.1C.0-R.1 context read compatibility
+
+The explicit role form of `FixtureJournal.asOf` reads the existing native edition set and rechecks its role permission. It preserves original journal clocks and IDs and creates no durable projection or outbox record. The earlier role-scoped global encoding remains readable under its exact legacy policy. No migration or compatibility rewrite is involved. Existing PostgreSQL retention, purge replay floors, expiry and outbox tests remain applicable. New native v2 is ineligible for preparation under the prior outbox contract. [Native compatibility details](global-offline-normalization.md#phase-41c0-r1-native-observation-and-context-contracts).

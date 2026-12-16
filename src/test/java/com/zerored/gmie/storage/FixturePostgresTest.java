@@ -6,8 +6,10 @@ import static com.zerored.gmie.storage.JournalRequest.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 import com.zerored.gmie.evidence.Eligibility;
+import com.zerored.gmie.evidence.MarketContext;
 import com.zerored.gmie.evidence.Observation;
 import com.zerored.gmie.evidence.ObservationIdentity;
+import com.zerored.gmie.evidence.RevisionRules;
 import com.zerored.gmie.policy.Entitlement;
 import com.zerored.gmie.policy.Entitlement.Destination;
 import com.zerored.gmie.policy.Entitlement.Operation;
@@ -874,7 +876,7 @@ class FixturePostgresTest {
 
     @Test
     void syntheticGlobalCandleAndCorrectionRoundTripWithDistinctClocks() {
-        var fixture = new Fixture("offline-global-market");
+        var fixture = new Fixture("offline-global-market-v2");
         var base = fixture.policy(fixture.clock, null, Category.MARKET);
         var source = base.dataset();
         var dataset = new Dataset(source.id(), source.route(), source.capabilities(), source.categories(),
@@ -919,12 +921,142 @@ class FixturePostgresTest {
         assertEquals(revision, restarted.asOf(policy, fixture.query(original, fixture.advance())).observation().orElseThrow());
     }
 
+    @Test
+    void postCloseNativeCandleRestartsWithOneLineageAndPreservesRetentionFloor() throws Exception {
+        var fixture = new Fixture("native-cross-session-v2");
+        var start = fixture.clock.instant();
+        var facts = crossSessionCandles(fixture, start);
+        var policy = facts.policy();
+        var original = facts.original();
+        var correction = facts.correction();
+        assertEquals(original.claim().revision(), correction.claim().predecessor().orElseThrow());
+        assertEquals(original.temporal().clocks().get(Field.CANDLE_START), correction.temporal().clocks().get(Field.CANDLE_START));
+        assertEquals(original.temporal().clocks().get(Field.CANDLE_END), correction.temporal().clocks().get(Field.CANDLE_END));
+        assertEquals(QUALIFIED, fixture.journal.append(policy, original).outcome());
+        var current = fixture.query(original, fixture.advance());
+        assertEquals(original, fixture.journal.asOf(policy, current).observation().orElseThrow());
+        fixture.clock.move(start.plusSeconds(11));
+        assertEquals(CORRECTION, fixture.journal.append(policy, correction).outcome());
+        assertEquals(DUPLICATE, fixture.journal.append(policy, MarketContext.view(original, Observation.Role.OVERNIGHT)).outcome());
+        assertEquals(2, fixture.countEvidence());
+        var later = fixture.query(original, fixture.advance());
+        var beforeCorrection = fixture.query(original, start.plusSeconds(11).minusNanos(1));
+        var restarted = new FixtureJournal(FixtureDatabase.activate(configuration), fixture.clock);
+        assertEquals(original, restarted.asOf(policy, current).observation().orElseThrow());
+        assertEquals(original.claim().revision(), restarted.asOf(policy, beforeCorrection, Observation.Role.HISTORICAL_RESEARCH)
+                .observation().orElseThrow().claim().revision());
+        var overnight = restarted.asOf(policy, later, Observation.Role.OVERNIGHT).observation().orElseThrow();
+        assertEquals(correction, overnight);
+        var rightsWithoutOvernight = fixture.policy(fixture.clock, null, Category.MARKET, Observation.Role.OVERNIGHT).rights();
+        var restricted = new Policy(policy.dataset(), Category.MARKET, rightsWithoutOvernight, policy.temporalPolicies());
+        assertEquals(Eligibility.Reason.ENTITLEMENT_DENIED, restarted.asOf(restricted, later, Observation.Role.OVERNIGHT)
+                .decision().orElseThrow().reason());
+        assertEquals(correction.claim().revision(), restarted.asOf(policy, later, Observation.Role.HISTORICAL_RESEARCH)
+                .observation().orElseThrow().claim().revision());
+        assertEquals(FixtureJournal.QueryStatus.WITHHELD, restarted.asOf(policy, later, Observation.Role.CURRENT_MARKET).status());
+        assertTrue(restarted.outbox().prepare(policy, later, UUID.randomUUID()).isEmpty());
+        assertEquals(0, fixture.countOutputs());
+
+        reviewExpire("evidence", fixture.dataset.name(), "0");
+        assertEquals(FixtureJournal.QueryStatus.WITHHELD, restarted.asOf(policy, later, Observation.Role.OVERNIGHT).status());
+        assertEquals(2, restarted.purgeExpired(256));
+        assertEquals(0, fixture.countEvidence());
+        assertEquals(WITHHELD, restarted.append(policy, MarketContext.view(original, Observation.Role.OVERNIGHT)).outcome());
+        assertEquals(WITHHELD, restarted.append(policy, correction).outcome());
+    }
+
+    @Test
+    void outOfOrderCrossSessionCorrectionWaitsForItsDurableNativeParent() {
+        var fixture = new Fixture("native-out-of-order-v2");
+        var start = fixture.clock.instant();
+        var facts = crossSessionCandles(fixture, start);
+        fixture.clock.move(start.plusSeconds(11));
+        var first = fixture.journal.append(facts.policy(), facts.correction());
+        assertEquals(WITHHELD, first.outcome());
+        assertEquals(RevisionRules.Status.MISSING_PREDECESSOR, first.revision().orElseThrow());
+        var unresolved = fixture.query(facts.original(), fixture.advance());
+        assertEquals(FixtureJournal.QueryStatus.WITHHELD,
+                fixture.journal.asOf(facts.policy(), unresolved, Observation.Role.OVERNIGHT).status());
+        fixture.advance();
+        assertEquals(QUALIFIED, fixture.journal.append(facts.policy(), facts.original()).outcome());
+        var afterParent = fixture.query(facts.original(), fixture.advance());
+        var restarted = new FixtureJournal(FixtureDatabase.activate(configuration), fixture.clock);
+        assertEquals(FixtureJournal.QueryStatus.WITHHELD, restarted.asOf(facts.policy(), unresolved, Observation.Role.OVERNIGHT).status());
+        assertEquals(facts.correction(), restarted.asOf(facts.policy(), afterParent, Observation.Role.OVERNIGHT).observation().orElseThrow());
+    }
+
+    @Test
+    void legacyGlobalJournalRowsRetainTheirExactRoleScopedIdentityAndReadContract() {
+        var fixture = new Fixture("legacy-global");
+        var nativeFixture = new Fixture("isolated-native-v2");
+        var candidate = crossSessionCandles(nativeFixture, nativeFixture.clock.instant()).original();
+        var base = fixture.policy(fixture.clock, null, Category.MARKET);
+        var originalMarket = (Observation.MarketValue) candidate.value().orElseThrow();
+        var id = originalMarket.instrument();
+        var legacyRef = fixture.ref(id.length() + ":" + id + ":CURRENT:fixture-source-bar", "fixture-original");
+        var legacySchema = "fixture-global-market-v1";
+        var dataset = new Dataset(base.dataset().id(), Route.IN_MEMORY, Set.of(Capability.SNAPSHOT), Set.of(Category.MARKET),
+                Qualification.QUALIFIED, legacySchema, base.dataset().entitlementReference());
+        var viewPolicy = new Eligibility.RolePolicy(Duration.ZERO, Optional.of(Duration.ofMinutes(5)));
+        var policy = new Policy(dataset, Category.MARKET, base.rights(), Map.of(Observation.Role.CURRENT_MARKET, viewPolicy));
+        var legacy = new Observation(new Observation.Claim(legacyRef, Observation.Change.ORIGINAL, Optional.empty(), "fixture-global-edition"),
+                Category.MARKET, Observation.Role.CURRENT_MARKET, candidate.value(), candidate.temporal(),
+                Optional.of(new Observation.Provenance(Route.IN_MEMORY, Optional.of("fixture-window"), legacySchema,
+                        "fixture-global-market", Optional.of(legacySchema))), candidate.quality(), candidate.coverage());
+        assertEquals(QUALIFIED, fixture.journal.append(policy, legacy).outcome());
+        assertEquals(DUPLICATE, fixture.journal.append(policy, legacy).outcome());
+        var query = fixture.query(legacy, fixture.advance());
+        var restarted = new FixtureJournal(FixtureDatabase.activate(configuration), fixture.clock);
+        assertEquals(legacy, restarted.asOf(policy, query).observation().orElseThrow());
+        assertTrue(restarted.asOf(policy, query, Observation.Role.OVERNIGHT).observation().isEmpty());
+        assertFalse(legacyRef.sameSubject(candidate.claim().revision()));
+    }
+
+    private record NativeCandles(Policy policy, Observation original, Observation correction) { }
+
+    private static NativeCandles crossSessionCandles(Fixture fixture, Instant at) {
+        var base = fixture.policy(fixture.clock, null, Category.MARKET);
+        var dataset = new Dataset(base.dataset().id(), Route.IN_MEMORY, Set.of(Capability.SNAPSHOT), Set.of(Category.MARKET),
+                Qualification.QUALIFIED, GlobalMarketOfflineMapper.SCHEMA, base.dataset().entitlementReference());
+        var limit = new Eligibility.RolePolicy(Duration.ZERO, Optional.of(Duration.ofMinutes(5)));
+        var policy = new Policy(dataset, Category.MARKET, base.rights(), Map.of(Observation.Role.CURRENT_MARKET, limit,
+                Observation.Role.OVERNIGHT, limit, Observation.Role.HISTORICAL_RESEARCH, limit));
+        var instrument = new GlobalMarketOfflineMapper.Instrument("fixture-world-index-v1", "fixture-global-venue",
+                "fixture-calendar-v1", GlobalMarketOfflineMapper.Basis.CASH_INDEX, Observation.Unit.INDEX_POINTS,
+                Optional.empty(), "fixture-index-definition");
+        var session = new GlobalSession("fixture-window", instrument.venue(), instrument.calendarVersion(), ZoneOffset.UTC,
+                LocalDate.ofInstant(at, ZoneOffset.UTC), GlobalSession.Segment.REGULAR,
+                Optional.of(new TemporalEvidence.Window(at.minusSeconds(120), at.plusSeconds(7))));
+        var mapper = new GlobalMarketOfflineMapper(dataset, Map.of(instrument.id(), instrument), Map.of(session.id(), session));
+        var bar = new GlobalMarketOfflineMapper.Candle(at.minusSeconds(64), at.minusSeconds(4));
+        var observed = Stamp.exact(bar.end(), Origin.SYNTHETIC, "fixture-candle-end");
+        var before = Stamp.exact(at, Origin.SYNTHETIC, "fixture-local-availability");
+        var after = Stamp.exact(at.plusSeconds(11), Origin.SYNTHETIC, "fixture-corrected-availability");
+        var revision = Stamp.exact(at.plusSeconds(9), Origin.SYNTHETIC, "fixture-source-revision");
+        var original = syntheticCandle(mapper, policy, instrument, session, bar,
+                new GlobalMarketOfflineMapper.Edition("fixture-original", Observation.Change.ORIGINAL, Optional.empty()),
+                new BigDecimal("1024.07"), new GlobalMarketClocks(Optional.of(observed), Optional.empty(), Optional.empty(),
+                        Optional.empty(), before, before, before));
+        var correction = syntheticCandle(mapper, policy, instrument, session, bar, GlobalMarketOfflineMapper.Use.OVERNIGHT,
+                new GlobalMarketOfflineMapper.Edition("fixture-correction", Observation.Change.CORRECTION, Optional.of("fixture-original")),
+                new BigDecimal("1024.17"), new GlobalMarketClocks(Optional.of(observed), Optional.of(revision), Optional.empty(),
+                        Optional.empty(), after, after, after));
+        return new NativeCandles(policy, original, correction);
+    }
+
     private static Observation syntheticCandle(GlobalMarketOfflineMapper mapper, Policy policy,
             GlobalMarketOfflineMapper.Instrument instrument, GlobalSession session, GlobalMarketOfflineMapper.Candle interval,
             GlobalMarketOfflineMapper.Edition edition, BigDecimal price, GlobalMarketClocks clocks) {
+        return syntheticCandle(mapper, policy, instrument, session, interval, GlobalMarketOfflineMapper.Use.CURRENT,
+                edition, price, clocks);
+    }
+
+    private static Observation syntheticCandle(GlobalMarketOfflineMapper mapper, Policy policy,
+            GlobalMarketOfflineMapper.Instrument instrument, GlobalSession session, GlobalMarketOfflineMapper.Candle interval,
+            GlobalMarketOfflineMapper.Use use, GlobalMarketOfflineMapper.Edition edition, BigDecimal price, GlobalMarketClocks clocks) {
         return mapper.map(new GlobalMarketOfflineMapper.Sample(policy.dataset().id(), policy.dataset().definitionVersion(),
                 instrument.id(), instrument.basis(), instrument.unit(), instrument.currency(),
-                GlobalMarketOfflineMapper.Category.COMPLETED_CANDLE_CLOSE, GlobalMarketOfflineMapper.Use.CURRENT,
+                GlobalMarketOfflineMapper.Category.COMPLETED_CANDLE_CLOSE, use,
                 "fixture-source-bar", edition, Optional.of(price), Observation.Coverage.OBSERVED,
                 session.id(), session.sessionDate(), Optional.of(interval), Optional.empty(), clocks))
                 .normalized().orElseThrow().observation();
@@ -993,6 +1125,10 @@ class FixturePostgresTest {
         }
 
         Policy policy(Clock authClock, Operation excluded, Category category) {
+            return policy(authClock, excluded, category, null);
+        }
+
+        Policy policy(Clock authClock, Operation excluded, Category category, Observation.Role excludedRole) {
             var grants = new ArrayList<Entitlement.Grant>();
             for (var entitlement : List.of(Map.entry(Operation.AUTO_ACQUIRE, Destination.IN_MEMORY),
                     Map.entry(Operation.FINGERPRINT, Destination.IN_MEMORY), Map.entry(Operation.RESEARCH, Destination.IN_MEMORY),
@@ -1011,6 +1147,20 @@ class FixturePostgresTest {
                         scope, retention ? Entitlement.Effect.CONDITIONAL : Entitlement.Effect.ALLOW,
                         created.minusSeconds(600), created.minusSeconds(600), created.plus(Duration.ofHours(1)), TRUST,
                         retention ? List.of(new Entitlement.MaximumRetention(RETENTION)) : List.of()));
+            }
+            if (category == Category.MARKET && dataset.name().endsWith("-v2") && excluded != Operation.RESEARCH) {
+                var base = new Entitlement.Scope(dataset, Route.IN_MEMORY, category.name(),
+                        Entitlement.Environment.SYNTHETIC, Entitlement.Purpose.FIXTURE, Destination.IN_MEMORY,
+                        Operation.RESEARCH, "invented-grant");
+                for (var role : List.of(Observation.Role.CURRENT_MARKET, Observation.Role.OVERNIGHT,
+                        Observation.Role.LAST_VERIFIED_CLOSE, Observation.Role.HISTORICAL_RESEARCH)) {
+                    if (role == excludedRole) {
+                        continue;
+                    }
+                    grants.add(new Entitlement.Grant("fixture-role-" + role.name(), 1, MarketContext.scope(base, role),
+                            Entitlement.Effect.ALLOW, created.minusSeconds(600), created.minusSeconds(600),
+                            created.plus(Duration.ofHours(1)), TRUST, List.of()));
+                }
             }
             var definition = new Dataset(dataset, Route.IN_MEMORY, Set.of(Capability.SNAPSHOT),
                     Set.of(category), Qualification.QUALIFIED, "invented-schema-v1", "invented-grant");
