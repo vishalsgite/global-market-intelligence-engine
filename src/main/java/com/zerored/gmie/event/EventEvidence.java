@@ -75,6 +75,9 @@ public abstract sealed class EventEvidence permits EventEvidence.Memory, EventEv
                     fact.coverage(), read.journalVisibleAt());
         }
 
+        public Optional<java.time.Instant> journalVisibleAt() { return coordinates.journalVisibleAt(); }
+        public List<RevisionRef> revisions() { return coordinates.lineage().stream().map(Eligibility.Edition::reference).toList(); }
+
         @Override public boolean equals(Object other) {
             return other instanceof Binding binding && coordinates.equals(binding.coordinates);
         }

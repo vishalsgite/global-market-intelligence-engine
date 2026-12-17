@@ -263,5 +263,5 @@ public final class EventModel {
     }
 
     public record Assessment(String id, String taxonomy, String policy, Cut cut, Optional<Cut> comparison, Horizon horizon, List<Event> events,
-            List<Edge> relationships, List<EvidenceGap> withheld) { }
+            List<Edge> relationships, List<EvidenceGap> withheld, Set<RevisionRef> knownLater) { }
 }

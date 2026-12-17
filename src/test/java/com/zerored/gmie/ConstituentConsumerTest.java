@@ -65,6 +65,10 @@ class ConstituentConsumerTest {
                 + ", item state " + item.state());
         assertFalse(item.coverageSufficient());
         assertTrue(item.dispositions().stream().anyMatch(value -> value.state() == NewsModel.State.CONFLICTED));
+        var forged = exchange(producer, alternative, List.of(story), Set.of(story.scope()), List.of(), ignored -> true,
+                Map.of(), List.of(), Optional.empty(), List.of());
+        var manifest = historical(forged, false).reconstruct(HistoricalReconstructionTest.request(65));
+        assertTrue(manifest.news().getFirst().events().isEmpty());
     }
 
     @Test
@@ -386,6 +390,14 @@ class ConstituentConsumerTest {
         assertEquals(at(70), finalResult.consumerAvailability().orElseThrow().availableAt());
         assertNotEquals(finalResult.events().getFirst().findings().getFirst().timing().available().latest(),
                 finalResult.consumerAvailability().orElseThrow().availableAt());
+        var reconstruction = historical(exchange, true);
+        var spec = new com.zerored.gmie.research.HistoricalReconstruction.Request(cut(75), request.effective(), request.horizon(),
+                Optional.empty(), Optional.of(cut(65)), Optional.empty());
+        var historical = reconstruction.reconstruct(spec);
+        assertEquals(first.assessmentId(), historical.news().getFirst().assessmentId());
+        assertEquals(at(70), historical.news().getFirst().consumerAvailability().orElseThrow().availableAt());
+        assertTrue(reconstruction.reconstruct(new com.zerored.gmie.research.HistoricalReconstruction.Request(cut(70), request.effective(),
+                request.horizon(), Optional.empty(), Optional.of(cut(65)), Optional.empty())).news().isEmpty());
     }
 
     @Test
@@ -436,6 +448,17 @@ class ConstituentConsumerTest {
 
     static Request request(long decision, Long comparison, Target target, Category... categories) {
         return request("retrieval", decision, comparison, List.of(selection(target)), Set.of(categories), CoverageRequirement.BEST_EFFORT, null);
+    }
+
+    private static com.zerored.gmie.research.HistoricalReconstruction historical(ConsumerExchange exchange, boolean requireWitness) {
+        var settings = HistoricalReconstructionTest.CONFIG;
+        var policy = new EventModel.Policy("historical-exchange-events", 2, Map.of(), Map.of(), Set.of(), Set.of(), List.of(), List.of());
+        var selection = new com.zerored.gmie.research.HistoricalReconstruction.ConsumerSelection(POLICY, List.of(selection(A_TARGET)),
+                requireWitness, Set.of(COMPANY_NEWS));
+        return new com.zerored.gmie.research.HistoricalReconstruction(settings,
+                new com.zerored.gmie.research.HistoricalReconstruction.Policy("historical-exchange", 4, List.of(), Optional.empty(), Optional.of(selection)),
+                new com.zerored.gmie.event.EventEngine(settings, policy, List.of()),
+                HistoricalReconstructionTest.context(HistoricalReconstructionTest.sessions()), Optional.of(exchange));
     }
 
     private static Request request(String attempt, long decision, Long comparison, List<Selection> targets, Set<Category> categories,

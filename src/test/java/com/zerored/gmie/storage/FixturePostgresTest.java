@@ -34,6 +34,9 @@ import com.zerored.gmie.news.NewsEvidence;
 import com.zerored.gmie.news.NewsModel;
 import com.zerored.gmie.news.NewsPlanning;
 import com.zerored.gmie.policy.Entitlement;
+import com.zerored.gmie.research.HistoricalReconstruction;
+import com.zerored.gmie.research.HorizonOutcomes;
+import com.zerored.gmie.research.ImpactStudy;
 import com.zerored.gmie.policy.Entitlement.Destination;
 import com.zerored.gmie.policy.Entitlement.Operation;
 import com.zerored.gmie.source.SourceCatalog.*;
@@ -1824,6 +1827,113 @@ class FixturePostgresTest {
         var pointer = new EventEvidence.Pointer(marker.claim().revision(), Category.PUBLICATION, Optional.empty());
         assertEquals(EventEvidence.Status.AVAILABLE, new EventEvidence.Journal(fixture.journal, policy).readAt(pointer, query.cut()).status());
         assertTrue(fixture.journal.outbox().prepare(policy, query, UUID.randomUUID()).isEmpty());
+    }
+
+    @Test
+    void historicalConstituentManifestReopensAndExcludesBackdatedCorrections() {
+        var news = new NewsFixture("historical-chronology");
+        var fixture = news.fixture;
+        var start = fixture.created;
+        var first = news.edition("original", Observation.Change.ORIGINAL, null, "Aurora reported higher profit.", 12);
+        var correction = news.edition("corrected", Observation.Change.CORRECTION, first, "Aurora reported lower profit.", 21);
+        var withdrawal = news.edition("withdrawn", Observation.Change.WITHDRAWAL, correction, "", 56);
+        fixture.clock.move(start.plusSeconds(18));
+        assertEquals(QUALIFIED, fixture.journal.append(news.policy, first.marker()).outcome());
+        var request = historicalRequest(start, 30, null);
+        fixture.clock.move(start.plusSeconds(32));
+        var original = historicalNews(news, fixture.journal, first).reconstruct(request);
+        var earlier = original.news().getFirst().events().getFirst();
+        assertEquals(Optional.of(FinancialTextInterpreter.Sentiment.POSITIVE), earlier.sentiment());
+        assertEquals(Optional.of(start.plusSeconds(18)), earlier.editions().getFirst().journalVisible());
+        fixture.clock.move(start.plusSeconds(40));
+        assertEquals(CORRECTION, fixture.journal.append(news.policy, correction.marker()).outcome());
+        fixture.clock.move(start.plusSeconds(61));
+        assertEquals(WITHDRAWAL, fixture.journal.append(news.policy, withdrawal.marker()).outcome());
+        fixture.clock.move(start.plusSeconds(90));
+        var reopened = new FixtureJournal(FixtureDatabase.activate(configuration), fixture.clock);
+        var live = historicalNews(news, fixture.journal, first, correction, withdrawal);
+        var replay = historicalNews(news, reopened, first, correction, withdrawal);
+        assertEquals(original, live.reconstruct(request));
+        assertEquals(original, replay.reconstruct(new HistoricalReconstruction.Request(request.decision(), request.effective(), request.horizon(),
+                request.comparison(), Optional.empty(), Optional.of(original.id()))));
+        var amendedRequest = historicalRequest(start, 51, 30L);
+        var amended = replay.reconstruct(amendedRequest).news().getFirst().events().getFirst();
+        assertEquals(Optional.of(FinancialTextInterpreter.Sentiment.NEGATIVE), amended.sentiment());
+        assertEquals(Optional.of(earlier.editions().getFirst().edition()), amended.editions().getFirst().predecessor());
+        assertEquals(Optional.of(start.plusSeconds(40)), amended.editions().getFirst().journalVisible());
+        var withdrawalRequest = historicalRequest(start, 75, 51L);
+        var removed = replay.reconstruct(withdrawalRequest).news().getFirst().events().getFirst();
+        assertEquals(ConsumerContract.EventState.WITHDRAWAL, removed.state());
+        assertTrue(removed.sentiment().isEmpty());
+        assertEquals(live.reconstruct(amendedRequest), replay.reconstruct(amendedRequest));
+        assertEquals(live.reconstruct(withdrawalRequest), replay.reconstruct(withdrawalRequest));
+    }
+
+    @Test
+    void historicalPinAndStudyRecheckExpiryAndReplayFloor() throws Exception {
+        var news = new NewsFixture("historical-retention");
+        var fixture = news.fixture;
+        var start = fixture.created;
+        var first = news.edition("original", Observation.Change.ORIGINAL, null, "Aurora reported higher profit.", -5);
+        fixture.clock.move(start.plusSeconds(20));
+        assertEquals(QUALIFIED, fixture.journal.append(news.policy, first.marker()).outcome());
+        fixture.clock.move(start.plusSeconds(42));
+        var request = historicalRequest(start, 30, null);
+        var engine = historicalNews(news, fixture.journal, first);
+        var original = engine.reconstruct(request);
+        assertFalse(original.news().getFirst().events().isEmpty());
+        var pinned = new HistoricalReconstruction.Request(request.decision(), request.effective(), request.horizon(), request.comparison(),
+                Optional.empty(), Optional.of(original.id()));
+        var population = engine.reconstructAll(List.of(pinned));
+
+        reviewExpire("evidence", fixture.dataset.name(), "0");
+        assertEquals(HistoricalReconstruction.State.PIN_UNAVAILABLE, engine.reconstruct(pinned).state());
+        var outcomeFixture = new Fixture("fixture-outcome-history-guard");
+        var outcomePolicy = outcomeFixture.policy();
+        var retainedOutcome = outcomeFixture.original("sample");
+        assertEquals(QUALIFIED, outcomeFixture.journal.append(outcomePolicy, retainedOutcome).outcome());
+        var outcomeQuery = outcomeFixture.query(retainedOutcome, outcomeFixture.advance());
+        assertTrue(outcomeFixture.journal.asOf(outcomePolicy, outcomeQuery).observation().isPresent());
+        assertTrue(outcomeFixture.journal.outbox().prepare(outcomePolicy, outcomeQuery, UUID.randomUUID()).isEmpty());
+        var outcomeSeries = new HorizonOutcomes.Series(outcomeFixture.dataset, "invented-index-liquidity", "fixture-measure",
+                HorizonOutcomes.Instrument.NIFTY_SPOT, HorizonOutcomes.Measure.LIQUIDITY, Observation.Unit.COUNT, Optional.empty());
+        var lane = new HorizonOutcomes(new HorizonOutcomes.SchedulePolicy("fixture", Optional.empty(), Optional.empty()),
+                List.of(new EventEvidence.Journal(outcomeFixture.journal, outcomePolicy)));
+        var protocol = new ImpactStudy.Protocol("fixture-study", start, start.plusSeconds(100), start.plusSeconds(200), start.plusSeconds(400),
+                Duration.ZERO, "fixture", Set.of(HistoricalReconstruction.Family.COMPANY), 1);
+        var track = new HorizonOutcomes.Track(outcomeSeries, List.of(new HorizonOutcomes.Sample(start.plusSeconds(30),
+                new EventEvidence.Pointer(retainedOutcome.claim().revision(), Category.ECONOMIC, Optional.empty()))));
+        var study = new ImpactStudy(protocol, lane).evaluate(population,
+                new ImpactStudy.Request(track, HorizonOutcomes.Anchor.INFORMATION, Optional.empty(), news.cut(120)));
+        assertEquals(ImpactStudy.State.SUPPORT_CHANGED, study.state());
+        assertTrue(study.rows().isEmpty());
+
+        var reopened = new FixtureJournal(FixtureDatabase.activate(configuration), fixture.clock);
+        assertEquals(1, reopened.purgeExpired(256));
+        assertEquals(WITHHELD, reopened.append(news.policy, first.marker()).outcome());
+        var replay = historicalNews(news, reopened, first).reconstruct(pinned);
+        assertEquals(HistoricalReconstruction.State.PIN_UNAVAILABLE, replay.state());
+        assertTrue(replay.news().isEmpty());
+    }
+
+    private static HistoricalReconstruction historicalNews(NewsFixture news, FixtureJournal journal, NewsEdition... editions) {
+        var settings = eventSettings();
+        var policy = new EventModel.Policy("history-events", 1, Map.of(), Map.of(), Set.of(), Set.of(), List.of(), List.of());
+        var market = new com.zerored.gmie.context.MarketContextEngine(settings,
+                new ContextModel.Policy("history-context", "domestic", List.of(), List.of(), Map.of()), List.of(), Optional.empty());
+        var targets = new HistoricalReconstruction.ConsumerSelection("invented-consumer-policy",
+                List.of(new ConsumerContract.Selection(news.watch.target(), Optional.empty())), false);
+        return new HistoricalReconstruction(settings, new HistoricalReconstruction.Policy("historical-journal", 8, List.of(),
+                Optional.empty(), Optional.of(targets)), new EventEngine(settings, policy, List.of()), market,
+                Optional.of(news.consumer(journal, true, editions)));
+    }
+
+    private static HistoricalReconstruction.Request historicalRequest(Instant start, long second, Long comparison) {
+        var cut = start.plusSeconds(second);
+        return new HistoricalReconstruction.Request(new Cut(cut, cut, Mode.SYNTHETIC, Use.KNOWN_CONTEXT, Optional.empty()),
+                new ConstituentPlan.EventSpan(start.minusSeconds(20), start.plusSeconds(8)), new EventModel.Forecast(1),
+                Optional.ofNullable(comparison).map(start::plusSeconds).map(value -> new Cut(value, value, Mode.SYNTHETIC,
+                        Use.KNOWN_CONTEXT, Optional.empty())), Optional.empty(), Optional.empty());
     }
 
     private static final class NewsFixture {

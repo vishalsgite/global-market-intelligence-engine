@@ -58,6 +58,9 @@ public final class ConsumerExchange {
         this.readers = fixture.readers().stream().collect(Collectors.toUnmodifiableMap(EventEvidence::key, reader -> reader));
     }
 
+    /** Trusted source scope, independent of which provenance fields a recipient can see. */
+    public Set<com.zerored.gmie.source.SourceCatalog.DatasetId> evidenceDatasets() { return policy.sources().keySet(); }
+
     public Response retrieve(Request request) {
         if (!supported(request)) return response(request, ResponseState.INCOMPATIBLE, Optional.empty(), List.of(), List.of());
         var security = new ConsumerAuthorization(policy, rights);

@@ -148,6 +148,11 @@ public final class SourceCatalog {
         return new Lookup(resolution, Optional.ofNullable(dataset));
     }
 
+    /** Reserved fixture outcome lane. Its evidence is never an input feature or an outbox payload. */
+    public static boolean researchOutcomeDataset(DatasetId dataset) {
+        return dataset.provider().synthetic() && (dataset.name().startsWith("event-memory-outcome-") || dataset.name().startsWith("fixture-outcome-"));
+    }
+
     /** These fixture identities are reserved for invented, non-journaled event inputs. */
     public static boolean eventMemoryDataset(DatasetId dataset) {
         return dataset.provider().synthetic() && dataset.name().startsWith("event-memory-");

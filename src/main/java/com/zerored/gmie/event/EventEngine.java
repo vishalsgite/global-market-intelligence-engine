@@ -93,12 +93,12 @@ public final class EventEngine {
                 || entry.getValue().knownLater()) && !entry.getValue().equals(read(entry.getKey()))).map(entry ->
                         new EvidenceGap(entry.getKey().pointer(), Status.UNRESOLVED)).distinct().toList();
         if (!changed.isEmpty()) {
-            return assessment(request, List.of(), List.of(), changed);
+            return assessment(request, List.of(), List.of(), changed, Set.of());
         }
-        return assessment(request, events, List.copyOf(edges), current.gaps());
+        return assessment(request, events, List.copyOf(edges), current.gaps(), current.knownLater());
     }
 
-    private Assessment assessment(Request request, List<Event> events, List<Edge> edges, List<EvidenceGap> gaps) {
+    private Assessment assessment(Request request, List<Event> events, List<Edge> edges, List<EvidenceGap> gaps, Set<RevisionRef> knownLater) {
         var signature = new ArrayList<String>(List.of(policy.version(), EventTaxonomy.VERSION, request.cut().toString(),
                 request.comparison().toString(), request.horizon().toString()));
         signature.add(frame("assessment-inputs-v1", request.inputs().stream().sorted(INPUT_ORDER).map(EventEngine::pointerKey).toList()));
@@ -109,7 +109,7 @@ public final class EventEngine {
         signature.add(frame("assessment-gaps-v1", gaps.stream().map(EventEngine::gapKey).toList()));
         var id = ObservationIdentity.versionedSourceKey("event-assessment-v1", signature.toArray(String[]::new));
         return new Assessment(id, EventTaxonomy.VERSION, policy.version(), request.cut(), request.comparison(), request.horizon(),
-                List.copyOf(events), edges, gaps);
+                List.copyOf(events), edges, gaps, Set.copyOf(knownLater));
     }
 
     private static String eventViewId(Event event) {

@@ -56,6 +56,16 @@ public final class MarketContextEngine {
         this.evidence = evidence.stream().collect(Collectors.toUnmodifiableMap(EventEvidence::key, Function.identity()));
     }
 
+    /** Configured domain metadata remains available when a cell's evidence is missing or denied. */
+    public ContextModel.Domain domain(String key) {
+        var recipe = policy.recipes().stream().filter(candidate -> candidate.key().equals(key)).findFirst().orElseThrow();
+        return switch (recipe.description()) {
+            case Market market -> market.origin() == MarketOrigin.EXTERNAL ? ContextModel.Domain.GLOBAL : ContextModel.Domain.DOMESTIC;
+            case Analytics ignored -> ContextModel.Domain.DOMESTIC;
+            default -> ContextModel.Domain.INDIA_MACRO;
+        };
+    }
+
     public Evaluation evaluate(Request request) {
         var horizonAllowed = switch (request.horizon()) {
             case EventModel.Forecast forecast -> settings.forecastMinutes().contains(forecast.minutes());

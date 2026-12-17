@@ -61,7 +61,7 @@ class NewsEngineTest {
     static final Dataset NEWS = dataset("event-memory-news", SourceCatalog.NEWS_FIXTURE_SCHEMA);
     static final Dataset AUTHORITY = dataset("event-memory-news-authority", SourceCatalog.CONSTITUENT_FIXTURE_SCHEMA);
     static final GmieProperties SETTINGS = new GmieProperties(GmieProperties.Underlying.NIFTY, Set.of(), List.of(1, 5, 25),
-            Set.of(GmieProperties.ResearchWindow.ONE_TRADING_DAY), null, null);
+            Set.of(GmieProperties.ResearchWindow.values()), null, null);
     static final Window COVERED = new Window(at(-1800), at(1200));
 
     @ParameterizedTest

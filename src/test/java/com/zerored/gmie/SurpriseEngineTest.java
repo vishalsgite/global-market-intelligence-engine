@@ -663,6 +663,17 @@ class SurpriseEngineTest {
         assertEquals(START.plusSeconds(90), qualified.expectation().preReleaseCut().decisionAt());
         assertEquals(f.engine().evaluate(input), result.surprise().orElseThrow());
         assertDecimal("-0.50", qualified.difference());
+        var manifestSource = new com.zerored.gmie.context.MarketContextEngine(SETTINGS, context, List.of(), Optional.of(f.engine()));
+        var historical = new com.zerored.gmie.research.HistoricalReconstruction(SETTINGS,
+                new com.zerored.gmie.research.HistoricalReconstruction.Policy("history-surprise", 4, List.of(), Optional.of(CURRENT), Optional.empty()),
+                new EventEngine(SETTINGS, new EventModel.Policy("no-historical-events", 2, Map.of(), Map.of(), Set.of(), Set.of(), List.of(), List.of()),
+                        List.of()), manifestSource, Optional.empty());
+        var surprise = historical.reconstruct(HistoricalReconstructionTest.request(125)).surprises().getFirst();
+        assertEquals(0, new BigDecimal("-0.50").compareTo(surprise.value().value()));
+        assertEquals(qualified.expectation().preReleaseCut(), surprise.expectationCut());
+        assertEquals(root.claim().revision().revisionId().key(), surprise.actual().revision());
+        assertEquals(expected.claim().revision().revisionId().key(), surprise.expected().revision());
+        assertTrue(historical.reconstruct(HistoricalReconstructionTest.request(100)).surprises().isEmpty());
 
         var wrong = key("dec-release", PERIOD, altered(CPI, CPI.concept(), 2024, "rural", CPI.adjustment()));
         var incompatible = new Fixture();

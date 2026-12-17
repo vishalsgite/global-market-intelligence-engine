@@ -156,6 +156,7 @@ public final class FixtureOutbox {
         // Native market projections and synthetic authority/news references are internal research only.
         return !policy.dataset().definitionVersion().equals(MarketContext.NATIVE_SCHEMA)
                 && !com.zerored.gmie.source.SourceCatalog.internalReferenceSchema(policy.dataset().definitionVersion())
+                && !com.zerored.gmie.source.SourceCatalog.researchOutcomeDataset(policy.dataset().id())
                 && journal.canRead(policy) && journal.retentionActive(connection, policy)
                 && journal.permit(policy, Operation.INTERNAL_PUBLISH, Destination.FIXTURE_STORAGE).allowed();
     }
