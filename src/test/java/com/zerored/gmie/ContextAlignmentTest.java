@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import com.zerored.gmie.config.GmieProperties;
 import com.zerored.gmie.context.ContextModel;
 import com.zerored.gmie.context.ContextModel.Calendar;
+import com.zerored.gmie.context.DomesticAuthority;
 import com.zerored.gmie.context.MarketContextEngine;
 import com.zerored.gmie.evidence.Eligibility.RolePolicy;
 import com.zerored.gmie.evidence.MarketContext;
@@ -54,6 +55,7 @@ class ContextAlignmentTest {
     private static final Dataset CALENDAR = dataset("calendar", "fixture-calendar");
     private static final Dataset GLOBAL = dataset("foreign-v2", GlobalMarketOfflineMapper.SCHEMA);
     private static final Dataset DOMESTIC = dataset("domestic-v2", GlobalMarketOfflineMapper.SCHEMA);
+    private static final Dataset DOMESTIC_OTHER = dataset("domestic-other-v2", GlobalMarketOfflineMapper.SCHEMA);
     private static final Dataset OTHER = dataset("context", "fixture-context");
     private static final Dataset S2 = dataset("s2", "fixture-analytics");
     private static final Dataset S2_PRIVATE = dataset("s2-private", "fixture-analytics");
@@ -268,8 +270,7 @@ class ContextAlignmentTest {
         var trade = f.market(GLOBAL, closed, "fixture-closed", "closed", -8, -5, Use.CURRENT);
         var older = f.market(GLOBAL, open, "fixture-open", "old", 11, 51, Use.CURRENT);
         var down = f.health("down", Coverage.PROVIDER_UNAVAILABLE, Connection.DISCONNECTED, 41, 11, Optional.empty(), 48);
-        var checked = f.health("checked", Coverage.NO_NEW_OBSERVATION, Connection.CONNECTED, 65, 11,
-                Optional.of(new Window(instant(12), instant(62))), 67);
+        var checked = f.healthFor(older, "checked", 65, 11, 12, 62, 67);
         var delayed = f.health("delayed", Coverage.DELAYED, Connection.CONNECTED, 65, 11, Optional.empty(), 67);
         f.recipe("closed", trade, "source-closed", MarketOrigin.EXTERNAL, Role.OVERNIGHT);
         f.recipe("disconnected", older, "source-open", MarketOrigin.EXTERNAL, Role.CURRENT_MARKET, Optional.of(down));
@@ -335,6 +336,8 @@ class ContextAlignmentTest {
         var nifty = f.market(DOMESTIC, indian, "NIFTY-FIXTURE", "open", 50, 55, Use.CURRENT);
         var corrected = f.amend(nifty.observation(), Change.CORRECTION, 69, 74);
         var vix = f.market(DOMESTIC, indian, "INDIA-VIX-FIXTURE", "vix", 52, 57, Use.CURRENT);
+        f.authorize(nifty, DomesticAuthority.Underlying.NIFTY_50, MarketOrigin.S1_NIFTY_SPOT, -200);
+        f.authorize(vix, DomesticAuthority.Underlying.INDIA_VIX, MarketOrigin.S1_INDIA_VIX, -200);
         f.recipes.add(new Recipe("spot", Role.CURRENT_MARKET, new Market(nifty.binding(), "domestic", MarketOrigin.S1_NIFTY_SPOT),
                 List.of(pointer(nifty.observation()), pointer(corrected)), Optional.empty()));
         f.recipe("vix", vix, "domestic", MarketOrigin.S1_INDIA_VIX, Role.CURRENT_MARKET);
@@ -355,8 +358,10 @@ class ContextAlignmentTest {
         f.calendar("domestic", regular("india", INDIA, 20, 500));
         var price = f.market(GLOBAL, foreign, "fixture-index", "trade", 27, 30, Use.CURRENT);
         f.recipe("external", price, "foreign", MarketOrigin.EXTERNAL, Role.CURRENT_MARKET);
+        var index = f.market(DOMESTIC, regular("india", INDIA, 20, 500), "NIFTY", "reference", 28, 30, Use.CURRENT);
+        var authority = f.authorize(index, DomesticAuthority.Underlying.NIFTY_50, MarketOrigin.S1_NIFTY_SPOT, -200);
         var released = new Analytics(Access.RELEASED_FIXTURE, Measure.IMPLIED_VOLATILITY, "iv-context", "NIFTY", Unit.PERCENT,
-                instant(42), instant(52), "fixture-calc");
+                instant(42), instant(52), "fixture-calc", Optional.of(authority.reference()));
         var fact = f.fact(S2, Category.ECONOMIC, Role.MACRO_BACKGROUND, "summary", released.version(),
                 new Observation.EconomicValue(released.definition(), LocalDate.of(2025, 1, 3), BigDecimal.TEN, released.unit()), 60);
         var times = clock(fact.temporal(), Field.PROVIDER_OBSERVATION, stamp(released.observedThrough()));
@@ -443,6 +448,214 @@ class ContextAlignmentTest {
         assertEquals(State.QUALIFIED, cell(result, "calendar").state());
     }
 
+    @Test
+    void reviewP101IndiaVixCannotBeRelabeledAsNiftySpot() {
+        assertRejectedSpot("INDIA-VIX-FIXTURE");
+    }
+
+    @Test
+    void reviewP101ArbitraryCashIndexCannotBeRelabeledAsNiftySpot() {
+        assertRejectedSpot("OTHER-INDEX-FIXTURE");
+    }
+
+    private static void assertRejectedSpot(String nativeInstrument) {
+        var f = new Fixture();
+        var indian = regular("india", INDIA, 0, 200);
+        f.calendar("domestic", indian);
+        var result = f.market(DOMESTIC, indian, nativeInstrument, "native-spot", 40, 42, Use.CURRENT);
+        f.recipe("declared-spot", result, "domestic", MarketOrigin.S1_NIFTY_SPOT, Role.CURRENT_MARKET);
+        var cell = cell(f.at(70), "declared-spot");
+        assertNotEquals(State.QUALIFIED, cell.state(), () -> "Cell qualified as S1_NIFTY_SPOT for " + nativeInstrument);
+        assertTrue(cell.evidence().isEmpty());
+    }
+
+    @Test
+    void reviewP102KnownObservationContradictsSameScopeNoUpdate() {
+        var f = new Fixture();
+        var source = regular("foreign", US, 0, 200);
+        f.calendar("foreign", source);
+        var market = f.market(GLOBAL, source, "fixture-index", "known-update", 40, 42, Use.CURRENT);
+        var proof = f.healthFor(market, "no-update", 65, 11, 12, 62, 67);
+        f.recipe("live", market, "foreign", MarketOrigin.EXTERNAL, Role.CURRENT_MARKET, Optional.of(proof));
+        var result = cell(f.at(70), "live");
+        assertEquals(State.QUALIFIED, result.state());
+        assertEquals(Duration.ofSeconds(30), result.age().orElseThrow().sourceAge());
+        assertEquals(State.CONFLICT, result.coverage().state(),
+                () -> "Coverage was " + result.coverage().health().map(Health::coverage).orElse(Coverage.UNKNOWN));
+        assertTrue(result.coverage().health().isEmpty());
+    }
+
+    @Test
+    void domesticAuthorityBindsDatasetVenueNativeDefinitionAndExactRole() {
+        var f = new Fixture();
+        var india = regular("india", INDIA, 0, 200);
+        var otherVenue = regular("other-venue", INDIA, 0, 200);
+        f.calendar("domestic", india);
+        var spot = f.market(DOMESTIC, india, "NIFTY-FIXTURE", "spot", 40, 42, Use.CURRENT);
+        var vix = f.market(DOMESTIC, india, "INDIA-VIX-FIXTURE", "vix", 40, 42, Use.CURRENT);
+        var future = f.market(DOMESTIC, india, "NIFTY-FUTURE-FIXTURE", "future", 40, 42, Use.CURRENT, Basis.FUTURES_CONTRACT);
+        var unrelated = f.market(DOMESTIC, india, "UNRELATED-FUTURE", "other", 40, 42, Use.CURRENT, Basis.FUTURES_CONTRACT);
+        var wrongDataset = f.market(DOMESTIC_OTHER, india, "NIFTY-FIXTURE", "copy", 40, 42, Use.CURRENT);
+        var wrongVenue = f.market(DOMESTIC, otherVenue, "NIFTY-FIXTURE", "wrong-venue", 40, 42, Use.CURRENT);
+        var spotAuthority = f.authorize(spot, DomesticAuthority.Underlying.NIFTY_50, MarketOrigin.S1_NIFTY_SPOT, -200);
+        f.authorize(vix, DomesticAuthority.Underlying.INDIA_VIX, MarketOrigin.S1_INDIA_VIX, -200);
+        f.authorize(future, DomesticAuthority.Underlying.NIFTY_50, MarketOrigin.S1_NIFTY_FUTURES, -200);
+        f.recipe("spot", spot, "domestic", MarketOrigin.S1_NIFTY_SPOT, Role.CURRENT_MARKET);
+        f.recipe("spot-as-vix", spot, "domestic", MarketOrigin.S1_INDIA_VIX, Role.CURRENT_MARKET);
+        f.recipe("vix-as-spot", vix, "domestic", MarketOrigin.S1_NIFTY_SPOT, Role.CURRENT_MARKET);
+        f.recipe("vix", vix, "domestic", MarketOrigin.S1_INDIA_VIX, Role.CURRENT_MARKET);
+        f.recipe("future", future, "domestic", MarketOrigin.S1_NIFTY_FUTURES, Role.CURRENT_MARKET);
+        f.recipe("unrelated", unrelated, "domestic", MarketOrigin.S1_NIFTY_FUTURES, Role.CURRENT_MARKET);
+        f.recipe("wrong-dataset", wrongDataset, "domestic", MarketOrigin.S1_NIFTY_SPOT, Role.CURRENT_MARKET);
+        f.recipe("wrong-venue", wrongVenue, "domestic", MarketOrigin.S1_NIFTY_SPOT, Role.CURRENT_MARKET);
+        var external = f.market(GLOBAL, otherVenue, "external-index", "external", 40, 42, Use.CURRENT);
+        f.recipe("external", external, "foreign", MarketOrigin.EXTERNAL, Role.CURRENT_MARKET);
+        var manifest = f.at(70);
+        for (var key : List.of("spot", "vix", "future", "external")) assertEquals(State.QUALIFIED, cell(manifest, key).state(), key);
+        for (var key : List.of("spot-as-vix", "vix-as-spot", "wrong-dataset", "wrong-venue")) {
+            assertEquals(State.INCOMPATIBLE, cell(manifest, key).state(), key);
+            assertTrue(cell(manifest, key).evidence().isEmpty(), key);
+        }
+        assertEquals(State.MISSING, cell(manifest, "unrelated").state());
+        var qualified = cell(manifest, "spot");
+        assertEquals(spotAuthority, qualified.domesticAuthority().orElseThrow().definition());
+        assertEquals(spot.observation(), qualified.evidence().orElseThrow().fact());
+        assertEquals(Duration.ofSeconds(30), qualified.age().orElseThrow().sourceAge());
+        assertTrue(qualified.evidence().orElseThrow().lineage().getLast().assertionFingerprint().matches("[0-9a-f]{64}"));
+    }
+
+    @Test
+    void s2RequiresExactKnownAuthorityAndCannotAdoptAnImproperlyDeclaredInstrument() {
+        var f = new Fixture();
+        var india = regular("india", INDIA, 0, 200);
+        f.calendar("domestic", india);
+        var vix = f.market(DOMESTIC, india, "VIX-FIXTURE", "vix", 30, 34, Use.CURRENT);
+        var spot = f.market(DOMESTIC, india, "NIFTY-FIXTURE", "spot", 30, 34, Use.CURRENT);
+        var vixAuthority = f.authorize(vix, DomesticAuthority.Underlying.INDIA_VIX, MarketOrigin.S1_INDIA_VIX, -10);
+        var spotAuthority = f.authorize(spot, DomesticAuthority.Underlying.NIFTY_50, MarketOrigin.S1_NIFTY_SPOT, 75);
+        f.recipe("false-spot", vix, "domestic", MarketOrigin.S1_NIFTY_SPOT, Role.CURRENT_MARKET);
+        f.summary("wrong-s2", vix.instrument().id(), Optional.of(vixAuthority.reference()));
+        f.summary("unbound-s2", spot.instrument().id(), Optional.empty());
+        f.summary("valid-s2", spot.instrument().id(), Optional.of(spotAuthority.reference()));
+        var before = f.at(70);
+        assertEquals(State.INCOMPATIBLE, cell(before, "false-spot").state());
+        assertEquals(State.INCOMPATIBLE, cell(before, "wrong-s2").state());
+        assertEquals(State.UNRESOLVED, cell(before, "valid-s2").state());
+        var after = f.at(80);
+        assertEquals(State.QUALIFIED, cell(after, "valid-s2").state());
+        assertEquals(State.INCOMPATIBLE, cell(after, "unbound-s2").state());
+        assertTrue(cell(after, "wrong-s2").evidence().isEmpty());
+        assertEquals(before, f.at(70));
+    }
+
+    @Test
+    void scopedCoverageIgnoresOtherInstrumentsCategoriesAndOutsideIntervalObservations() {
+        var f = new Fixture();
+        var source = regular("foreign", US, 0, 62);
+        var follow = session("following", "foreign", US, 62, 140, Segment.SPECIAL);
+        f.calendar("foreign", source, follow);
+        var old = f.market(GLOBAL, source, "fixture-index", "prior", 11, 11, Use.CURRENT);
+        var other = f.market(GLOBAL, source, "different-index", "other", 40, 42, Use.CURRENT);
+        var close = f.market(GLOBAL, source, "fixture-index", "official", 62, 63, Use.VERIFIED_CLOSE);
+        var outside = f.market(GLOBAL, follow, "fixture-index", "next", 62, 63, Use.CURRENT);
+        var proof = f.healthFor(old, "no-update", 65, 11, 12, 63, 68);
+        var sameCategoryProof = f.healthFor(old, "no-trades-before-close", 65, 11, 12, 62, 68);
+        f.recipe("other", other, "foreign", MarketOrigin.EXTERNAL, Role.HISTORICAL_RESEARCH);
+        f.recipe("close", close, "foreign", MarketOrigin.EXTERNAL, Role.LAST_VERIFIED_CLOSE);
+        f.recipe("outside", outside, "foreign", MarketOrigin.EXTERNAL, Role.CURRENT_MARKET);
+        f.recipe("monitor", old, "foreign", MarketOrigin.EXTERNAL, Role.OVERNIGHT, Optional.of(sameCategoryProof));
+        f.recipe("broader-window", old, "foreign", MarketOrigin.EXTERNAL, Role.OVERNIGHT, Optional.of(proof));
+        f.recipe("different-monitor", other, "foreign", MarketOrigin.EXTERNAL, Role.HISTORICAL_RESEARCH, Optional.of(proof));
+        var manifest = f.at(70);
+        assertEquals(State.QUALIFIED, cell(manifest, "monitor").coverage().state());
+        assertEquals(State.CONFLICT, cell(manifest, "broader-window").coverage().state());
+        assertEquals(State.INCOMPATIBLE, cell(manifest, "different-monitor").coverage().state());
+
+        f.recipes.removeIf(recipe -> recipe.key().equals("outside"));
+        f.facts.remove(outside.observation());
+        assertEquals(State.QUALIFIED, cell(f.at(70), "broader-window").coverage().state());
+        assertEquals(State.QUALIFIED, cell(f.at(70), "close").state());
+    }
+
+    @Test
+    void undefinedOrIncompleteMonitoringCannotEstablishAbsenceAndReceiptIsIndependent() {
+        var f = new Fixture();
+        var source = regular("foreign", US, 0, 200);
+        var old = f.market(GLOBAL, source, "scope-index", "prior", 11, 42, Use.CURRENT);
+        var unknown = f.health("unscoped", Coverage.NO_NEW_OBSERVATION, Connection.CONNECTED, 65, 11,
+                Optional.of(new Window(instant(12), instant(62))), 67);
+        var incomplete = f.healthFor(old, "partial", 65, 11, 12, 62, 67, MonitoringTime.SOURCE_OBSERVATION, Completeness.PARTIAL);
+        var complete = f.healthFor(old, "source-check", 65, 11, 12, 62, 67);
+        var arrivals = f.healthFor(old, "arrival-check", 65, 11, 12, 62, 67, MonitoringTime.RECEIPT, Completeness.COMPLETE);
+        f.recipe("unscoped", old, "foreign", MarketOrigin.EXTERNAL, Role.CURRENT_MARKET, Optional.of(unknown));
+        f.recipe("partial", old, "foreign", MarketOrigin.EXTERNAL, Role.CURRENT_MARKET, Optional.of(incomplete));
+        f.recipe("source", old, "foreign", MarketOrigin.EXTERNAL, Role.CURRENT_MARKET, Optional.of(complete));
+        f.recipe("receipt", old, "foreign", MarketOrigin.EXTERNAL, Role.CURRENT_MARKET, Optional.of(arrivals));
+        f.recipe("missing", old, "foreign", MarketOrigin.EXTERNAL, Role.CURRENT_MARKET);
+        var result = f.at(70);
+        assertEquals(State.UNRESOLVED, cell(result, "unscoped").coverage().state());
+        assertEquals(State.UNRESOLVED, cell(result, "partial").coverage().state());
+        assertEquals(State.QUALIFIED, cell(result, "source").coverage().state());
+        assertEquals(State.CONFLICT, cell(result, "receipt").coverage().state());
+        assertEquals(State.QUALIFIED, cell(result, "receipt").state());
+        assertEquals(State.MISSING, cell(result, "missing").coverage().state());
+    }
+
+    @Test
+    void lateArrivalAndLaterCorrectionsOrWithdrawalsCannotRewriteTheMonitoringCheck() {
+        var f = new Fixture();
+        var source = regular("foreign", US, 0, 200);
+        var old = f.market(GLOBAL, source, "fixture-index", "pre-interval", 11, 11, Use.CURRENT);
+        var late = f.market(GLOBAL, source, "fixture-index", "late", 40, 74, Use.CURRENT);
+        var changed = f.amend(late.observation(), Change.CORRECTION, 82, 84);
+        var withdrawn = f.amend(changed, Change.WITHDRAWAL, 90, 92);
+        var health = f.healthFor(old, "complete-check", 65, 11, 12, 62, 67);
+        f.recipe("monitor", old, "foreign", MarketOrigin.EXTERNAL, Role.HISTORICAL_RESEARCH, Optional.of(health));
+        f.recipes.add(new Recipe("late", Role.HISTORICAL_RESEARCH, new Market(late.binding(), "foreign", MarketOrigin.EXTERNAL),
+                List.of(pointer(late.observation()), pointer(changed), pointer(withdrawn)), Optional.empty()));
+        var atCheck = f.at(70);
+        assertEquals(State.QUALIFIED, cell(atCheck, "monitor").coverage().state());
+        assertEquals(State.QUALIFIED, cell(f.at(76), "late").state());
+        assertEquals(changed.claim().revision(), cell(f.at(85), "late").evidence().orElseThrow().fact().claim().revision());
+        assertEquals(State.WITHDRAWN, cell(f.at(96), "late").state());
+        assertEquals(State.QUALIFIED, cell(f.at(96), "monitor").coverage().state());
+        assertEquals(atCheck, f.at(70));
+    }
+
+    @Test
+    void attestedMonitoringWitnessCanRefuteAbsenceWithoutAnOutputCell() {
+        var f = new Fixture();
+        var source = regular("foreign", US, 0, 200);
+        var old = f.market(GLOBAL, source, "fixture-index", "pre-interval", 11, 11, Use.CURRENT);
+        var known = f.market(GLOBAL, source, "fixture-index", "already-known", 40, 42, Use.CURRENT);
+        var scope = MonitoringScope.market(old.binding());
+        var monitor = new Monitoring("fixture-check", scope, MonitoringTime.SOURCE_OBSERVATION, Completeness.COMPLETE,
+                Optional.of(instant(65)), List.of(new MarketWitness(known.binding(), pointer(known.observation()))));
+        var health = f.health("inventory", Coverage.NO_NEW_OBSERVATION, Connection.CONNECTED, 65, 11,
+                Optional.of(new Window(instant(12), instant(62))), 67, Optional.of(monitor));
+        f.recipe("monitor", old, "foreign", MarketOrigin.EXTERNAL, Role.HISTORICAL_RESEARCH, Optional.of(health));
+        var result = f.at(70);
+        assertEquals(1, result.cells().size());
+        assertEquals(State.CONFLICT, cell(result, "monitor").coverage().state());
+        assertEquals(State.QUALIFIED, cell(result, "monitor").state());
+    }
+
+    @Test
+    void monitoringUsesTheEarlierKnownNativeHeadEvenWhenOnlyALaterCorrectionIsRequested() {
+        var f = new Fixture();
+        var source = regular("foreign", US, 0, 200);
+        var old = f.market(GLOBAL, source, "fixture-index", "pre-interval", 11, 11, Use.CURRENT);
+        var known = f.market(GLOBAL, source, "fixture-index", "already-known", 40, 42, Use.CURRENT);
+        var later = f.amend(known.observation(), Change.CORRECTION, 82, 84);
+        var health = f.healthFor(old, "complete-check", 65, 11, 12, 62, 67);
+        f.recipe("monitor", old, "foreign", MarketOrigin.EXTERNAL, Role.HISTORICAL_RESEARCH, Optional.of(health));
+        f.recipes.add(new Recipe("changed", Role.HISTORICAL_RESEARCH, new Market(known.binding(), "foreign", MarketOrigin.EXTERNAL),
+                List.of(pointer(later)), Optional.empty()));
+        assertEquals(State.CONFLICT, cell(f.at(70), "monitor").coverage().state());
+        assertEquals(State.CONFLICT, cell(f.at(85), "monitor").coverage().state());
+        assertEquals(State.QUALIFIED, cell(f.at(85), "monitor").state());
+    }
+
     private static Cell cell(Manifest manifest, String key) {
         return manifest.cells().stream().filter(value -> value.key().equals(key)).findFirst().orElseThrow();
     }
@@ -469,6 +682,7 @@ class ContextAlignmentTest {
     private static final class Fixture {
         final List<Observation> facts = new ArrayList<>();
         final List<Calendar> calendars = new ArrayList<>();
+        final List<DomesticAuthority> domestic = new ArrayList<>();
         final List<Recipe> recipes = new ArrayList<>();
         Optional<Role> deniedRole = Optional.empty();
         Clock marketGrantClock = Clock.fixed(instant(500_000), ZoneOffset.UTC);
@@ -486,9 +700,26 @@ class ContextAlignmentTest {
             calendars.add(calendar);
         }
 
+        Health healthFor(Normalized market, String id, long checked, long lastData, long begin, long end, long known) {
+            return healthFor(market, id, checked, lastData, begin, end, known, MonitoringTime.SOURCE_OBSERVATION, Completeness.COMPLETE);
+        }
+
+        Health healthFor(Normalized market, String id, long checked, long lastData, long begin, long end, long known,
+                MonitoringTime time, Completeness completeness) {
+            var scope = new Market(market.binding(), "foreign", MarketOrigin.EXTERNAL).monitoringScope();
+            var monitor = new Monitoring("fixture-monitor", scope, time, completeness, Optional.of(instant(checked)));
+            return health(id, Coverage.NO_NEW_OBSERVATION, Connection.CONNECTED, checked, lastData,
+                    Optional.of(new Window(instant(begin), instant(end))), known, Optional.of(monitor));
+        }
+
         Health health(String id, Coverage data, Connection connection, long checked, long lastData, Optional<Window> interval, long known) {
+            return health(id, data, connection, checked, lastData, interval, known, Optional.empty());
+        }
+
+        Health health(String id, Coverage data, Connection connection, long checked, long lastData, Optional<Window> interval,
+                long known, Optional<Monitoring> monitoring) {
             var health = new Health(GLOBAL.id(), data, connection, Optional.of(instant(checked)), Optional.of(instant(lastData)),
-                    interval, new Pointer(ref(GLOBAL.id(), id, "first"), Category.PUBLICATION, Optional.empty()));
+                    interval, new Pointer(ref(GLOBAL.id(), id, "first"), Category.PUBLICATION, Optional.empty()), monitoring);
             fact(GLOBAL, Category.PUBLICATION, Role.PUBLICATION_REFERENCE, id, health.reference(),
                     new Observation.PublicationReference(health.reference()), known);
             return health;
@@ -515,8 +746,15 @@ class ContextAlignmentTest {
         }
 
         Normalized market(Dataset dataset, GlobalSession session, String instrumentId, String sourceEvent, long observed, long known, Use use) {
-            var instrument = new GlobalMarketOfflineMapper.Instrument(instrumentId, session.venue(), session.calendarVersion(), Basis.CASH_INDEX,
-                    Unit.INDEX_POINTS, Optional.empty(), "fixture-contract");
+            return market(dataset, session, instrumentId, sourceEvent, observed, known, use, Basis.CASH_INDEX);
+        }
+
+        Normalized market(Dataset dataset, GlobalSession session, String instrumentId, String sourceEvent, long observed, long known,
+                Use use, Basis basis) {
+            var currency = basis == Basis.FUTURES_CONTRACT ? Optional.of(java.util.Currency.getInstance("INR"))
+                    : Optional.<java.util.Currency>empty();
+            var instrument = new GlobalMarketOfflineMapper.Instrument(instrumentId, session.venue(), session.calendarVersion(), basis,
+                    Unit.INDEX_POINTS, currency, "fixture-contract");
             var mapper = new GlobalMarketOfflineMapper(dataset, Map.of(instrumentId, instrument), Map.of(session.id(), session));
             var category = use == Use.VERIFIED_CLOSE ? GlobalMarketOfflineMapper.Category.OFFICIAL_CLOSE : GlobalMarketOfflineMapper.Category.QUOTE;
             var bound = stamp(instant(known));
@@ -529,7 +767,7 @@ class ContextAlignmentTest {
                     use == Use.VERIFIED_CLOSE ? Optional.of("fixture-close-attestation") : Optional.empty(), clocks);
             var normalized = mapper.map(sample).normalized().orElseThrow(() -> new AssertionError(mapper.map(sample).disposition()));
             var fact = normalized.observation();
-            if (dataset.equals(DOMESTIC)) {
+            if (dataset.equals(DOMESTIC) || dataset.equals(DOMESTIC_OTHER)) {
                 fact = time(fact, clock(fact.temporal(), Field.CONSUMER_DURABLE, stamp(instant(known + 2))));
                 normalized = new Normalized(sample, instrument, session, fact);
             }
@@ -559,6 +797,18 @@ class ContextAlignmentTest {
             return fact;
         }
 
+        void summary(String key, String instrument, Optional<String> reference) {
+            var summary = new Analytics(Access.RELEASED_FIXTURE, Measure.IMPLIED_VOLATILITY, "iv-context", instrument, Unit.PERCENT,
+                    instant(32), instant(45), "fixture-calc", reference);
+            var fact = fact(S2, Category.ECONOMIC, Role.MACRO_BACKGROUND, key, summary.version(),
+                    new Observation.EconomicValue(summary.definition(), LocalDate.of(2025, 1, 3), BigDecimal.TEN, summary.unit()), 50);
+            var clocks = clock(fact.temporal(), Field.PROVIDER_OBSERVATION, stamp(summary.observedThrough()));
+            clocks = clock(clocks, Field.PROVIDER_UPDATE, stamp(summary.computedAt()));
+            clocks = clock(clocks, Field.CONSUMER_DURABLE, stamp(instant(52)));
+            replace(fact, time(fact, clocks));
+            recipes.add(new Recipe(key, Role.MACRO_BACKGROUND, summary, List.of(pointer(fact)), Optional.empty()));
+        }
+
         void recipe(String key, Normalized market, String calendar, MarketOrigin origin, Role role) {
             recipe(key, market, calendar, origin, role, Optional.empty());
         }
@@ -567,11 +817,28 @@ class ContextAlignmentTest {
             recipes.add(new Recipe(key, role, new Market(market.binding(), calendar, origin), List.of(pointer(market.observation())), health));
         }
 
-        Policy policy() { return new Policy("fixture-context", "domestic", calendars, recipes, ROLES); }
+        DomesticAuthority authorize(Normalized market, DomesticAuthority.Underlying underlying, MarketOrigin origin, long known) {
+            var id = "authority-" + domestic.size();
+            var pointer = new Pointer(ref(CALENDAR.id(), id, "first"), Category.PUBLICATION, Optional.empty());
+            var authority = new DomesticAuthority("fixture-s1-v1", market.sample().dataset(), market.instrument(), underlying,
+                    origin, "domestic", CALENDAR.id(), new Window(instant(-1000), instant(1000)),
+                    Set.of(Role.CURRENT_MARKET, Role.OVERNIGHT, Role.LAST_VERIFIED_CLOSE, Role.HISTORICAL_RESEARCH), pointer);
+            var proof = fact(CALENDAR, Category.PUBLICATION, Role.PUBLICATION_REFERENCE, id, authority.reference(),
+                    new Observation.PublicationReference(authority.reference()), known);
+            replace(proof, time(proof, clock(proof.temporal(), Field.CONSUMER_DURABLE, stamp(instant(known + 1)))));
+            domestic.add(authority);
+            return authority;
+        }
+
+        Policy policy() {
+            var registry = new DomesticAuthority.Registry(CALENDAR.id(), domestic);
+            return new Policy("fixture-context", "domestic", calendars, recipes, ROLES,
+                    domestic.isEmpty() ? Optional.empty() : Optional.of(registry));
+        }
 
         MarketContextEngine engine() {
             var sources = new ArrayList<EventEvidence>();
-            for (var dataset : List.of(CALENDAR, GLOBAL, DOMESTIC, OTHER, S2, S2_PRIVATE)) {
+            for (var dataset : List.of(CALENDAR, GLOBAL, DOMESTIC, DOMESTIC_OTHER, OTHER, S2, S2_PRIVATE)) {
                 for (var category : Category.values()) {
                     var rows = facts.stream().filter(fact -> fact.category() == category
                             && fact.claim().revision().scope().dataset().equals(dataset.id())).toList();

@@ -79,3 +79,7 @@ Caller-supplied bounded manifests bind exact source editions to release-series d
 ## Phase 4.2C synthetic context policy
 
 `ContextModel.Policy` is an explicit immutable fixture configuration. It accepts at most 64 cell recipes, 16 exact editions per cell, 64 calendar definitions and 128 segments per definition. It uses the existing validated configured NIFTY forecast minutes and research windows, and explicit per-role `Eligibility.RolePolicy` precision and freshness settings. Vault credentials, market-hour defaults, provider intervals, topics and production activation switches are unchanged. [Role and scope configuration](../architecture/lld/context-alignment.md).
+
+## Phase 4.2C-R.1 authority and coverage configuration
+
+Configuration can pin up to 64 domestic authority definitions from a dedicated synthetic publication dataset. It does not derive authority from an instrument string, recipe label or price basis. Provision separate immutable current grants and versioned proof for each applicable market/calendar definition. A scoped complete monitor binds exact native definition/category, observation or receipt semantics, interval, completed check and retrieval and separate coverage evidence. Exact historical role rights and qualified visibility apply during reconciliation. Scope and window rules are fixture inputs. No new Spring properties, providers, topics or published interfaces are enabled. [Context configuration and validation](../architecture/lld/context-alignment.md).

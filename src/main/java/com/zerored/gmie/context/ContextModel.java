@@ -74,6 +74,8 @@ public final class ContextModel {
         @Override public Category category() { return Category.MARKET; }
 
         @Override public String version() { return key("ctx-market-v1", binding.subject(), sourceCalendar, origin.name()); }
+
+        public MonitoringScope monitoringScope() { return MonitoringScope.market(binding); }
     }
 
     public enum Basic implements Description {
@@ -101,7 +103,12 @@ public final class ContextModel {
 
     /** Optional synthetic S2 summary. Definition binding is part of its authorized document evidence. */
     public record Analytics(Access access, Measure measure, String definition, String instrument, Unit unit,
-            Instant observedThrough, Instant computedAt, String calculationVersion) implements Description {
+            Instant observedThrough, Instant computedAt, String calculationVersion, Optional<String> authorityReference) implements Description {
+        public Analytics(Access access, Measure measure, String definition, String instrument, Unit unit,
+                Instant observedThrough, Instant computedAt, String calculationVersion) {
+            this(access, measure, definition, instrument, unit, observedThrough, computedAt, calculationVersion, Optional.empty());
+        }
+
         public Analytics {
             Objects.requireNonNull(access);
             Objects.requireNonNull(measure);
@@ -111,6 +118,7 @@ public final class ContextModel {
             Objects.requireNonNull(observedThrough);
             Objects.requireNonNull(computedAt);
             calculationVersion = identifier(calculationVersion);
+            authorityReference = authorityReference.map(com.zerored.gmie.source.SourceCatalog::identifier);
             if (computedAt.isBefore(observedThrough)) throw new IllegalArgumentException("Computation precedes its input cutoff");
         }
 
@@ -118,7 +126,7 @@ public final class ContextModel {
 
         @Override public String version() {
             return key("ctx-s2-v1", access.name(), measure.name(), definition, instrument, unit.name(),
-                    observedThrough.toString(), computedAt.toString(), calculationVersion);
+                    observedThrough.toString(), computedAt.toString(), calculationVersion, authorityReference.orElse(""));
         }
     }
 
@@ -141,9 +149,65 @@ public final class ContextModel {
         }
     }
 
-    /** An independently authorized source check. Its dates describe coverage rather than a replacement observation. */
+    /** A monitor identifies the exact observed population, separate from its connection state. */
+    public record MonitoringScope(Category category, String entity, String definition) {
+        public MonitoringScope {
+            Objects.requireNonNull(category);
+            entity = scope(entity);
+            definition = identifier(definition);
+        }
+
+        public static MonitoringScope market(NativeBinding binding) {
+            var instrument = binding.instrument();
+            return new MonitoringScope(Category.MARKET, instrument.id(),
+                    key("ctx-market-scope-v1", instrument.toString(), binding.category().name()));
+        }
+    }
+
+    /** Bounded check inventory. The referenced subject need not be an output context cell. */
+    public record MarketWitness(NativeBinding binding, Pointer pointer) {
+        public MarketWitness {
+            Objects.requireNonNull(binding);
+            Objects.requireNonNull(pointer);
+            if (pointer.category() != Category.MARKET || !binding.subject().equals(pointer.revision().sourceObservation())
+                    || pointer.role().isPresent()) {
+                throw new IllegalArgumentException("Invalid native monitoring witness");
+            }
+        }
+    }
+
+    public enum MonitoringTime { SOURCE_OBSERVATION, RECEIPT, QUALIFYING_EVENT }
+    public enum Completeness { COMPLETE, PARTIAL, UNKNOWN }
+
+    public record Monitoring(String version, MonitoringScope scope, MonitoringTime time,
+            Completeness completeness, Optional<Instant> lastSuccessfulRetrieval, List<MarketWitness> witnesses) {
+        public Monitoring(String version, MonitoringScope scope, MonitoringTime time,
+                Completeness completeness, Optional<Instant> lastSuccessfulRetrieval) {
+            this(version, scope, time, completeness, lastSuccessfulRetrieval, List.of());
+        }
+
+        public Monitoring {
+            version = identifier(version);
+            Objects.requireNonNull(scope);
+            Objects.requireNonNull(time);
+            Objects.requireNonNull(completeness);
+            Objects.requireNonNull(lastSuccessfulRetrieval);
+            if (witnesses.size() > 64 || witnesses.stream().anyMatch(witness -> !scope.equals(MonitoringScope.market(witness.binding())))) {
+                throw new IllegalArgumentException("Unbounded or incompatible monitoring witnesses");
+            }
+            witnesses = witnesses.stream().distinct().sorted(Comparator.comparing(witness ->
+                    witness.pointer().revision().revisionId().key())).toList();
+        }
+    }
+
+    /** An independently authorized check. An unscoped check cannot attest an empty market interval. */
     public record Health(DatasetId dataset, Coverage coverage, Connection connection, Optional<Instant> lastSuccessfulCheck,
-            Optional<Instant> lastObserved, Optional<Window> checkedInterval, Pointer proof) {
+            Optional<Instant> lastObserved, Optional<Window> checkedInterval, Pointer proof, Optional<Monitoring> monitoring) {
+        public Health(DatasetId dataset, Coverage coverage, Connection connection, Optional<Instant> lastSuccessfulCheck,
+                Optional<Instant> lastObserved, Optional<Window> checkedInterval, Pointer proof) {
+            this(dataset, coverage, connection, lastSuccessfulCheck, lastObserved, checkedInterval, proof, Optional.empty());
+        }
+
         public Health {
             Objects.requireNonNull(dataset);
             Objects.requireNonNull(coverage);
@@ -152,8 +216,11 @@ public final class ContextModel {
             Objects.requireNonNull(lastObserved);
             Objects.requireNonNull(checkedInterval);
             Objects.requireNonNull(proof);
+            Objects.requireNonNull(monitoring);
             if (!dataset.provider().synthetic() || proof.category() != Category.PUBLICATION || proof.role().isPresent()
                     || !proof.key().dataset().equals(dataset)
+                    || monitoring.stream().flatMap(value -> value.witnesses().stream())
+                            .anyMatch(witness -> !witness.pointer().key().dataset().equals(dataset))
                     || lastSuccessfulCheck.isPresent() && lastObserved.filter(lastSuccessfulCheck.orElseThrow()::isBefore).isPresent()
                     || coverage == Coverage.NO_NEW_OBSERVATION && (connection != Connection.CONNECTED
                             || checkedInterval.isEmpty() || lastSuccessfulCheck.isEmpty()
@@ -164,8 +231,10 @@ public final class ContextModel {
         }
 
         public String reference() {
-            return key("ctx-health-v1", dataset.toString(), coverage.name(), connection.name(), lastSuccessfulCheck.toString(),
-                    lastObserved.toString(), checkedInterval.toString());
+            return monitoring.map(scope -> key("ctx-health-v2", dataset.toString(), coverage.name(), connection.name(),
+                    lastSuccessfulCheck.toString(), lastObserved.toString(), checkedInterval.toString(), scope.toString()))
+                    .orElseGet(() -> key("ctx-health-v1", dataset.toString(), coverage.name(), connection.name(),
+                            lastSuccessfulCheck.toString(), lastObserved.toString(), checkedInterval.toString()));
         }
     }
 
@@ -191,10 +260,16 @@ public final class ContextModel {
     }
 
     public record Policy(String version, String domesticCalendar, List<Calendar> calendars, List<Recipe> recipes,
-            Map<Role, RolePolicy> roles) {
+            Map<Role, RolePolicy> roles, Optional<DomesticAuthority.Registry> domesticAuthority) {
+        public Policy(String version, String domesticCalendar, List<Calendar> calendars, List<Recipe> recipes,
+                Map<Role, RolePolicy> roles) {
+            this(version, domesticCalendar, calendars, recipes, roles, Optional.empty());
+        }
+
         public Policy {
             version = identifier(version);
             domesticCalendar = identifier(domesticCalendar);
+            Objects.requireNonNull(domesticAuthority);
             if (calendars.size() > 64 || recipes.size() > MAX_CELLS) throw new IllegalArgumentException("Unbounded context configuration");
             calendars = calendars.stream().sorted(Comparator.comparing(Calendar::name)
                     .thenComparing(calendar -> calendar.proof().revision().revisionId().key())).toList();
@@ -265,7 +340,7 @@ public final class ContextModel {
 
     public record Cell(String key, String version, Role role, Category category, State state,
             List<Pointer> requestedEditions, Optional<Description> description, Optional<Support> evidence,
-            Optional<Age> age, Alignment alignment, CoverageView coverage) {
+            Optional<Age> age, Alignment alignment, CoverageView coverage, Optional<DomesticAuthority.Proof> domesticAuthority) {
         public Cell {
             requestedEditions = List.copyOf(requestedEditions);
         }

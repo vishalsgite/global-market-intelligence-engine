@@ -101,6 +101,24 @@ public abstract sealed class EventEvidence permits EventEvidence.Memory, EventEv
         return read(pointer, cut);
     }
 
+    /** Reconcile one scoped market edition at the monitor's check, using existing historical-role rights. */
+    public final Read readForCoverage(Pointer pointer, Cut cut, Instant intervalStart) {
+        if (!key().equals(pointer.key()) || category != Category.MARKET || !dataset.definitionVersion().equals(MarketContext.NATIVE_SCHEMA)
+                || cut.mode() != TemporalEvidence.Mode.SYNTHETIC || cut.use() != TemporalEvidence.Use.KNOWN_CONTEXT
+                || intervalStart.isAfter(cut.decisionAt())) {
+            return Read.blocked(Status.INCOMPATIBLE);
+        }
+        var role = Role.HISTORICAL_RESEARCH;
+        if (!researchAllowed(role, cut) || !derivationAllowed(role, cut) || !permitted(scope(Operation.FINGERPRINT), cut)) {
+            return Read.blocked(Status.UNAUTHORIZED);
+        }
+        var historical = new Pointer(pointer.revision(), pointer.category(), Optional.of(role));
+        return switch (this) {
+            case Journal journal -> journal.coverageRead(historical, cut, intervalStart);
+            case Memory memory -> memory.read(historical, cut, false);
+        };
+    }
+
     abstract Read read(Pointer pointer, Cut cut);
 
     final Entitlement.Scope scope(Operation operation) {
@@ -169,6 +187,10 @@ public abstract sealed class EventEvidence permits EventEvidence.Memory, EventEv
         }
 
         @Override Read read(Pointer pointer, Cut cut) {
+            return read(pointer, cut, true);
+        }
+
+        private Read read(Pointer pointer, Cut cut, boolean exactEdition) {
             if (!permitted(scope(Operation.RESEARCH), cut) || !permitted(scope(Operation.DERIVE), cut)) {
                 return Read.blocked(Status.UNAUTHORIZED);
             }
@@ -197,7 +219,7 @@ public abstract sealed class EventEvidence permits EventEvidence.Memory, EventEv
             Eligibility.Decision rejection = null;
             for (var candidate : history) {
                 var fact = candidate.observation();
-                if (!fact.claim().revision().equals(target)) {
+                if (exactEdition && !fact.claim().revision().equals(target)) {
                     continue;
                 }
                 var role = pointer.role().orElse(fact.role());
@@ -212,6 +234,9 @@ public abstract sealed class EventEvidence permits EventEvidence.Memory, EventEv
                         .filter(clock -> fact.temporal().knownUnavailable(clock, cut)).isPresent();
                 if (decision.eligible() || verifiedWithdrawal(fact, decision)) {
                     var projected = fact.role() == role ? fact : MarketContext.view(fact, role);
+                    if (accepted != null && !accepted.claim().revision().equals(projected.claim().revision())) {
+                        return Read.blocked(Status.UNRESOLVED);
+                    }
                     if (accepted == null || availability(projected).isBefore(availability(accepted))) {
                         accepted = projected;
                         lineage = decision.lineage();
@@ -254,8 +279,16 @@ public abstract sealed class EventEvidence permits EventEvidence.Memory, EventEv
             if (!permitted(scope(Operation.DERIVE), cut)) {
                 return Read.blocked(Status.UNAUTHORIZED);
             }
-            var view = journal.researchEvidenceAsOf(policy, new JournalRequest.AsOf(pointer.revision().logicalId(), cut),
-                    pointer.role());
+            return fromView(pointer, cut, journal.researchEvidenceAsOf(policy,
+                    new JournalRequest.AsOf(pointer.revision().logicalId(), cut), pointer.role()), true);
+        }
+
+        private Read coverageRead(Pointer pointer, Cut cut, Instant intervalStart) {
+            return fromView(pointer, cut, journal.coverageEvidenceAsOf(policy,
+                    new JournalRequest.AsOf(pointer.revision().logicalId(), cut), intervalStart), false);
+        }
+
+        private Read fromView(Pointer pointer, Cut cut, FixtureJournal.ResearchView view, boolean exactEdition) {
             if (view.observation().isEmpty()) {
                 return switch (view.status()) {
                     case NOT_FOUND -> Read.blocked(Status.MISSING);
@@ -266,7 +299,7 @@ public abstract sealed class EventEvidence permits EventEvidence.Memory, EventEv
                 };
             }
             var fact = view.observation().orElseThrow();
-            if (!fact.claim().revision().equals(pointer.revision())) {
+            if (exactEdition && !fact.claim().revision().equals(pointer.revision())) {
                 return Read.rejected(fact.claim().predecessor().filter(pointer.revision()::equals).isPresent()
                         ? Status.SUPERSEDED : Status.OTHER_EDITION, false, view.decision().orElseThrow());
             }

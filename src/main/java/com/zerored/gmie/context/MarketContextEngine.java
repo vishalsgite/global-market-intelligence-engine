@@ -7,6 +7,7 @@ import com.zerored.gmie.context.ContextModel.*;
 import com.zerored.gmie.context.ContextModel.Calendar;
 import com.zerored.gmie.evidence.Observation;
 import com.zerored.gmie.evidence.Observation.Role;
+import com.zerored.gmie.evidence.ObservationIdentity;
 import com.zerored.gmie.evidence.RevisionRules;
 import com.zerored.gmie.event.EventEvidence;
 import com.zerored.gmie.event.EventEvidence.Pointer;
@@ -15,6 +16,7 @@ import com.zerored.gmie.event.EventEvidence.Status;
 import com.zerored.gmie.event.EventModel;
 import com.zerored.gmie.event.SurpriseEngine;
 import com.zerored.gmie.source.global.GlobalMarketOfflineMapper;
+import com.zerored.gmie.source.global.GlobalMarketOfflineMapper.NativeBinding;
 import com.zerored.gmie.source.global.GlobalSession;
 import com.zerored.gmie.temporal.TemporalEvidence;
 import com.zerored.gmie.temporal.TemporalEvidence.Cut;
@@ -51,13 +53,6 @@ public final class MarketContextEngine {
                 && market.origin() != MarketOrigin.EXTERNAL && !market.sourceCalendar().equals(policy.domesticCalendar()))) {
             throw new IllegalArgumentException("Domestic market cells require the configured S1 calendar");
         }
-        if (policy.recipes().stream().anyMatch(recipe -> recipe.description() instanceof Analytics analytics
-                && analytics.access() == Access.RELEASED_FIXTURE && !analytics.instrument().equals("NIFTY")
-                && policy.recipes().stream().noneMatch(reference -> reference.description() instanceof Market market
-                        && (market.origin() == MarketOrigin.S1_NIFTY_SPOT || market.origin() == MarketOrigin.S1_NIFTY_FUTURES)
-                        && market.binding().instrument().id().equals(analytics.instrument())))) {
-            throw new IllegalArgumentException("An S2 instrument summary requires an approved synthetic NIFTY reference");
-        }
         this.evidence = evidence.stream().collect(Collectors.toUnmodifiableMap(EventEvidence::key, Function.identity()));
     }
 
@@ -77,12 +72,14 @@ public final class MarketContextEngine {
         for (int i = 0; i < first.cells().size(); i++) {
             var cell = first.cells().get(i);
             var next = again.cells().get(i);
-            boolean stableValue = cell.state() == next.state() && cell.evidence().equals(next.evidence()) && cell.age().equals(next.age());
+            boolean stableValue = cell.state() == next.state() && cell.evidence().equals(next.evidence())
+                    && cell.age().equals(next.age()) && cell.domesticAuthority().equals(next.domesticAuthority());
             boolean stableAlignment = target.equals(first.domestic()) && cell.alignment().equals(next.alignment());
             cells.add(cell(policy.recipes().get(i), stableValue ? cell.state() : State.SUPPORT_CHANGED,
                     stableValue ? cell.evidence() : Optional.empty(), stableValue ? cell.age() : Optional.empty(),
                     stableAlignment ? cell.alignment() : unaligned(State.SUPPORT_CHANGED),
-                    cell.coverage().equals(next.coverage()) ? cell.coverage() : emptyCoverage(State.SUPPORT_CHANGED)));
+                    cell.coverage().equals(next.coverage()) ? cell.coverage() : emptyCoverage(State.SUPPORT_CHANGED),
+                    stableValue ? cell.domesticAuthority() : Optional.empty()));
         }
         boolean stableSurprise = first.surprise().equals(again.surprise()) && first.surpriseState() == again.surpriseState();
         return new Evaluation(request.attempt(), manifest(request, target, cells,
@@ -102,6 +99,11 @@ public final class MarketContextEngine {
 
     private Cell cell(Recipe recipe, State state, Optional<Support> support, Optional<Age> age,
             Alignment alignment, CoverageView coverage) {
+        return cell(recipe, state, support, age, alignment, coverage, Optional.empty());
+    }
+
+    private Cell cell(Recipe recipe, State state, Optional<Support> support, Optional<Age> age,
+            Alignment alignment, CoverageView coverage, Optional<DomesticAuthority.Proof> authority) {
         var requested = recipe.editions().stream().map(pointer -> pointer.revision().revisionId().key()
                 + ":" + pointer.category().name() + ":" + pointer.role()).toArray(String[]::new);
         var version = key("ctx-cell-v1", policy.version(), recipe.key(), recipe.role().name(), recipe.description().version(),
@@ -110,9 +112,10 @@ public final class MarketContextEngine {
                 age.toString(), alignment.state().name(), alignment.source().map(MarketContextEngine::calendarKey).orElse(""),
                 alignment.sourceSession().toString(), alignment.target().toString(), alignment.relationship().name(),
                 coverage.state().name(), coverage.health().map(Health::reference).orElse(""),
-                coverage.proof().map(MarketContextEngine::supportKey).orElse(""));
+                coverage.proof().map(MarketContextEngine::supportKey).orElse(""),
+                authority.map(value -> key("ctx-authority-view-v1", value.definition().reference(), supportKey(value.evidence()))).orElse(""));
         return new Cell(recipe.key(), version, recipe.role(), recipe.description().category(), state, recipe.editions(),
-                support.map(ignored -> recipe.description()), support, age, alignment, coverage);
+                support.map(ignored -> recipe.description()), support, age, alignment, coverage, authority);
     }
 
     private static String supportKey(Support support) {
@@ -250,10 +253,16 @@ public final class MarketContextEngine {
                         && closed.sessionDate().equals(other.sessionDate())));
     }
 
+    private record AuthorityDecision(State state, Optional<DomesticAuthority.Proof> proof) { }
+
+    private record CoverageRead(EventEvidence.Key source, ObservationIdentity.Id subject,
+            Cut check, Instant intervalStart) { }
+
     private final class Run {
         private final Request request;
         private final Cut cut;
         private final Map<Pointer, Optional<Read>> reads = new LinkedHashMap<>();
+        private final Map<CoverageRead, Optional<Read>> coverageReads = new LinkedHashMap<>();
         private final Map<String, CalendarView> calendars = new LinkedHashMap<>();
 
         private Run(Request request) { this.request = request; this.cut = request.cut(); }
@@ -368,6 +377,10 @@ public final class MarketContextEngine {
                 return cell(recipe, State.MISSING, Optional.empty(), Optional.empty(), alignment, coverage);
             }
             if (!compatible(recipe, fact, cut)) return cell(recipe, State.INCOMPATIBLE, Optional.empty(), Optional.empty(), alignment, coverage);
+            var authority = authority(recipe, fact, domestic);
+            if (authority.state() != State.QUALIFIED) {
+                return cell(recipe, authority.state(), Optional.empty(), Optional.empty(), alignment, coverage);
+            }
             var finding = fact.quality().findings();
             if (fact.coverage() == Observation.Coverage.STALE || finding.contains(Observation.Finding.STALE)) {
                 return cell(recipe, State.STALE, Optional.empty(), Optional.empty(), alignment, coverage);
@@ -407,7 +420,71 @@ public final class MarketContextEngine {
             if (rolePolicy.maximumObservationAge().filter(limit -> sourceAge.compareTo(limit) > 0).isPresent()) {
                 return cell(recipe, State.STALE, Optional.empty(), Optional.of(age), alignment, coverage);
             }
-            return cell(recipe, State.QUALIFIED, Optional.of(accepted), Optional.of(age), alignment, coverage);
+            return cell(recipe, State.QUALIFIED, Optional.of(accepted), Optional.of(age), alignment, coverage, authority.proof());
+        }
+
+        private AuthorityDecision authority(Recipe recipe, Observation fact, Target domestic) {
+            if (!(recipe.description() instanceof Market) && !(recipe.description() instanceof Analytics)) {
+                return noAuthority(State.QUALIFIED);
+            }
+            var registry = policy.domesticAuthority();
+            if (recipe.description() instanceof Market market && market.origin() == MarketOrigin.EXTERNAL) {
+                boolean domesticSource = registry.stream().flatMap(value -> value.definitions().stream())
+                        .filter(binding -> binding.marketDataset().equals(fact.claim().revision().scope().dataset())
+                                && binding.instrument().id().equals(market.binding().instrument().id())
+                                && binding.effective().contains(cut.validAt()))
+                        .anyMatch(binding -> authorityProof(binding).isPresent());
+                return noAuthority(domesticSource ? State.INCOMPATIBLE : State.QUALIFIED);
+            }
+            if (registry.isEmpty()) return noAuthority(State.MISSING);
+
+            var instrumentId = recipe.description() instanceof Market market ? market.binding().instrument().id()
+                    : ((Analytics) recipe.description()).instrument();
+            var possible = registry.orElseThrow().definitions().stream()
+                    .filter(binding -> binding.instrument().id().equals(instrumentId))
+                    .filter(binding -> binding.effective().contains(cut.validAt())).toList();
+            if (possible.isEmpty()) return noAuthority(State.MISSING);
+            if (recipe.description() instanceof Market) {
+                var marketDataset = fact.claim().revision().scope().dataset();
+                possible = possible.stream().filter(binding -> binding.marketDataset().equals(marketDataset)).toList();
+                if (possible.isEmpty()) return noAuthority(State.INCOMPATIBLE);
+            }
+            var known = possible.stream().map(this::authorityProof).flatMap(Optional::stream).toList();
+            if (known.size() > 1) return noAuthority(State.CONFLICT);
+            if (known.isEmpty()) return noAuthority(State.UNRESOLVED);
+            var authority = known.getFirst();
+            var definition = authority.definition();
+            var calendar = domestic.calendar().definition();
+            if (calendar.isEmpty()) return noAuthority(targetGap(domestic));
+            if (!definition.calendar().equals(policy.domesticCalendar())
+                    || !definition.calendarDataset().equals(calendar.orElseThrow().proof().key().dataset())) {
+                return noAuthority(State.INCOMPATIBLE);
+            }
+            var marketClock = fact.temporal().clocks().get(Field.PROVIDER_OBSERVATION);
+            if (marketClock == null || marketClock.bounds().filter(bounds -> definition.effective().contains(bounds.earliest())
+                    && definition.effective().contains(bounds.latest())).isEmpty()) {
+                return noAuthority(State.INCOMPATIBLE);
+            }
+            boolean matched = switch (recipe.description()) {
+                case Market market -> definition.origin() == market.origin() && definition.instrument().equals(market.binding().instrument())
+                        && definition.permittedRoles().contains(recipe.role())
+                        && calendar.orElseThrow().sessions().contains(market.binding().session());
+                case Analytics analytics -> definition.underlying() == DomesticAuthority.Underlying.NIFTY_50
+                        && analytics.authorityReference().filter(definition.reference()::equals).isPresent()
+                        && calendar.orElseThrow().sessions().stream().anyMatch(session ->
+                                definition.instrument().venue().equals(session.venue())
+                                && definition.instrument().calendarVersion().equals(session.calendarVersion())
+                                && session.window().filter(window -> !analytics.observedThrough().isBefore(window.from())
+                                        && !analytics.observedThrough().isAfter(window.until())).isPresent());
+                default -> false;
+            };
+            return matched ? new AuthorityDecision(State.QUALIFIED, Optional.of(authority)) : noAuthority(State.INCOMPATIBLE);
+        }
+
+        private Optional<DomesticAuthority.Proof> authorityProof(DomesticAuthority binding) {
+            return read(binding.proof()).flatMap(MarketContextEngine::support)
+                    .filter(value -> marker(value.fact(), binding.reference()) && durable(value.fact(), cut))
+                    .map(value -> new DomesticAuthority.Proof(binding, value));
         }
 
         private Alignment align(Recipe recipe, Target target) {
@@ -450,10 +527,74 @@ public final class MarketContextEngine {
             var visibility = proof.temporal().clocks().get(Field.FIRST_KNOWN).bounds().orElseThrow().earliest();
             if (!marker(proof, health.reference()) || health.lastSuccessfulCheck().filter(visibility::isBefore).isPresent()
                     || health.lastObserved().filter(visibility::isBefore).isPresent()
-                    || health.checkedInterval().filter(window -> visibility.isBefore(window.until())).isPresent()) {
+                    || health.checkedInterval().filter(window -> visibility.isBefore(window.until())).isPresent()
+                    || health.monitoring().flatMap(Monitoring::lastSuccessfulRetrieval).filter(visibility::isBefore).isPresent()) {
                 return emptyCoverage(State.INCOMPATIBLE);
             }
+            if (health.coverage() == Observation.Coverage.NO_NEW_OBSERVATION) {
+                var monitor = health.monitoring();
+                if (monitor.isEmpty() || !(recipe.description() instanceof Market market)
+                        || monitor.orElseThrow().completeness() != Completeness.COMPLETE
+                        || monitor.orElseThrow().time() == MonitoringTime.QUALIFYING_EVENT) {
+                    return emptyCoverage(State.UNRESOLVED);
+                }
+                var contract = monitor.orElseThrow();
+                if (!contract.scope().equals(market.monitoringScope())) return emptyCoverage(State.INCOMPATIBLE);
+                var window = health.checkedInterval().orElseThrow();
+                var checked = health.lastSuccessfulCheck().orElseThrow();
+                if (contract.lastSuccessfulRetrieval().filter(at -> !at.isBefore(window.until()) && !at.isAfter(checked)).isEmpty()) {
+                    return emptyCoverage(State.UNRESOLVED);
+                }
+                var reconciled = reconcile(health, contract, window, checked);
+                if (reconciled != State.QUALIFIED) return emptyCoverage(reconciled);
+            }
             return new CoverageView(State.QUALIFIED, Optional.of(health), support);
+        }
+
+        private State reconcile(Health health, Monitoring contract, TemporalEvidence.Window window, Instant checked) {
+            var check = new Cut(checked, checked, cut.mode(), cut.use(), Optional.empty());
+            var field = contract.time() == MonitoringTime.SOURCE_OBSERVATION ? Field.PROVIDER_OBSERVATION : Field.RECEIPT;
+            var candidates = new LinkedHashMap<Pointer, NativeBinding>();
+            contract.witnesses().forEach(witness -> candidates.put(witness.pointer(), witness.binding()));
+            for (var candidate : policy.recipes()) {
+                if (candidate.description() instanceof Market market && market.monitoringScope().equals(contract.scope())) {
+                    candidate.editions().stream().filter(pointer -> pointer.key().dataset().equals(health.dataset()))
+                            .forEach(pointer -> candidates.putIfAbsent(pointer, market.binding()));
+                }
+            }
+            State blocked = State.MISSING;
+            for (var candidate : candidates.entrySet()) {
+                var pointer = candidate.getKey();
+                var readKey = new CoverageRead(pointer.key(), pointer.revision().logicalId(), check, window.from());
+                var result = coverageReads.computeIfAbsent(readKey, missing -> Optional.ofNullable(evidence.get(pointer.key()))
+                        .map(source -> source.readForCoverage(pointer, check, window.from())));
+                if (result.isEmpty()) {
+                    blocked = failure(blocked, State.UNRESOLVED);
+                    continue;
+                }
+                var view = result.orElseThrow();
+                var status = state(view, Role.HISTORICAL_RESEARCH);
+                if (view.knownLater() || status == State.MISSING || status == State.SUPERSEDED) continue;
+                var fact = support(view).map(Support::fact);
+                if (fact.isEmpty()) {
+                    blocked = failure(blocked, status);
+                    continue;
+                }
+                if (!candidate.getValue().matches(fact.orElseThrow())) {
+                    blocked = failure(blocked, State.INCOMPATIBLE);
+                    continue;
+                }
+                var stamp = Optional.ofNullable(fact.orElseThrow().temporal().clocks().get(field)).flatMap(Stamp::bounds);
+                if (stamp.isEmpty()) {
+                    blocked = failure(blocked, State.PRECISION);
+                    continue;
+                }
+                var bounds = stamp.orElseThrow();
+                if (bounds.latest().isBefore(window.from()) || !bounds.earliest().isBefore(window.until())) continue;
+                if (window.contains(bounds.earliest()) && window.contains(bounds.latest())) return State.CONFLICT;
+                blocked = failure(blocked, State.PRECISION);
+            }
+            return blocked == State.MISSING ? State.QUALIFIED : blocked;
         }
     }
 
@@ -462,6 +603,10 @@ public final class MarketContextEngine {
             case OBSERVED, DELAYED, PARTIAL, STALE -> true;
             default -> false;
         };
+    }
+
+    private static AuthorityDecision noAuthority(State state) {
+        return new AuthorityDecision(state, Optional.empty());
     }
 
     private static State targetGap(Target target) {

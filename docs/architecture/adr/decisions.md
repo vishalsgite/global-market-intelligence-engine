@@ -94,3 +94,7 @@ Under **GMIE-4.2B-IR-001**, ADR-008 applies edition-specific clock adjudication 
 ## Phase 4.2C independent context cells
 
 Under entry acceptance **GMIE-4.2B-R.1-IR-001**, ADR-007 and ADR-008 apply to each typed cell and each calendar/coverage dependency. ADR-009 supplies the independent journal visibility, retention and replay floor. ADR-011 keeps S1 calendar/reference evidence and optional released S2 summaries in read-only synthetic boundaries. The versioned ephemeral cutoff manifest contains independently clocked cells. Context identity is separate from native evidence identity and evaluation attempt. No derived persistence or publication is implemented. [Design and authority matrix](../lld/context-alignment.md).
+
+## Phase 4.2C-R.1 context authority and bounded negative coverage
+
+Under **GMIE-4.2C-IR-001**, ADR-007 and ADR-011 now require a separately qualified domestic instrument-role authority publication with exact dataset, native definition and calendar evidence before admitting S1 market context or instrument-scoped synthetic S2 output. ADR-008 and ADR-009 distinguish monitored observation or receipt time from the strict successful-check knowledge cutoff and existing committed visibility. Scoped no-update checks fail closed for contradictory qualified observations and erased candidate history. [Remediation contract](../lld/context-alignment.md#phase-42c-r1-domestic-reference-authority-and-coverage-reconciliation).

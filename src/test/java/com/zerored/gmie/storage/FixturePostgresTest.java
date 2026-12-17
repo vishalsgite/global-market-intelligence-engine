@@ -11,6 +11,8 @@ import com.zerored.gmie.evidence.Observation;
 import com.zerored.gmie.evidence.ObservationIdentity;
 import com.zerored.gmie.evidence.RevisionRules;
 import com.zerored.gmie.config.GmieProperties;
+import com.zerored.gmie.context.ContextModel;
+import com.zerored.gmie.context.DomesticAuthority;
 import com.zerored.gmie.event.EventEngine;
 import com.zerored.gmie.event.EventEvidence;
 import com.zerored.gmie.event.EventModel;
@@ -1113,6 +1115,142 @@ class FixturePostgresTest {
         assertTrue(contextManifest(fixture.journal, facts.policy(), cfg, List.of(), later).cells().getFirst().evidence().isEmpty());
     }
 
+    @Test
+    void reviewContextDomesticAuthorityCannotBeBypassedWithPersistedIndiaVix() throws Exception {
+        var fixture = new Fixture("review-domestic-authority-v2");
+        var start = fixture.clock.instant();
+        var facts = crossSessionCandles(fixture, start, "INDIA-VIX-FIXTURE");
+        var first = withClock(facts.original(), Field.CONSUMER_DURABLE, start.plusSeconds(1));
+        fixture.clock.move(start.plusSeconds(2));
+        assertEquals(QUALIFIED, fixture.journal.append(facts.policy(), first).outcome());
+        var reference = new Fixture("review-domestic-reference");
+        var refPolicy = contextPublicationPolicy(reference);
+        var bounds = new TemporalEvidence.Window(start.minusSeconds(180), start.plusSeconds(180));
+        var session = facts.binding().session();
+        var calendar = new ContextModel.Calendar("domestic", bounds, List.of(session),
+                contextPublicationPointer(reference, "calendar"));
+        var authority = new DomesticAuthority("fixture-s1-v1", facts.policy().dataset().id(), facts.binding().instrument(),
+                DomesticAuthority.Underlying.INDIA_VIX, ContextModel.MarketOrigin.S1_INDIA_VIX, "domestic", reference.dataset,
+                bounds, Set.of(Observation.Role.CURRENT_MARKET), contextPublicationPointer(reference, "authority"));
+        appendContextPublication(reference, refPolicy, calendar.proof(), calendar.reference(), start.minusSeconds(7), true);
+        appendContextPublication(reference, refPolicy, authority.proof(), authority.reference(), start.minusSeconds(6), true);
+        var positive = new ContextModel.Recipe("india-vix", Observation.Role.CURRENT_MARKET,
+                new ContextModel.Market(facts.binding(), "domestic", ContextModel.MarketOrigin.S1_INDIA_VIX),
+                List.of(eventPointer(first)), Optional.empty());
+        var wrong = new ContextModel.Recipe("nifty-spot", Observation.Role.CURRENT_MARKET,
+                new ContextModel.Market(facts.binding(), "domestic", ContextModel.MarketOrigin.S1_NIFTY_SPOT),
+                List.of(eventPointer(first)), Optional.empty());
+        var policy = new ContextModel.Policy("fixture-authority", "domestic", List.of(calendar), List.of(positive, wrong),
+                facts.policy().temporalPolicies(), Optional.of(new DomesticAuthority.Registry(reference.dataset, List.of(authority))));
+        var at = start.plusSeconds(5);
+        fixture.clock.move(at);
+        reference.clock.move(at);
+        var readers = List.<EventEvidence>of(new EventEvidence.Journal(reference.journal, refPolicy));
+        var original = contextManifest(fixture.journal, facts.policy(), policy, readers, at);
+        assertEquals(ContextModel.State.QUALIFIED, original.cells().getFirst().state());
+        assertEquals(first, original.cells().getFirst().evidence().orElseThrow().fact());
+        assertEquals(authority, original.cells().getFirst().domesticAuthority().orElseThrow().definition());
+        assertEquals(ContextModel.State.INCOMPATIBLE, original.cells().getLast().state());
+        assertTrue(original.cells().getLast().evidence().isEmpty());
+        var reopened = new FixtureJournal(FixtureDatabase.activate(configuration), fixture.clock);
+        var refRestart = new FixtureJournal(FixtureDatabase.activate(configuration), reference.clock);
+        assertEquals(original, contextManifest(reopened, facts.policy(), policy,
+                List.of(new EventEvidence.Journal(refRestart, refPolicy)), at));
+        assertEquals(1, fixture.countEvidence());
+        assertEquals(0, fixture.countOutputs());
+    }
+
+    @Test
+    void reviewContextScopedCoveragePreservesCheckKnowledgeAndWithholdsAfterPurge() throws Exception {
+        for (boolean lateCommit : List.of(false, true)) {
+            var fixture = new Fixture("review-context-coverage-" + lateCommit + "-v2");
+            var start = fixture.clock.instant();
+            var facts = crossSessionCandles(fixture, start);
+            var check = start.plusSeconds(8);
+            var interval = new TemporalEvidence.Window(start.minusSeconds(12), start.plusSeconds(5));
+            var market = new ContextModel.Market(facts.binding(), "foreign", ContextModel.MarketOrigin.EXTERNAL);
+            var monitor = new ContextModel.Monitoring("fixture-check", market.monitoringScope(),
+                    ContextModel.MonitoringTime.SOURCE_OBSERVATION, ContextModel.Completeness.COMPLETE, Optional.of(check));
+            var health = new ContextModel.Health(fixture.dataset, Observation.Coverage.NO_NEW_OBSERVATION,
+                    ContextModel.Connection.CONNECTED, Optional.of(check), Optional.of(start.minusSeconds(15)), Optional.of(interval),
+                    contextPublicationPointer(fixture, "coverage"), Optional.of(monitor));
+            var proofPolicy = contextPublicationPolicy(fixture);
+            fixture.clock.move(lateCommit ? start.plusSeconds(17) : start.plusSeconds(3));
+            assertEquals(QUALIFIED, fixture.journal.append(facts.policy(), facts.original()).outcome());
+            appendContextPublication(fixture, proofPolicy, health.proof(), health.reference(), start.plusSeconds(18), false);
+            var at = start.plusSeconds(22);
+            fixture.clock.move(at);
+            var recipe = new ContextModel.Recipe("external", Observation.Role.OVERNIGHT, market,
+                    List.of(eventPointer(facts.original())), Optional.of(health));
+            var policy = new ContextModel.Policy("fixture-coverage-replay", "domestic", List.of(), List.of(recipe), facts.policy().temporalPolicies());
+            var original = contextManifest(fixture.journal, facts.policy(), policy,
+                    List.of(new EventEvidence.Journal(fixture.journal, proofPolicy)), at);
+            var row = original.cells().getFirst();
+            assertEquals(ContextModel.State.QUALIFIED, row.state());
+            assertEquals(lateCommit ? ContextModel.State.QUALIFIED : ContextModel.State.CONFLICT, row.coverage().state());
+            assertEquals(Duration.ofSeconds(26), row.age().orElseThrow().sourceAge());
+            if (lateCommit) {
+                assertTrue(row.evidence().orElseThrow().journalVisibleAt().orElseThrow().isAfter(check));
+                assertTrue(row.coverage().health().isPresent());
+            } else {
+                assertTrue(row.evidence().orElseThrow().journalVisibleAt().orElseThrow().isBefore(check));
+                assertTrue(row.coverage().health().isEmpty());
+            }
+            var reopened = new FixtureJournal(FixtureDatabase.activate(configuration), fixture.clock);
+            var readers = List.<EventEvidence>of(new EventEvidence.Journal(reopened, proofPolicy));
+            assertEquals(original, contextManifest(reopened, facts.policy(), policy, readers, at));
+            assertEquals(2, fixture.countEvidence());
+            assertEquals(0, fixture.countOutputs());
+            if (!lateCommit) {
+                expireMarketOnly(fixture.dataset.name());
+                var expired = contextManifest(reopened, facts.policy(), policy, readers, at).cells().getFirst();
+                assertEquals(ContextModel.State.EXPIRED, expired.state());
+                assertEquals(ContextModel.State.EXPIRED, expired.coverage().state());
+                assertEquals(1, reopened.purgeExpired(256));
+                var purged = contextManifest(reopened, facts.policy(), policy, readers, at).cells().getFirst();
+                assertTrue(purged.evidence().isEmpty());
+                assertEquals(ContextModel.State.EXPIRED, purged.coverage().state());
+                assertEquals(WITHHELD, reopened.append(facts.policy(), facts.original()).outcome());
+                assertEquals(1, fixture.countEvidence());
+            }
+        }
+    }
+
+    private static Policy contextPublicationPolicy(Fixture fixture) {
+        var base = fixture.policy(fixture.clock, null, Category.PUBLICATION);
+        return new Policy(base.dataset(), base.category(), base.rights(),
+                Map.of(Observation.Role.PUBLICATION_REFERENCE, new Eligibility.RolePolicy(Duration.ZERO, Optional.empty())));
+    }
+
+    private static EventEvidence.Pointer contextPublicationPointer(Fixture fixture, String subject) {
+        return new EventEvidence.Pointer(fixture.ref(subject, "first"), Category.PUBLICATION, Optional.empty());
+    }
+
+    private static void appendContextPublication(Fixture fixture, Policy policy, EventEvidence.Pointer pointer,
+            String reference, Instant at, boolean consumerDurable) {
+        fixture.clock.move(at);
+        var clocks = fixture.clocks();
+        if (consumerDurable) {
+            var stamps = new EnumMap<Field, Stamp>(clocks.clocks());
+            stamps.put(Field.CONSUMER_DURABLE, Stamp.exact(at, Origin.SYNTHETIC, "fixture-consumer-boundary"));
+            clocks = new TemporalEvidence(stamps, Optional.empty(), Optional.empty());
+        }
+        var proof = new Observation(new Observation.Claim(pointer.revision(), Observation.Change.ORIGINAL, Optional.empty(), "fixture"),
+                Category.PUBLICATION, Observation.Role.PUBLICATION_REFERENCE, Optional.of(new Observation.PublicationReference(reference)),
+                clocks, Optional.of(new Observation.Provenance(Route.IN_MEMORY, Optional.of(reference), policy.dataset().definitionVersion(),
+                        "fixture-publication", Optional.empty())), new Observation.Quality(Set.of()), Observation.Coverage.OBSERVED);
+        assertEquals(QUALIFIED, fixture.journal.append(policy, proof).outcome());
+    }
+
+    private static void expireMarketOnly(String dataset) throws SQLException {
+        try (var owner = DriverManager.getConnection("jdbc:postgresql://127.0.0.1:" + configuration.port() + "/gmie_fixture",
+                FixtureDatabase.MIGRATOR, configuration.migrationPassword());
+             var statement = owner.prepareStatement("UPDATE gmie_fixture.evidence SET expires_ns=0 WHERE dataset=? AND category='MARKET'")) {
+            statement.setString(1, dataset);
+            assertEquals(1, statement.executeUpdate());
+        }
+    }
+
     private static com.zerored.gmie.context.ContextModel.Recipe contextRecipe(String key, Observation.Role role, NativeCandles facts,
             Observation... editions) {
         var market = new com.zerored.gmie.context.ContextModel.Market(facts.binding(), "foreign",
@@ -1163,13 +1301,17 @@ class FixturePostgresTest {
             GlobalMarketOfflineMapper.NativeBinding binding) { }
 
     private static NativeCandles crossSessionCandles(Fixture fixture, Instant at) {
+        return crossSessionCandles(fixture, at, "fixture-world-index-v1");
+    }
+
+    private static NativeCandles crossSessionCandles(Fixture fixture, Instant at, String instrumentId) {
         var base = fixture.policy(fixture.clock, null, Category.MARKET);
         var dataset = new Dataset(base.dataset().id(), Route.IN_MEMORY, Set.of(Capability.SNAPSHOT), Set.of(Category.MARKET),
                 Qualification.QUALIFIED, GlobalMarketOfflineMapper.SCHEMA, base.dataset().entitlementReference());
         var limit = new Eligibility.RolePolicy(Duration.ZERO, Optional.of(Duration.ofMinutes(5)));
         var policy = new Policy(dataset, Category.MARKET, base.rights(), Map.of(Observation.Role.CURRENT_MARKET, limit,
                 Observation.Role.OVERNIGHT, limit, Observation.Role.HISTORICAL_RESEARCH, limit));
-        var instrument = new GlobalMarketOfflineMapper.Instrument("fixture-world-index-v1", "fixture-global-venue",
+        var instrument = new GlobalMarketOfflineMapper.Instrument(instrumentId, "fixture-global-venue",
                 "fixture-calendar-v1", GlobalMarketOfflineMapper.Basis.CASH_INDEX, Observation.Unit.INDEX_POINTS,
                 Optional.empty(), "fixture-index-definition");
         var session = new GlobalSession("fixture-window", instrument.venue(), instrument.calendarVersion(), ZoneOffset.UTC,

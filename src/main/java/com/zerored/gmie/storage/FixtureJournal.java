@@ -12,6 +12,7 @@ import com.zerored.gmie.policy.Entitlement;
 import com.zerored.gmie.policy.Entitlement.Decision;
 import com.zerored.gmie.policy.Entitlement.Destination;
 import com.zerored.gmie.policy.Entitlement.Operation;
+import com.zerored.gmie.source.SourceCatalog.Category;
 import com.zerored.gmie.storage.JournalRequest.AsOf;
 import com.zerored.gmie.storage.JournalRequest.Batch;
 import com.zerored.gmie.storage.JournalRequest.Checkpoint;
@@ -304,12 +305,40 @@ public final class FixtureJournal {
 
     /** Internal research read. A verified withdrawal carries its immutable claim and no value. */
     public ResearchView researchEvidenceAsOf(Policy policy, AsOf query, Optional<Observation.Role> role) {
+        return researchEvidenceAsOf(policy, query, role, Optional.empty());
+    }
+
+    /** Missing historical market evidence after a scoped purge cannot support an absence conclusion. */
+    public ResearchView coverageEvidenceAsOf(Policy policy, AsOf query, Instant intervalStart) {
+        if (policy.category() != Category.MARKET || !policy.dataset().definitionVersion().equals(MarketContext.NATIVE_SCHEMA)
+                || query.cut().mode() != TemporalEvidence.Mode.SYNTHETIC || query.cut().use() != TemporalEvidence.Use.KNOWN_CONTEXT
+                || intervalStart.isAfter(query.cut().decisionAt())) {
+            throw new IllegalArgumentException("Invalid synthetic market coverage query");
+        }
+        return researchEvidenceAsOf(policy, query, Optional.of(Observation.Role.HISTORICAL_RESEARCH), Optional.of(intervalStart));
+    }
+
+    private ResearchView researchEvidenceAsOf(Policy policy, AsOf query, Optional<Observation.Role> role,
+            Optional<Instant> intervalStart) {
         var selection = database.read(connection -> {
             var derive = policy.scope(Operation.DERIVE, Destination.IN_MEMORY);
             if (!policy.rights().evaluate(Entitlement.Request.withoutRetention(derive)).allowed()) {
                 return new Selection(QueryStatus.UNAUTHORIZED, null, null);
             }
+            if (intervalStart.isPresent() && List.of(Operation.RESEARCH, Operation.DERIVE).stream().anyMatch(operation -> {
+                var scope = MarketContext.scope(policy.scope(operation, Destination.IN_MEMORY), Observation.Role.HISTORICAL_RESEARCH);
+                var permission = policy.rights().evaluate(Entitlement.Request.withoutRetention(scope));
+                return !permission.allowed() || query.cut().decisionAt().isAfter(permission.evaluatedAt());
+            })) {
+                return new Selection(QueryStatus.UNAUTHORIZED, null, null);
+            }
             var selected = select(connection, policy, query, role, true);
+            if (selected.status() == QueryStatus.NOT_FOUND && intervalStart.isPresent()) {
+                var floor = replayFloor(connection, policy, query.subject().key());
+                if (floor != null && !floor.isBefore(intervalStart.orElseThrow())) {
+                    return new Selection(QueryStatus.EXPIRED, null, null);
+                }
+            }
             if (selected.stored() == null) {
                 return selected;
             }

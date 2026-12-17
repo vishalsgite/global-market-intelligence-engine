@@ -82,3 +82,7 @@ The three **GMIE-4.2B-IR-001** reproductions failed on `c022208070da95ced5457c33
 ## Phase 4.2C context and cross-session alignment
 
 Entry reference **GMIE-4.2B-R.1-IR-001** applies to `93629e8bc3e3296a0758044f003aff0a00124eef`. The focused offline suite passed 89 tests. Full isolated PostgreSQL verification passed 284 tests, including 41 PostgreSQL cases, with zero failures, errors or skips. All 265 baseline tests ran. [Executed 50-scenario ledger and fixture cleanup](../status/phase-4.2c.md).
+
+## Phase 4.2C-R.1 context authority and coverage integrity
+
+All three **GMIE-4.2C-IR-001** assertions failed against unchanged reviewed production code and passed after the remediation. The final focused suite passed 99 cases. Full verification passed 296 cases, including 43 actual PostgreSQL integrations, with zero failures, errors or skips. All 284 baseline cases executed. The [35-scenario ledger](../status/phase-4.2c-r.1.md) records domestic authority, coverage and cutoff cases, failed test compilation and correction, isolated fixture cleanup and the future constituent roadmap.

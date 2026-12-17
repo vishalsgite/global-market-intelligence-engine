@@ -91,3 +91,7 @@ Before-release arithmetic uses a versioned boundary for the relevant native nume
 ## Phase 4.2C context cut
 
 The [alignment contract](../architecture/lld/context-alignment.md) holds each qualified cell to its native source clock, requested role, calendar definition and independent committed visibility. The domestic session is selected from qualified evidence available at the cut. Awareness of an opening or a scheduled event supplies neither the opening observation nor an actual release. A forecast touching session close is marked explicitly. A missing calendar withholds alignment while independently eligible facts retain their original clocks and ages.
+
+## Phase 4.2C-R.1 authority and negative coverage
+
+Domestic authority is effective-dated and independently read as known at the decision cutoff. The native observation bounds and requested valid time must be inside the effective definition. A covered interval uses its declared source-observation or receipt clock. The successful check provides a distinct strict knowledge boundary, including committed visibility. A candidate's later receipt, correction or committed arrival cannot be used to refute a previously qualified view unless it was independently known by the check. At a replay floor, an erased historical candidate cannot support an absence claim. Independently eligible facts are separate from failed or conflicting monitoring evidence. [Context contract](../architecture/lld/context-alignment.md).
