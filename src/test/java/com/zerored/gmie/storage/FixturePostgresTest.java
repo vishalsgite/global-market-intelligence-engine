@@ -9,6 +9,8 @@ import com.zerored.gmie.acquisition.FixtureQuoteNormalization;
 import com.zerored.gmie.acquisition.IngestionMarket;
 import com.zerored.gmie.acquisition.OperationalIngestion;
 import com.zerored.gmie.acquisition.OperationalIntelligence;
+import com.zerored.gmie.integration.IntelligenceExchange;
+import com.zerored.gmie.integration.IntelligenceWire;
 import com.zerored.gmie.acquisition.ProviderAcquisition;
 import com.zerored.gmie.acquisition.ProviderRequest;
 import com.zerored.gmie.evidence.Eligibility;
@@ -1181,6 +1183,76 @@ class FixturePostgresTest {
     }
 
     @Test
+    void integrationScheduledOverlapStopsBeforeWireWhenDirectIngestionOwnsTheProduct() throws Exception {
+        var wire = new OperationalWire("integration-owner");
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var clock = wire.fixture.clock;
+        var route = wire.plan.request().product();
+        var runtime = operationalRuntime(clock, Map.of(route, wire.policy.dataset()), Map.of(route, Set.of(wire.key)),
+                (request, timeout, max) -> {
+                    calls.incrementAndGet();
+                    entered.countDown();
+                    try {
+                        if (!release.await(8, TimeUnit.SECONDS)) throw new AssertionError("Unreleased fixture wire");
+                    } catch (InterruptedException exception) {
+                        Thread.currentThread().interrupt();
+                        throw new AssertionError(exception);
+                    }
+                    return wireJson(wire.quote("103"));
+                });
+        try (var ingestion = new OperationalIngestion(runtime, wire.fixture.journal, Map.of(route, wire.lane));
+             var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            var direct = executor.submit(() -> ingestion.acquire(wire.plan));
+            try {
+                assertTrue(entered.await(5, TimeUnit.SECONDS));
+                var report = new java.util.concurrent.CompletableFuture<OperationalIngestion.Report>();
+                var task = ingestion.schedule(wire.plan, () -> Optional.of(wire.plan), report::complete).orElseThrow();
+                var pause = report.get(5, TimeUnit.SECONDS);
+                task.cancel(false);
+                assertEquals(OperationalIngestion.State.BACKPRESSURE, pause.items().getFirst().state());
+                assertEquals(1, calls.get());
+                assertTrue(wire.fixture.journal.checkpoint(wire.policy, wire.bootstrap.partition()).isEmpty());
+            } finally {
+                release.countDown();
+            }
+            assertEquals(OperationalIngestion.Progress.ADVANCED, direct.get(8, TimeUnit.SECONDS).progress());
+            assertEquals(1, wire.fixture.countEvidence());
+        }
+    }
+
+    @Test
+    void completeResponseForOneQuoteBatchCannotAdvanceTheCohortCheckpoint() throws Exception {
+        var wire = new OperationalWire("integration-batch-scope");
+        var otherKey = "GLOBAL_INDEX|Invented secondary";
+        var instrument = new GlobalMarketOfflineMapper.Instrument("invented-secondary-index", wire.instrument.venue(),
+                wire.instrument.calendarVersion(), wire.instrument.basis(), wire.instrument.unit(), wire.instrument.currency(),
+                "invented-secondary-authority");
+        var mapper = new GlobalMarketOfflineMapper(wire.policy.dataset(), Map.of(wire.instrument.id(), wire.instrument, instrument.id(), instrument),
+                Map.of(wire.session.id(), wire.session));
+        var mapping = new IngestionMarket(mapper, List.of(
+                new FixtureQuoteNormalization.Binding(wire.key, wire.instrument, wire.session, GlobalMarketOfflineMapper.Use.CURRENT),
+                new FixtureQuoteNormalization.Binding(otherKey, instrument, wire.session, GlobalMarketOfflineMapper.Use.CURRENT)), List.of());
+        var lane = new OperationalIngestion.MarketLane(wire.policy, mapping, Optional.of(wire.bootstrap));
+        var route = wire.plan.request().product();
+        var runtime = operationalRuntime(wire.fixture.clock, Map.of(route, wire.policy.dataset()), Map.of(route, Set.of(wire.key, otherKey)),
+                (request, timeout, max) -> wireJson(request.uri().getQuery().contains(otherKey)
+                        ? wire.quote("202").replace(wire.key, otherKey) : wire.quote("103")));
+        var second = new ProviderAcquisition.Plan(wire.plan.dataset(), ProviderRequest.quotes(List.of(otherKey)), Entitlement.Environment.SYNTHETIC);
+        try (var ingestion = new OperationalIngestion(runtime, wire.fixture.journal, Map.of(route, lane))) {
+            for (var request : List.of(wire.plan, second)) {
+                var result = ingestion.acquire(request);
+                assertEquals(ProviderAcquisition.State.COMPLETE, result.acquisition().orElseThrow().state());
+                assertEquals(OperationalIngestion.State.PERSISTED, result.items().getFirst().state());
+                assertEquals(OperationalIngestion.Progress.NO_CHANGE, result.progress());
+            }
+            assertEquals(2, wire.fixture.countEvidence());
+            assertTrue(wire.fixture.journal.checkpoint(wire.policy, wire.bootstrap.partition()).isEmpty());
+        }
+    }
+
+    @Test
     void operationalIngestionRollsBackProgressAndRecoversEvidenceAfterDurableFailures() throws Exception {
         var wire = new OperationalWire("rollback");
         var database = FixtureDatabase.activate(configuration);
@@ -1518,6 +1590,70 @@ class FixturePostgresTest {
             assertTrue(revisedCompany.events().stream().noneMatch(event -> event.sentiment().filter(FinancialTextInterpreter.Sentiment.POSITIVE::equals).isPresent()));
             assertEquals(0, news.fixture.countOutputs());
             assertEquals(0, wire.fixture.countOutputs());
+
+            var originalExchange = combined.wireExchange(repository, original, company, industry, supplier);
+            var reopenedExchange = combined.wireExchange(new FixtureJournal(FixtureDatabase.activate(configuration), clock),
+                    reopened, company, industry, supplier, withdrawn);
+            var version = IntelligenceWire.VERSION;
+            var feature = originalExchange.features(version, "feature-fixture", "s3-first", historical, Optional.of(combined.request(cut)));
+            var featureRoundTrip = IntelligenceWire.decode(IntelligenceWire.encode(feature));
+            assertEquals(feature, featureRoundTrip);
+            var mockFeatures = new MockIntelligenceReceiver(afterCut, "feature-fixture");
+            mockFeatures.receive(IntelligenceWire.encode(feature)).orElseThrow();
+            mockFeatures.receive(IntelligenceWire.encode(feature)).orElseThrow();
+            assertEquals(1, mockFeatures.accepted.size());
+            assertTrue(new MockIntelligenceReceiver(cut.decisionAt().minusSeconds(1), "feature-fixture")
+                    .receive(IntelligenceWire.encode(feature)).isEmpty());
+            assertTrue(feature.rows().stream().noneMatch(row -> row.family().contains("OUTCOME")));
+            var featureFamilies = feature.rows().stream().map(IntelligenceWire.Row::family).collect(java.util.stream.Collectors.toSet());
+            assertTrue(featureFamilies.containsAll(Set.of("INDIA_MACRO_EVENT", "GLOBAL_CONTEXT", "EXPECTATION", "COMPANY_REFERENCE", "SECTOR_REFERENCE")),
+                    () -> feature.rows().toString());
+            assertTrue(feature.rows().stream().anyMatch(row -> "PERCENTAGE_POINTS".equals(row.fields().get("differenceUnit"))
+                    && "-0.50".equals(row.fields().get("difference"))));
+            assertFalse(new String(IntelligenceWire.encode(feature), java.nio.charset.StandardCharsets.UTF_8).contains("predicted"));
+            var replay = reopenedExchange.features(version, "feature-fixture", "s3-replay", historical, Optional.of(combined.request(cut)));
+            assertEquals(feature.assessmentId(), replay.assessmentId());
+            assertEquals(feature.rows(), replay.rows());
+            var oldNews = combined.request(cut).news().orElseThrow();
+            var priorEnvelope = originalExchange.constituent(version, "constituent-fixture", oldNews);
+            var newNews = combined.request(operationalCut(afterCut), Optional.of(cut)).news().orElseThrow();
+            var latestEnvelope = reopenedExchange.constituent(version, "constituent-fixture", newNews);
+            assertTrue(priorEnvelope.rows().stream().anyMatch(row -> row.family().equals("COMPANY_NEWS") && "POSITIVE".equals(row.fields().get("sentiment"))));
+            assertTrue(priorEnvelope.rows().stream().anyMatch(row -> row.family().equals("SECTOR_NEWS") && "NEGATIVE".equals(row.fields().get("sentiment"))));
+            assertTrue(priorEnvelope.rows().stream().anyMatch(row -> row.family().equals("COMPANY_FINDING") && row.fields().containsKey("relationship")));
+            assertTrue(latestEnvelope.rows().stream().anyMatch(row -> row.family().equals("COMPANY_NEWS") && row.state().equals("WITHDRAWAL")));
+            assertTrue(latestEnvelope.rows().stream().noneMatch(row -> "POSITIVE".equals(row.fields().get("sentiment"))));
+            assertNotEquals(priorEnvelope.assessmentId(), latestEnvelope.assessmentId());
+            assertFalse(new String(IntelligenceWire.encode(priorEnvelope), java.nio.charset.StandardCharsets.UTF_8).contains("Aurora reported"));
+            var noSentiment = originalExchange.constituent(version, "restricted-fixture", oldNews);
+            assertTrue(noSentiment.rows().stream().anyMatch(row -> "AUTHORIZATION_DENIED".equals(row.fields().get("sentimentState"))));
+            assertTrue(noSentiment.rows().stream().noneMatch(row -> row.fields().containsKey("sentiment")));
+            assertEquals(IntelligenceWire.State.INCOMPATIBLE, originalExchange.constituent("unsupported-v2", "constituent-fixture", oldNews).state());
+            assertEquals(IntelligenceWire.DeliveryState.CONSUMER_UNAVAILABLE,
+                    reopenedExchange.sendConstituent(version, "constituent-fixture", newNews, null).state());
+            var mock = new MockIntelligenceReceiver(afterCut, "constituent-fixture");
+            assertEquals(IntelligenceWire.DeliveryState.OBSERVED,
+                    reopenedExchange.sendConstituent(version, "constituent-fixture", newNews, mock).state());
+            mock.receive(IntelligenceWire.encode(latestEnvelope));
+            assertEquals(1, mock.accepted.size());
+            clock.move(afterCut.plusSeconds(400));
+            assertEquals(IntelligenceWire.State.AUTHORIZATION_DENIED, reopenedExchange.constituent(version, "constituent-fixture", newNews).state());
+        }
+    }
+
+    private static final class MockIntelligenceReceiver implements IntelligenceWire.FixtureRecipient {
+        private final Instant observed;
+        private final String name;
+        private final Map<String, IntelligenceWire.Frame> accepted = new java.util.HashMap<>();
+
+        MockIntelligenceReceiver(Instant observed, String name) { this.observed = observed; this.name = name; }
+
+        @Override public Optional<IntelligenceWire.Receipt> receive(byte[] value) {
+            var frame = IntelligenceWire.decode(value);
+            if (!name.equals(frame.recipient()) || Instant.parse(frame.decision()).isAfter(observed)
+                    || frame.expires() == null || !observed.isBefore(Instant.parse(frame.expires()))) return Optional.empty();
+            accepted.putIfAbsent(frame.assessmentId(), frame);
+            return Optional.of(new IntelligenceWire.Receipt(name, frame.assessmentId(), frame.attempt(), observed));
         }
     }
 
@@ -1621,6 +1757,37 @@ class FixturePostgresTest {
             return new OperationalIntelligence.Request("mixed-operational-fixture", eventRequest, List.of(
                     new SurpriseModel.Request(cpiKey, cut, horizon, Optional.empty(), Optional.empty(), Optional.empty()),
                     new SurpriseModel.Request(rbiKey, cut, horizon, Optional.empty(), Optional.empty(), Optional.empty())), Optional.of(consumer));
+        }
+
+        IntelligenceExchange wireExchange(FixtureJournal journal, OperationalIntelligence intelligence, NewsEdition... editions) {
+            var envelope = news.policy.dataset();
+            var datasets = List.of(cpi.dataset(), rbi.dataset(), survey.dataset(), wire.policy.dataset(), envelope);
+            var audience = IntelligenceWire.Audience.SERVICE_3;
+            var consumer = IntelligenceWire.Audience.CONSTITUENT_ENGINE;
+            var scope = Set.of(news.watch.target().key(), news.sector.target().key());
+            var eligible = List.of(new IntelligenceExchange.Recipient("feature-fixture", audience, envelope, scope),
+                    new IntelligenceExchange.Recipient("constituent-fixture", consumer, envelope, scope),
+                    new IntelligenceExchange.Recipient("restricted-fixture", consumer, envelope, scope));
+            var grants = new ArrayList<Entitlement.Grant>();
+            for (var recipient : eligible) {
+                for (var dataset : datasets) {
+                    for (var field : List.of("envelope", "event", "event-value", "context", "context-value", "surprise", "news-reference",
+                            "constituent", "sentiment", "context-reference")) {
+                        if (recipient.id().equals("restricted-fixture") && field.equals("sentiment")) continue;
+                        for (var operation : List.of(Operation.DERIVE, Operation.INTERNAL_PUBLISH)) {
+                            var artifact = "wire:" + recipient.audience().name() + ":" + recipient.id() + ":" + field;
+                            var permission = new Entitlement.Scope(dataset.id(), dataset.route(), artifact, Entitlement.Environment.SYNTHETIC,
+                                    Entitlement.Purpose.FIXTURE, Destination.IN_MEMORY, operation, dataset.entitlementReference());
+                            var grantedAt = wire.start.minusSeconds(100);
+                            grants.add(new Entitlement.Grant(com.zerored.gmie.evidence.ObservationIdentity.versionedSourceKey("test-wire-grant",
+                                    artifact, dataset.id().name(), operation.name()), 1, permission, Entitlement.Effect.ALLOW, grantedAt,
+                                    grantedAt, wire.start.plusSeconds(360), TRUST, List.of()));
+                        }
+                    }
+                }
+            }
+            return new IntelligenceExchange("wire-fixture", wire.fixture.clock, eligible, datasets,
+                    new Entitlement(wire.fixture.clock, Set.of(TRUST), grants), intelligence, Optional.of(news.consumer(journal, true, editions)));
         }
 
         HistoricalReconstruction.Request historical(Cut cut) {

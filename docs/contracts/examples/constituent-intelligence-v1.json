@@ -1,0 +1,36 @@
+{
+  "schema" : "gmie-intelligence-v1",
+  "mode" : "SYNTHETIC",
+  "audience" : "CONSTITUENT_ENGINE",
+  "recipient" : "fixture-constituent-reader",
+  "policy" : "fixture-policy",
+  "underlying" : "NIFTY",
+  "decision" : "2025-01-03T14:00:00Z",
+  "horizon" : "MINUTES:5",
+  "comparison" : null,
+  "scope" : "fixture-scope",
+  "decisionId" : "consumer-decision-v1:c6eb7177e16f53ec38252cec31020050d78d0e4f4550fdbd992dce699ac64309",
+  "assessmentId" : "consumer-assessment-v1:1866fa62ade2a912f4aead376be143dfd9cee05827dd31c9386ce0c7da6a77bd",
+  "attempt" : "invented-attempt",
+  "generated" : "2025-01-03T14:00:01Z",
+  "expires" : "2025-01-03T14:04:00Z",
+  "state" : "DEGRADED",
+  "rows" : [ {
+    "family" : "COMPANY_NEWS",
+    "subject" : "invented-company-event",
+    "revision" : "invented-news-assessment",
+    "predecessor" : "invented-previous-assessment",
+    "state" : "WITHDRAWAL",
+    "fields" : {
+      "novelty" : "WITHDRAWAL",
+      "target" : "invented-company"
+    },
+    "evidence" : [ {
+      "revision" : "invented-edition",
+      "predecessor" : null,
+      "lineage" : [ "invented-edition" ],
+      "committed" : "2025-01-03T13:59:59Z",
+      "clocks" : { }
+    } ]
+  } ]
+}

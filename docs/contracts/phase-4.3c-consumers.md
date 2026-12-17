@@ -1,0 +1,31 @@
+# GMIE intelligence exchange, synthetic v1
+
+GMIE owns these versioned output contracts and can start, qualify evidence, assess it and reconstruct a retained view without either downstream consumer. Phase 4.3C uses bounded in-process request/reply with deterministic JSON bytes. No runtime service discovery, Kafka connector, REST endpoint, topic, ACL or consumer group is allocated. A future consumer can decode the same contract after separately approved authentication, transport and delivery tests.
+
+- [Service 3 JSON Schema](schemas/service3-intelligence-v1.json) and [invented example](examples/service3-intelligence-v1.json)
+- [Constituent-engine JSON Schema](schemas/constituent-intelligence-v1.json) and [invented example](examples/constituent-intelligence-v1.json)
+- [Shared envelope schema](schemas/gmie-intelligence-v1.json)
+
+## Request/reply coordinates
+
+Both methods take schema version and an exact configured recipient, bound to one audience. Service 3 supplies an attempt ID and a `HistoricalReconstruction.Request` with decision and effective span, configured horizon, optional comparison, producer cut and exact pin. An optional operational request at the same decision and horizon exposes qualified arithmetic inputs and results. The constituent method uses the existing scoped `ConsumerContract.Request` with nominated companies/sectors, effective span, as-of and comparison cut, own policy, categories, coverage requirement and optional independent consumer cut. One recipient's grants do not confer the other's release permissions.
+
+Every frame labels synthetic scope and NIFTY. The envelope limit is 256 rows and 262,144 encoded bytes. Unsupported and incompatible requests, denied releases and limit violations return no rows. Degradation may keep independent qualified rows. Reference IDs are read-only strings. Notes, text, source documents, unrestricted identifiers, internal source fingerprints and credentials are outside the schema's projections. The decoder checks schema, envelope coordinates and its assessment checksum in addition to the structural schema.
+
+## Identity, time and numeric fields
+
+`scope` identifies the effective request and policy coordinates. `decisionId` binds audience, recipient, policy, exact decision, comparison, horizon and scope. `assessmentId` identifies that decision and its exact disclosed view including expiry. Stable economic subjects and separate edition/assessment revisions appear on rows. `attempt` and GMIE generation time can change without changing the assessment. The assessment checksum uses the compact UTF-8 JSON array of decision ID, state, expiry string (empty when unavailable) and disclosed rows. Producer fields and evidence clocks use lexically sorted map keys. Consumers can retain the supplied opaque identifier without reconstructing it.
+
+All instants are UTC. Evidence has source/availability clock bounds and precision where known, native lineage and actual GMIE journal visibility when witnessed. Occurrence, publication, receipt, qualification and committed visibility remain distinct. A row's `validUntil` or `freshUntil` describes the historical feature's applicability. The envelope's `expires` is the current release boundary based on applicable grants. Retrieval reconstructs submitted cuts from retained grants and evidence. A missing explicit historical pin stays unavailable.
+
+Numeric values are exact decimal strings accompanied by a unit. A percentage level, percentage-point difference, basis-point difference and index-point quote have different units and meanings. `ACTUAL`, `ORIGINAL_ACTUAL`, `PRIOR_AS_KNOWN`, `PRIOR_ORIGINAL`, `PRIOR_LATER`, `EXPECTATION`, `SURPRISE`, `REVISION_MAGNITUDE` and `ACTUAL_VS_PRIOR` describe economic arithmetic when qualified. Absent arithmetic has typed reasons. No empirical impact, probabilities, feature weights, model outcomes or forecasting labels are represented.
+
+## How to consume
+
+1. Decode the supported version for the configured audience. Check eligibility at the exact requested decision and horizon. Refuse delivery at or after expiry and keep consumer receipt separate from GMIE generation and source availability.
+2. Deduplicate by recipient and assessment ID. Use row family, economic subject and authorized native/revision evidence to apply business updates. Multiple claims of one event share a canonical subject and revision while keeping component and evidence distinct.
+3. Keep prior eligible history. Apply a qualified correction or withdrawal at its later knowledge cut using predecessor and lineage. A withdrawn news row omits current sentiment and invalidates the earlier eligible interpretation rather than carrying it forward. Conflict and unresolved replacement remain explicit states.
+4. Plan downstream joins separately. Company and sector targets and their classifications stay distinct. A relationship finding belongs to its qualified constituent. Cross-domain references supply macro, surprise, session or global context, with no automatic company-level interpretation. Missing coverage and unavailable features must remain missing. `NO_QUALIFYING_NEWS` needs complete eligible monitoring. `NEUTRAL` is a qualified interpretation only.
+5. Each delivery asks for a fresh assessment and rechecks recipient permissions and source-dependent output fields. An optional fixture acknowledgment carries the same recipient, assessment and attempt plus an independent observed time. This is an observation of receipt. Durable consumer commit needs separate evidence. Consumers can distinguish delivery observed, unavailable consumer, authorization denied, output unavailable, expiry and invalid receipt. No payload queue is kept. Historical requests replay from eligible journal evidence, subject to retention, expiry and replay floors.
+
+Service 3 retains final feature/label ownership and the forecasting platform retains model qualification. The Constituent Intelligence Engine retains membership and weights authority, company analytics, valuation, index contribution and combinations. It can use an independently qualified membership publication without running as an output recipient. Production rights, recipient authentication, transport, delivery SLAs, crash recovery and cross-instance coordination remain Phase 4.4A gates.

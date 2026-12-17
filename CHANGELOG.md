@@ -2,6 +2,8 @@
 
 ## 0.1.0-SNAPSHOT
 
+- Added detached MBDC v1 input qualification, an optional released-analytics fixture port and independent Service 3 and constituent-engine response schemas. The GMIE fixture exchange verifies recipient-scoped disclosure, exact cuts, withdrawal, expiry and replay without either downstream service. Quote acquisition now reserves processing ahead of wire requests and restricts checkpoint progress to the full configured quote scope.
+
 - Added fixture-only operational ingestion, scheduled payload handoff, journal-backed quote progress and an internal intelligence assessment boundary. Provider routes, production storage and publication remain disabled.
 
 - Closed the acquisition lifecycle and constituent-scope review findings. Result acceptance and coverage now share the cancellation fence. Recent Upstox news rechecks effective membership and NSE listings at the actual acquisition cutoff. Real providers remain disabled.

@@ -1,0 +1,37 @@
+{
+  "schema" : "gmie-intelligence-v1",
+  "mode" : "SYNTHETIC",
+  "audience" : "SERVICE_3",
+  "recipient" : "fixture-feature-reader",
+  "policy" : "fixture-policy",
+  "underlying" : "NIFTY",
+  "decision" : "2025-01-03T14:00:00Z",
+  "horizon" : "MINUTES:5",
+  "comparison" : null,
+  "scope" : "fixture-scope",
+  "decisionId" : "consumer-decision-v1:61c9c78dda7ec0d5efb3f31f43c86e913442997f10fd2b01160a9d400b6bb35c",
+  "assessmentId" : "consumer-assessment-v1:ee607fc8eb0b98188ac6f6d40c2075b1aff05667fcfa9474b8e43b1df33fbd47",
+  "attempt" : "invented-attempt",
+  "generated" : "2025-01-03T14:00:01Z",
+  "expires" : "2025-01-03T14:04:00Z",
+  "state" : "DEGRADED",
+  "rows" : [ {
+    "family" : "SURPRISE",
+    "subject" : "invented-cpi-event",
+    "revision" : "invented-difference",
+    "predecessor" : null,
+    "state" : "QUALIFIED",
+    "fields" : {
+      "kind" : "INITIAL_SURPRISE",
+      "unit" : "PERCENTAGE_POINTS",
+      "value" : "-0.50"
+    },
+    "evidence" : [ {
+      "revision" : "invented-edition",
+      "predecessor" : null,
+      "lineage" : [ "invented-edition" ],
+      "committed" : "2025-01-03T13:59:59Z",
+      "clocks" : { }
+    } ]
+  } ]
+}

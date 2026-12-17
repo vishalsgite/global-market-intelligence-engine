@@ -144,12 +144,17 @@ public final class OperationalIngestion implements AutoCloseable {
 
     public Report acquire(ProviderAcquisition.Plan plan) {
         requireSynthetic(plan);
+        var product = plan.request().product();
+        var owner = dispatch.get(product);
+        if (owner.isHeldByCurrentThread() || !owner.tryLock()) return preflight(plan, State.BACKPRESSURE);
         try {
             return handoff(plan, runtime.acquireForIngestion(plan));
         } catch (RuntimeException failure) {
             var report = failedCallback(plan);
-            remember(plan.request().product(), report, true);
+            remember(product, report, true);
             return report;
+        } finally {
+            owner.unlock();
         }
     }
 
@@ -160,22 +165,32 @@ public final class OperationalIngestion implements AutoCloseable {
         Objects.requireNonNull(next);
         Objects.requireNonNull(observer);
         var product = registration.request().product();
-        var planningFailed = new java.util.concurrent.atomic.AtomicBoolean();
+        var owner = dispatch.get(product);
+        var planningState = new java.util.concurrent.atomic.AtomicReference<State>();
         return runtime.scheduleForIngestion(registration, () -> {
-            planningFailed.set(false);
+            planningState.set(null);
+            // Reserve processing before permitting another wire request for this product.
+            if (!owner.tryLock()) {
+                planningState.set(State.BACKPRESSURE);
+                return Optional.empty();
+            }
             try {
                 return next.get();
             } catch (RuntimeException unavailable) {
-                planningFailed.set(true);
+                planningState.set(State.CALLBACK_FAILED);
                 return Optional.empty();
             }
         }, (result, accepted) -> {
-            var report = accepted.map(handoff -> handoff(handoff.plan(), handoff)).orElseGet(() ->
-                    report(registration, result.diagnostics(), List.of(simple(0, transport(result.diagnostics().state()))),
-                            Progress.NOT_APPLICABLE, Optional.empty(), Optional.empty(), Duration.ZERO));
-            if (planningFailed.get()) {
-                report = failedCallback(registration);
-                remember(product, report, true);
+            Report report;
+            try {
+                var beforeDispatch = planningState.get();
+                report = beforeDispatch == null
+                        ? accepted.map(handoff -> handoff(handoff.plan(), handoff)).orElseGet(() ->
+                                report(registration, result.diagnostics(), List.of(simple(0, transport(result.diagnostics().state()))),
+                                    Progress.NOT_APPLICABLE, Optional.empty(), Optional.empty(), Duration.ZERO))
+                        : preflight(registration, beforeDispatch);
+            } finally {
+                if (owner.isHeldByCurrentThread()) owner.unlock();
             }
             try {
                 observer.accept(report);
@@ -203,13 +218,7 @@ public final class OperationalIngestion implements AutoCloseable {
     public synchronized Optional<Diagnostics> last(Product route) { return Optional.ofNullable(diagnostics.get(route)); }
 
     private Report handoff(ProviderAcquisition.Plan plan, Handoff accepted) {
-        var product = plan.request().product();
-        var lock = dispatch.get(product);
         var delay = nonnegative(Duration.between(accepted.offeredAt(), runtime.fixtureTime()));
-        if (!lock.tryLock()) {
-            return report(plan, accepted.accepted().diagnostics(), rejectedItems(accepted, State.BACKPRESSURE),
-                    Progress.PENDING, Optional.empty(), Optional.empty(), delay);
-        }
         inProcessing.incrementAndGet();
         try {
             return process(plan, accepted, delay);
@@ -219,7 +228,6 @@ public final class OperationalIngestion implements AutoCloseable {
                     Progress.PENDING, Optional.empty(), Optional.empty(), delay);
         } finally {
             inProcessing.decrementAndGet();
-            lock.unlock();
         }
     }
 
@@ -292,7 +300,8 @@ public final class OperationalIngestion implements AutoCloseable {
                     Progress.NO_CHANGE, Optional.empty(), Optional.empty(), delay);
         }
         var qualified = Optional.of(runtime.fixtureTime());
-        boolean full = items.isEmpty() && response.diagnostics().state() == ProviderAcquisition.State.COMPLETE;
+        boolean full = items.isEmpty() && response.diagnostics().state() == ProviderAcquisition.State.COMPLETE
+                && marketLane.mapping().completeQuoteScope(plan.request().keys());
         var progress = persistMarket(marketLane, candidates, items, full);
         return report(plan, response.diagnostics(), items, progress, qualified, committed(items), delay);
     }
@@ -475,6 +484,14 @@ public final class OperationalIngestion implements AutoCloseable {
         var report = new Report(VERSION, plan.dataset(), product.historical() ? Lane.HISTORICAL : Lane.LIVE_SHAPED,
                 Optional.of(product), Optional.of(state), ordered(items), progress, qualified, committed, delay);
         remember(product, report, false);
+        return report;
+    }
+
+    private Report preflight(ProviderAcquisition.Plan plan, State state) {
+        var report = new Report(VERSION, plan.dataset(), plan.request().product().historical() ? Lane.HISTORICAL : Lane.LIVE_SHAPED,
+                Optional.of(plan.request().product()), Optional.empty(), List.of(simple(0, state)), Progress.PENDING,
+                Optional.empty(), Optional.empty(), Duration.ZERO);
+        remember(plan.request().product(), report, state == State.CALLBACK_FAILED);
         return report;
     }
 

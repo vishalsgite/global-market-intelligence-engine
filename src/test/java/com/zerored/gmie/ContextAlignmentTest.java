@@ -8,6 +8,8 @@ import com.zerored.gmie.config.GmieProperties;
 import com.zerored.gmie.context.ContextModel;
 import com.zerored.gmie.context.ContextModel.Calendar;
 import com.zerored.gmie.context.DomesticAuthority;
+import com.zerored.gmie.integration.MbdcInput;
+import com.zerored.gmie.integration.QfaeInput;
 import com.zerored.gmie.context.MarketContextEngine;
 import com.zerored.gmie.evidence.Eligibility.RolePolicy;
 import com.zerored.gmie.evidence.MarketContext;
@@ -62,6 +64,103 @@ class ContextAlignmentTest {
     private static final Map<Role, RolePolicy> ROLES = rolePolicies();
     private static final GmieProperties SETTINGS = new GmieProperties(GmieProperties.Underlying.NIFTY, Set.of(), List.of(1, 5),
             Set.of(GmieProperties.ResearchWindow.NEXT_SESSION_OPEN, GmieProperties.ResearchWindow.ONE_TRADING_DAY), null, null);
+
+    @Test
+    void mbdcWireCalendarTickAndCandleEditionsEnterExactDomesticCuts() {
+        var f = new Fixture();
+        var sessionId = "40000000-0000-0000-0000-000000000001";
+        var day = """
+                {"evidenceId":"%s","date":"2025-01-03","type":"SPECIAL","start":"%s","end":"%s",
+                 "sourceReference":"invented-market-calendar","publishedAt":null,"recordedAt":"%s","expiringIndexContractsEnd":null}
+                """.formatted(sessionId, instant(0), instant(400), instant(-90));
+        var calendarJson = """
+                {"status":"COMPLETE","segment":"NSE_EQUITY","endDate":"2025-01-03","knownBy":"%s",
+                 "sessions":[%s],"coveredDays":[%s]}
+                """.formatted(instant(-70), day, day);
+        var parsed = MbdcInput.calendar(wire(calendarJson), MbdcInput.Segment.NSE_EQUITY, "domestic", "fixture-india",
+                "calendar-v1", CALENDAR, arrival(-65)).orElseThrow();
+        f.calendars.add(parsed.calendar());
+        f.facts.add(parsed.proof());
+        assertTrue(MbdcInput.calendar(wire(calendarJson.replace("COMPLETE", "UNAVAILABLE")), MbdcInput.Segment.NSE_EQUITY,
+                "domestic", "fixture-india", "calendar-v1", CALENDAR, arrival(-65)).isEmpty());
+        var session = parsed.calendar().sessions().getFirst();
+        var nifty = java.util.UUID.fromString("40000000-0000-0000-0000-000000000002");
+        var vix = java.util.UUID.fromString("40000000-0000-0000-0000-000000000003");
+        var niftyDefinition = f.market(DOMESTIC, session, nifty.toString(), "unused-reference", 5, 7, Use.CURRENT);
+        var vixDefinition = f.market(DOMESTIC, session, vix.toString(), "unused-vix-reference", 5, 7, Use.CURRENT);
+        var spot = f.authorize(niftyDefinition, DomesticAuthority.Underlying.NIFTY_50, MarketOrigin.S1_NIFTY_SPOT, -45);
+        var volatility = f.authorize(vixDefinition, DomesticAuthority.Underlying.INDIA_VIX, MarketOrigin.S1_INDIA_VIX, -45);
+        var mapper = new GlobalMarketOfflineMapper(DOMESTIC, Map.of(nifty.toString(), spot.instrument(), vix.toString(), volatility.instrument()),
+                Map.of(session.id(), session));
+        var spotBinding = new MbdcInput.Binding(spot, nifty, 11, MbdcInput.Segment.NSE_EQUITY, session);
+        var vixBinding = new MbdcInput.Binding(volatility, vix, 12, MbdcInput.Segment.NSE_EQUITY, session);
+        var tick = """
+                {"instrumentToken":11,"lastPrice":101.23,"exchangeTimestamp":"%s","systemIngressTimestamp":"%s","timestampSource":"EXCHANGE_WIRE"}
+                """.formatted(instant(31), instant(32));
+        var original = envelope(nifty, 11, "TICK_NORMALIZED", instant(34), 11, tick);
+        var quote = MbdcInput.market(wire(original), "marketdata.ticks.normalized", spotBinding, arrival(40), mapper, Optional.empty());
+        assertEquals(MbdcInput.State.QUALIFIED_FIXTURE, quote.state());
+        f.facts.add(quote.fact().orElseThrow());
+        f.recipes.add(quote.recipe("mbdc-spot", spot));
+        var vixWire = envelope(vix, 12, "TICK_NORMALIZED", instant(34), 12,
+                tick.replace("101.23", "14.21").replace("Token\":11", "Token\":12"));
+        var vixQuote = MbdcInput.market(wire(vixWire), "marketdata.ticks.normalized", vixBinding, arrival(40), mapper, Optional.empty());
+        f.facts.add(vixQuote.fact().orElseThrow());
+        f.recipes.add(vixQuote.recipe("mbdc-vix", volatility));
+        assertThrows(IllegalArgumentException.class, () -> vixQuote.recipe("bad-spot", spot));
+        assertEquals(MbdcInput.State.INCOMPATIBLE, MbdcInput.market(wire(vixWire), "marketdata.ticks.normalized",
+                spotBinding, arrival(40), mapper, Optional.empty()).state());
+        assertEquals(MbdcInput.State.MISSING_SOURCE_CLOCK, MbdcInput.market(wire(original.replace("EXCHANGE_WIRE", "LAST_TRADED_FALLBACK")),
+                "marketdata.ticks.normalized", spotBinding, arrival(40), mapper, Optional.empty()).state());
+        assertEquals(State.TEMPORAL, cell(f.at(42), "mbdc-spot").state());
+        assertEquals(State.QUALIFIED, cell(f.at(45), "mbdc-spot").state());
+        assertEquals(State.QUALIFIED, cell(f.at(45), "mbdc-vix").state());
+
+        var baseBar = candle(61, "103");
+        var laterBar = candle(69, "104");
+        var candle = MbdcInput.market(wire(envelope(nifty, 11, "CANDLE_ONE_MINUTE", instant(63), 13, baseBar)),
+                "marketdata.candles.1m", spotBinding, arrival(65), mapper, Optional.empty());
+        assertEquals(MbdcInput.State.QUALIFIED_FIXTURE, candle.state());
+        var correctionPayload = """
+                {"correctionId":"40000000-0000-0000-0000-000000000005","instrumentToken":11,
+                 "bucketStartTime":"%s","timeFrame":"ONE_MINUTE","correctionSequence":1,
+                 "appliedAt":"%s","originalCandle":%s,"correctedCandle":%s}
+                """.formatted(instant(0), instant(70), baseBar, laterBar);
+        var correctionWire = wire(envelope(nifty, 11, "CANDLE_CORRECTED", instant(71), 14, correctionPayload));
+        assertEquals(MbdcInput.State.INCOMPATIBLE, MbdcInput.market(correctionWire, "marketdata.candles.corrected",
+                spotBinding, arrival(75), mapper, Optional.empty()).state());
+        var corrected = MbdcInput.market(correctionWire, "marketdata.candles.corrected", spotBinding, arrival(75), mapper, Optional.of(candle));
+        assertEquals(MbdcInput.State.QUALIFIED_FIXTURE, corrected.state());
+        var first = candle.fact().orElseThrow();
+        var latest = corrected.fact().orElseThrow();
+        f.facts.addAll(List.of(first, latest));
+        var recipe = corrected.recipe("mbdc-candle", spot);
+        f.recipes.add(new Recipe(recipe.key(), recipe.role(), recipe.description(), List.of(pointer(first), pointer(latest)), Optional.empty()));
+        assertEquals(first.claim().revision(), cell(f.at(70), "mbdc-candle").evidence().orElseThrow().fact().claim().revision());
+        assertEquals(latest.claim().revision(), cell(f.at(80), "mbdc-candle").evidence().orElseThrow().fact().claim().revision());
+        assertEquals(Optional.of(first.claim().revision()), latest.claim().predecessor());
+    }
+
+    private static String candle(long generated, String close) {
+        return """
+                {"instrumentToken":11,"bucketStartTime":"%s","bucketEndTime":"%s","timeFrame":"ONE_MINUTE","open":101,"high":105,
+                 "low":100,"close":%s,"volume":112,"openInterest":null,"tickCount":4,"isClosed":true,
+                 "isSynthetic":false,"generatedAt":"%s"}
+                """.formatted(instant(0), instant(60), close, instant(generated));
+    }
+
+    private static String envelope(java.util.UUID canonical, long token, String type, Instant published, int event, String payload) {
+        return """
+                {"metadata":{"eventId":"50000000-0000-0000-0000-%012d","eventType":"%s","schemaVersion":1,
+                 "canonicalInstrumentId":"%s","instrumentToken":%d,"timestamp":"%s"},"payload":%s}
+                """.formatted(event, type, canonical, token, published, payload);
+    }
+
+    private static MbdcInput.Arrival arrival(long received) {
+        return new MbdcInput.Arrival("invented-mbdc-delivery", instant(received), instant(received), instant(received + 1), instant(received + 2));
+    }
+
+    private static byte[] wire(String json) { return json.getBytes(java.nio.charset.StandardCharsets.UTF_8); }
 
     @Test
     void closedAndOpenMarketsUseIndependentClocksAndExactBoundaries() {
@@ -368,15 +467,15 @@ class ContextAlignmentTest {
         times = clock(times, Field.PROVIDER_UPDATE, stamp(released.computedAt()));
         times = clock(times, Field.CONSUMER_DURABLE, stamp(instant(65)));
         f.replace(fact, time(fact, times));
-        f.recipes.add(new Recipe("s2", Role.MACRO_BACKGROUND, released, List.of(pointer(fact)), Optional.empty()));
+        f.recipes.add(QfaeInput.summary("s2", released, authority, List.of(pointer(fact))));
         var privateInput = new Analytics(Access.PRIVATE, Measure.OPEN_INTEREST, "private-oi", "NIFTY", Unit.COUNT,
                 instant(42), instant(52), "private-def");
         var privateFact = f.fact(S2_PRIVATE, Category.ECONOMIC, Role.MACRO_BACKGROUND, "private-summary", privateInput.version(),
                 new Observation.EconomicValue(privateInput.definition(), LocalDate.of(2025, 1, 3), BigDecimal.TEN, privateInput.unit()), 49);
         f.recipes.add(new Recipe("private", Role.MACRO_BACKGROUND, privateInput, List.of(pointer(privateFact)), Optional.empty()));
         var missing = new Analytics(Access.UNAVAILABLE, Measure.LIQUIDITY, "missing-liquidity", "NIFTY", Unit.COUNT,
-                instant(42), instant(52), "missing-def");
-        f.recipes.add(new Recipe("unavailable", Role.MACRO_BACKGROUND, missing, List.of(), Optional.empty()));
+                instant(42), instant(52), "missing-def", Optional.of(authority.reference()));
+        f.recipes.add(QfaeInput.summary("unavailable", missing, authority, List.of()));
         var early = f.at(50);
         assertEquals(State.QUALIFIED, cell(early, "external").state());
         assertEquals(State.TEMPORAL, cell(early, "s2").state());

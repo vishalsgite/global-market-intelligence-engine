@@ -53,6 +53,12 @@ public record IngestionMarket(GlobalMarketOfflineMapper mapper, List<FixtureQuot
 
     record Outcome(OperationalIngestion.State state, Optional<Normalized> normalized) { }
 
+    boolean completeQuoteScope(List<String> keys) {
+        return !quoteBindings.isEmpty() && java.util.Set.copyOf(keys).equals(
+                quoteBindings.stream().map(FixtureQuoteNormalization.Binding::upstreamKey)
+                        .collect(java.util.stream.Collectors.toSet()));
+    }
+
     Outcome map(DatasetId dataset, ProviderRequest request, ProviderPayloads.Item payload, Instant now) {
         if (payload instanceof ProviderPayloads.Quote quote) {
             if (quote.lastTrade().isEmpty()) return withheld(OperationalIngestion.State.MISSING_CLOCK);

@@ -1,4 +1,6 @@
-# Proposed logical integration contracts
+# Logical integration contracts
+
+Phase 4.3C pins the [MBDC and QFAE inventory](phase-4.3c-upstream.md) and implements the [standalone synthetic wire exchange](phase-4.3c-consumers.md). The roadmap and tables below retain earlier design and deployment gates. The consumer adapters are offline and require neither Service 3 nor the Constituent Intelligence Engine at startup.
 
 No wire schema, endpoint, consumer group or Kafka topic is allocated by GMIE. The S1 local downstream contract and restricted release status document scoped NIFTY, India VIX and candle/calendar/correction evidence for existing consumers. Their existence provides discovery leads. GMIE access, contents and delivery are pending reconciliation. S1 uses the current public name Market Broker Data Cluster and retains its existing package and integration identifiers.
 

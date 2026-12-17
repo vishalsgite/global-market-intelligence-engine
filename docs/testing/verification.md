@@ -126,3 +126,7 @@ Both **GMIE-4.1B.1-4.1C.1-IR-001** regressions failed on the unchanged reviewed 
 ## Phase 4.1E operational ingestion
 
 The complete isolated command `mvn -B -ntp -Dgmie.fixture.it=true -o clean verify` passed 493 cases, including the 485 baseline tests and 73 PostgreSQL integration cases. It added one offline case and seven PostgreSQL cases. The focused run passed 43 cases, including seven PostgreSQL cases. Both final runs completed with zero failures, errors or skips. The [phase verification record](../status/phase-4.1e.md) maps the acquisition-to-intelligence scenarios to executable tests and records fixture cleanup, Compose validation, migration parity, and live-readiness gates.
+
+## Phase 4.3C standalone upstream and consumer readiness
+
+Phase 4.1E was independently accepted at `f18d5599ead9522a88fbdc63e71003252fbdaf4e` (GMIE-4.1E-IR-001). The phase preserved all 493 baseline cases and added five offline and two PostgreSQL cases. Final `mvn -B -ntp -Dgmie.fixture.it=true -o clean verify` passed 500 tests, including 75 PostgreSQL tests, with zero failures, errors or skips. The [phase ledger](../status/phase-4.3c.md) records the pinned upstream revisions, mock consumer checks, startup and outage behavior, unchanged migrations and exact-label cleanup.

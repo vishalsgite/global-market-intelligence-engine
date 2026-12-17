@@ -22,4 +22,6 @@ Diagnostics are bounded and omit raw wire responses, credentials and restricted 
 
 ## Operational gates
 
+Phase 4.3C reserves the product's processing owner before dispatch for both direct and scheduled calls. A busy lane reports backpressure without issuing another request or accepting a payload it cannot process. Only responses covering the entire configured quote set can move its common checkpoint. Sub-batch observations remain independently qualified, and a source watermark carries no instrument-coverage guarantee.
+
 The supported configuration has one acquisition owner per fixture deployment. Runtime budgets are process-local, and account-wide concurrent polling is unqualified. Scheduled callers explicitly register the bounded lanes and decide when to request another page or retry a pending disposition. This fixture path adds no production profile, consumer connector, publication path, empirical score or durable derived store. See the [dataset readiness and rights checklist](../../data-providers/adapter-readiness.md).
