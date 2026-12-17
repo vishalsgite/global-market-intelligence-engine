@@ -279,6 +279,15 @@ public abstract sealed class EventEvidence permits EventEvidence.Memory, EventEv
             if (!permitted(scope(Operation.DERIVE), cut)) {
                 return Read.blocked(Status.UNAUTHORIZED);
             }
+            if (dataset.definitionVersion().equals(SourceCatalog.CONSTITUENT_FIXTURE_SCHEMA)) {
+                if (!researchAllowed(Role.PUBLICATION_REFERENCE, cut) || !permitted(scope(Operation.FINGERPRINT), cut)) {
+                    return Read.blocked(Status.UNAUTHORIZED);
+                }
+                if (pointer.role().filter(role -> role != Role.PUBLICATION_REFERENCE).isPresent()) {
+                    return Read.blocked(Status.INCOMPATIBLE);
+                }
+                return fromView(pointer, cut, journal.constituentReferenceAsOf(policy, pointer.revision(), cut), true);
+            }
             return fromView(pointer, cut, journal.researchEvidenceAsOf(policy,
                     new JournalRequest.AsOf(pointer.revision().logicalId(), cut), pointer.role()), true);
         }
@@ -290,6 +299,10 @@ public abstract sealed class EventEvidence permits EventEvidence.Memory, EventEv
 
         private Read fromView(Pointer pointer, Cut cut, FixtureJournal.ResearchView view, boolean exactEdition) {
             if (view.observation().isEmpty()) {
+                if (view.knownLater()) {
+                    return view.decision().map(reason -> Read.rejected(Status.TEMPORAL, true, reason))
+                            .orElseGet(() -> Read.blocked(Status.TEMPORAL, true));
+                }
                 return switch (view.status()) {
                     case NOT_FOUND -> Read.blocked(Status.MISSING);
                     case UNAUTHORIZED -> Read.blocked(Status.UNAUTHORIZED);

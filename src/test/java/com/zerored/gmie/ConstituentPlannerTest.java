@@ -17,7 +17,9 @@ import com.zerored.gmie.policy.Entitlement;
 import com.zerored.gmie.policy.Entitlement.Operation;
 import com.zerored.gmie.source.SourceCatalog;
 import com.zerored.gmie.source.SourceCatalog.*;
+import com.zerored.gmie.temporal.TemporalEvidence;
 import com.zerored.gmie.temporal.TemporalEvidence.Field;
+import com.zerored.gmie.temporal.TemporalEvidence.Stamp;
 import com.zerored.gmie.temporal.TemporalEvidence.Window;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -380,6 +382,168 @@ class ConstituentPlannerTest {
         assertEquals(before, f.plan(25, 35, direct(A)));
     }
 
+    @Test
+    void reviewP101OverlappingAliasCannotAuthorizeUniqueCompany() {
+        var f = bothMembers();
+        f.original(entity(A), 10);
+        f.original(entity(B), 10);
+        f.original(alias("first-name", A, AliasKind.OFFICIAL_NAME, "SAME", null, 0, 300), 10);
+        f.overlapping(alias("competing-name", B, AliasKind.OFFICIAL_NAME, "SAME", null, 0, 300));
+        var result = f.plan(20, 35, direct(new AliasText("SAME", Optional.empty(), Optional.empty())));
+        var decision = result.decisions().getFirst();
+        assertAll(() -> assertTrue(decision.identity().company().isEmpty(), () -> "alias decision " + decision.state()),
+                () -> assertTrue(result.independentTargets().isEmpty(), () -> "assessment targets " + result.independentTargets()),
+                () -> assertTrue(result.monitoringTargets().isEmpty(), () -> "monitoring targets " + result.monitoringTargets()));
+    }
+
+    @Test
+    void reviewP101OverlappingIsinCannotAuthorizeUniqueCompany() {
+        var f = bothMembers();
+        f.original(entity(A, security("first", "XY0000000011", "listing-a", "venue-a")), 10);
+        f.overlapping(entity(B, security("second", "XY0000000011", "listing-b", "venue-b")));
+        var result = f.plan(20, 35, direct(new Isin("XY0000000011")));
+        var decision = result.decisions().getFirst();
+        assertAll(() -> assertTrue(decision.identity().company().isEmpty(), () -> "ISIN decision " + decision.state()),
+                () -> assertTrue(result.independentTargets().isEmpty(), () -> "assessment targets " + result.independentTargets()),
+                () -> assertTrue(result.monitoringTargets().isEmpty(), () -> "monitoring targets " + result.monitoringTargets()));
+    }
+
+    @Test
+    void reviewP101OverlappingPrimarySectorWithholdsOnlyClassification() {
+        var f = standard();
+        var industrial = new Taxon("industry", Optional.empty());
+        var services = new Taxon("services", Optional.empty());
+        f.original(new Taxonomy("invented", "v1", Set.of(industrial, services)), 10);
+        f.original(sector("first-primary", A, industrial, Classification.PRIMARY, 0, 300), 10);
+        f.overlapping(sector("competing-primary", A, services, Classification.PRIMARY, 0, 300));
+        var result = f.plan(20, 35, direct(A));
+        var decision = result.decisions().getFirst();
+        assertAll(() -> assertNotEquals(State.QUALIFIED, decision.sectors().state()),
+                () -> assertTrue(decision.sectors().assignments().isEmpty()),
+                () -> assertEquals(List.of(A), result.independentTargets()),
+                () -> assertEquals(List.of(A), result.monitoringTargets()));
+    }
+
+    @Test
+    void reviewP101OverlappingRelationshipCannotAuthorizeAssociation() {
+        var f = standard();
+        f.original(relation("first-relation", SUPPLIER, A, A, RelationKind.SUPPLIER_TO, 0, 300), 10);
+        f.overlapping(relation("competing-relation", SUPPLIER, A, A, RelationKind.CUSTOMER_OF, 0, 300));
+        var result = f.plan(20, 35, context(SUPPLIER, A));
+        assertAll(() -> assertTrue(result.contextualAssociations().isEmpty(),
+                        () -> "relationship decision " + result.decisions().getFirst().state()),
+                () -> assertTrue(result.independentTargets().isEmpty()),
+                () -> assertTrue(result.monitoringTargets().isEmpty()));
+    }
+
+    @Test
+    void provenLaterAliasAndIsinPreserveEarlierResolutionThenBecomeAmbiguous() {
+        var f = bothMembers();
+        var isin = "XY0000000011";
+        f.original(entity(A, security("first", isin, "listing-a", "venue-a")), 10);
+        f.original(entity(B, security("second", isin, "listing-b", "venue-b")), 40);
+        f.original(alias("first-name", A, AliasKind.OFFICIAL_NAME, "SAME", null, 0, 300), 10);
+        f.original(alias("competing-name", B, AliasKind.OFFICIAL_NAME, "SAME", null, 0, 300), 40);
+        var alias = direct(new AliasText("SAME", Optional.empty(), Optional.empty()));
+        var security = direct(new Isin(isin));
+
+        assertEquals(List.of(A), f.plan(20, 35, alias, security).independentTargets());
+        assertEquals(List.of(State.QUALIFIED, State.QUALIFIED),
+                f.plan(20, 35, alias, security).decisions().stream().map(Decision::state).toList());
+        var later = f.plan(20, 45, alias, security);
+        assertTrue(later.independentTargets().isEmpty());
+        assertEquals(List.of(State.AMBIGUOUS, State.AMBIGUOUS), later.decisions().stream().map(Decision::state).toList());
+    }
+
+    @Test
+    void provenLaterSectorAndRelationshipPreserveEarlierResultsThenConflict() {
+        var f = standard();
+        var industrial = new Taxon("industry", Optional.empty());
+        var services = new Taxon("services", Optional.empty());
+        f.original(new Taxonomy("invented", "v1", Set.of(industrial, services)), 10);
+        f.original(sector("first-primary", A, industrial, Classification.PRIMARY, 0, 300), 10);
+        f.original(sector("competing-primary", A, services, Classification.PRIMARY, 0, 300), 40);
+        f.original(relation("first-relation", SUPPLIER, A, A, RelationKind.SUPPLIER_TO, 0, 300), 10);
+        f.original(relation("competing-relation", SUPPLIER, A, A, RelationKind.CUSTOMER_OF, 0, 300), 40);
+
+        var earlier = f.plan(20, 35, direct(A), context(SUPPLIER, A));
+        assertEquals(State.QUALIFIED, earlier.decisions().getFirst().sectors().state());
+        assertEquals(1, earlier.contextualAssociations().size());
+        var later = f.plan(20, 45, direct(A), context(SUPPLIER, A));
+        assertEquals(State.CONFLICT, later.decisions().getFirst().sectors().state());
+        assertEquals(State.AMBIGUOUS, later.decisions().getLast().state());
+        assertTrue(later.contextualAssociations().isEmpty());
+        assertEquals(List.of(A), later.independentTargets());
+    }
+
+    @Test
+    void overlappingClockIsRejectedWithoutProofOfLaterAvailability() {
+        var f = bothMembers();
+        f.original(entity(A), 10);
+        f.original(entity(B), 10);
+        f.original(alias("first-name", A, AliasKind.OFFICIAL_NAME, "SAME", null, 0, 300), 10);
+        f.overlapping(alias("competing-name", B, AliasKind.OFFICIAL_NAME, "SAME", null, 0, 300));
+        var competing = f.facts.getLast();
+        var pointer = new Pointer(competing.claim().revision(), Category.PUBLICATION, Optional.empty());
+        var read = f.reader().readAt(pointer, cut(35));
+        assertEquals(EventEvidence.Status.TEMPORAL, read.status());
+        assertEquals(Optional.of(TemporalEvidence.Reason.FUTURE), read.clockReason());
+        assertFalse(read.knownLater());
+        var mention = direct(new AliasText("SAME", Optional.empty(), Optional.empty()));
+        assertEquals(State.TEMPORALLY_UNCERTAIN, f.plan(20, 35, mention).decisions().getFirst().state());
+        // Even after the overlap passes, this fixture role requires an exact consumer witness.
+        assertUnresolvedIdentity(f, mention, State.TEMPORALLY_UNCERTAIN);
+        assertEquals(State.INCOMPATIBLE, f.plan(20, 45, mention).decisions().getFirst().state());
+    }
+
+    @Test
+    void missingUnknownContradictoryAndUnorderedTiedCompetitorsCannotProveUniqueness() {
+        var f = bothMembers();
+        f.original(entity(A), 10);
+        f.original(entity(B), 10);
+        f.original(alias("first-name", A, AliasKind.OFFICIAL_NAME, "SAME", null, 0, 300), 10);
+        var competing = f.original(alias("competing-name", B, AliasKind.OFFICIAL_NAME, "SAME", null, 0, 300), 35);
+        var mention = direct(new AliasText("SAME", Optional.empty(), Optional.empty()));
+        var pointer = new Pointer(competing.claim().revision(), Category.PUBLICATION, Optional.empty());
+
+        var tied = f.reader().readAt(pointer, cut(35));
+        assertEquals(Optional.of(TemporalEvidence.Reason.ORDER_UNPROVEN), tied.clockReason());
+        assertFalse(tied.knownLater());
+        assertUnresolvedIdentity(f, mention, State.TEMPORALLY_UNCERTAIN);
+        f.facts.remove(competing);
+        assertUnresolvedIdentity(f, mention, State.MISSING_EVIDENCE);
+
+        var temporal = competing.temporal();
+        for (var unsafe : List.of(
+                clock(temporal, Field.AVAILABILITY, null),
+                clock(temporal, Field.AVAILABILITY, Stamp.unknown("fixture-unknown")),
+                clock(temporal, Field.SOURCE_PUBLICATION, stamp(at(50))))) {
+            var variant = time(competing, unsafe);
+            f.facts.add(variant);
+            var read = f.reader().readAt(pointer, cut(35));
+            assertFalse(read.knownLater(), () -> "unsafe clock " + read);
+            var state = f.plan(20, 35, mention).decisions().getFirst().state();
+            assertTrue(Set.of(State.MISSING_EVIDENCE, State.TEMPORALLY_UNCERTAIN, State.INCOMPATIBLE).contains(state),
+                    () -> "unsafe state " + state);
+            assertUnresolvedIdentity(f, mention, state);
+            f.facts.remove(variant);
+        }
+    }
+
+    private static void assertUnresolvedIdentity(Fixture f, Mention mention, State state) {
+        var plan = f.plan(20, 35, mention);
+        assertEquals(state, plan.decisions().getFirst().state());
+        assertTrue(plan.decisions().getFirst().identity().company().isEmpty());
+        assertTrue(plan.independentTargets().isEmpty());
+        assertTrue(plan.monitoringTargets().isEmpty());
+    }
+
+    private static Fixture bothMembers() {
+        var f = new Fixture();
+        f.original(manifest("both-members", Set.of(A, B), active(A), active(B)), 10);
+        return f;
+    }
+
     private static Fixture standard() {
         var f = new Fixture();
         for (var company : List.of(A, B, C, SUPPLIER, CUSTOMER, COMPETITOR)) f.original(entity(company), 5);
@@ -427,6 +591,21 @@ class ConstituentPlannerTest {
             return edition(definition, Change.ORIGINAL, null, known);
         }
 
+        void overlapping(Definition definition) {
+            var original = original(definition, 30);
+            var temporal = clock(original.temporal(), Field.AVAILABILITY,
+                    com.zerored.gmie.temporal.TemporalEvidence.Stamp.bounded(at(30), at(40),
+                            com.zerored.gmie.temporal.TemporalEvidence.Origin.SYNTHETIC, "fixture-availability"));
+            temporal = clock(temporal, Field.QUALIFICATION,
+                    com.zerored.gmie.temporal.TemporalEvidence.Stamp.bounded(at(30), at(40),
+                            com.zerored.gmie.temporal.TemporalEvidence.Origin.SYNTHETIC, "fixture-qualification"));
+            temporal = clock(temporal, Field.CONSUMER_DURABLE,
+                    com.zerored.gmie.temporal.TemporalEvidence.Stamp.bounded(at(31), at(41),
+                            com.zerored.gmie.temporal.TemporalEvidence.Origin.SYNTHETIC, "fixture-consumer"));
+            facts.remove(original);
+            facts.add(time(original, temporal));
+        }
+
         Observation edition(Definition definition, Change change, Observation predecessor, long known) {
             var sourceSubject = sourceSubject(definition.kind(), definition.subject());
             definitions.putIfAbsent(sourceSubject, definition);
@@ -461,12 +640,16 @@ class ConstituentPlannerTest {
             }).toList());
         }
 
-        ConstituentPlanner planner() {
+        EventEvidence.Memory reader() {
             var grants = List.of(Operation.FINGERPRINT, Operation.RESEARCH, Operation.DERIVE).stream()
                     .filter(operation -> denied.filter(operation::equals).isEmpty())
                     .map(operation -> grant(scope(SOURCE.id(), Category.PUBLICATION, operation))).toList();
-            return new ConstituentPlanner(SETTINGS, registry(), Optional.of(new EventEvidence.Memory(SOURCE, Category.PUBLICATION,
-                    new Entitlement(CLOCK, Set.of(TRUSTED), grants), policies(), facts)));
+            return new EventEvidence.Memory(SOURCE, Category.PUBLICATION,
+                    new Entitlement(CLOCK, Set.of(TRUSTED), grants), policies(), facts);
+        }
+
+        ConstituentPlanner planner() {
+            return new ConstituentPlanner(SETTINGS, registry(), Optional.of(reader()));
         }
 
         Result plan(long occurrence, long decision, Mention... mentions) {

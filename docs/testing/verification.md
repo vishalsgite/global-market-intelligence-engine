@@ -90,3 +90,7 @@ All three **GMIE-4.2C-IR-001** assertions failed against unchanged reviewed prod
 ## Phase 4.2C.1 constituent coverage and entity authority
 
 The focused suite passed 117 tests. Full isolated PostgreSQL verification passed 316 tests, including 45 PostgreSQL cases, with zero failures, errors or skips. All 296 baseline cases ran. The [executed 38-scenario ledger](../status/phase-4.2c.1.md) records membership, aliases, sectors, directed relationship context, historical visibility, retention, publication fencing and fixture-specific cleanup.
+
+## Phase 4.2C.1-R.1 constituent temporal ambiguity
+
+All four **GMIE-4.2C.1-IR-001** assertions failed on the reviewed production baseline and passed unchanged after remediation. The focused offline suite passed 125 cases. Full isolated verification passed 327 cases, including 48 PostgreSQL tests, with zero failures, errors or skips. The [remediation ledger](../status/phase-4.2c.1-r.1.md) records the exact commands, timing controls, journal reopening and recovery, migration parity, and fixture cleanup.

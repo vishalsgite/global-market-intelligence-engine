@@ -12,6 +12,7 @@ import com.zerored.gmie.policy.Entitlement;
 import com.zerored.gmie.policy.Entitlement.Decision;
 import com.zerored.gmie.policy.Entitlement.Destination;
 import com.zerored.gmie.policy.Entitlement.Operation;
+import com.zerored.gmie.source.SourceCatalog;
 import com.zerored.gmie.source.SourceCatalog.Category;
 import com.zerored.gmie.storage.JournalRequest.AsOf;
 import com.zerored.gmie.storage.JournalRequest.Batch;
@@ -51,14 +52,20 @@ public final class FixtureJournal {
     }
     public record View(QueryStatus status, Optional<Observation> observation, Optional<Eligibility.Decision> decision) { }
     public record ResearchView(QueryStatus status, Optional<Observation> observation, Optional<Eligibility.Decision> decision,
-            Optional<Instant> journalVisibleAt) { }
+            Optional<Instant> journalVisibleAt, boolean knownLater) { }
 
     enum Boundary { AFTER_JOURNAL, BEFORE_CHECKPOINT, AFTER_COMMIT_BEFORE_VISIBILITY, BETWEEN_OUTPUT_AND_OUTBOX }
     @FunctionalInterface
     interface Fault { void at(Boundary boundary); }
     private record Entry(Disposition disposition, long id, Instant expires) { }
     record Stored(long id, QualifiedRevision revision, Instant expires, Optional<Instant> journalVisibleAt) { }
-    record Selection(QueryStatus status, Stored stored, Eligibility.Decision decision) { }
+    record Selection(QueryStatus status, Stored stored, Eligibility.Decision decision, boolean knownLater) {
+        Selection(QueryStatus status, Stored stored, Eligibility.Decision decision) {
+            this(status, stored, decision, false);
+        }
+    }
+
+    private enum ReferenceVisibility { MISSING, UNWITNESSED, LATER, VISIBLE }
 
     private final FixtureDatabase.Session database;
     private final Clock clock;
@@ -297,7 +304,7 @@ public final class FixtureJournal {
 
     /** A role-specific view is computed on read. It never adds a journal or outbox row. */
     public View asOf(Policy policy, AsOf query, Observation.Role role) {
-        var selection = database.read(connection -> select(connection, policy, query, Optional.of(role), false));
+        var selection = database.read(connection -> select(connection, policy, query, Optional.of(role), false, Optional.empty()));
         var observation = Optional.ofNullable(selection.stored()).map(row -> row.revision().observation())
                 .map(evidence -> evidence.role() == role ? evidence : MarketContext.view(evidence, role));
         return new View(selection.status(), observation, Optional.ofNullable(selection.decision()));
@@ -305,7 +312,19 @@ public final class FixtureJournal {
 
     /** Internal research read. A verified withdrawal carries its immutable claim and no value. */
     public ResearchView researchEvidenceAsOf(Policy policy, AsOf query, Optional<Observation.Role> role) {
-        return researchEvidenceAsOf(policy, query, role, Optional.empty());
+        return researchEvidenceAsOf(policy, query, role, Optional.empty(), Optional.empty());
+    }
+
+    /** Exact synthetic authority edition, with explicit proof when it could not yet be known. */
+    public ResearchView constituentReferenceAsOf(Policy policy, Observation.RevisionRef reference, TemporalEvidence.Cut cut) {
+        if (policy.category() != Category.PUBLICATION
+                || !policy.dataset().definitionVersion().equals(SourceCatalog.CONSTITUENT_FIXTURE_SCHEMA)
+                || !reference.scope().dataset().equals(policy.dataset().id())
+                || cut.mode() != TemporalEvidence.Mode.SYNTHETIC || cut.use() != TemporalEvidence.Use.KNOWN_CONTEXT) {
+            throw new IllegalArgumentException("Invalid constituent reference query");
+        }
+        return researchEvidenceAsOf(policy, new AsOf(reference.logicalId(), cut), Optional.of(Observation.Role.PUBLICATION_REFERENCE),
+                Optional.empty(), Optional.of(reference));
     }
 
     /** Missing historical market evidence after a scoped purge cannot support an absence conclusion. */
@@ -315,14 +334,16 @@ public final class FixtureJournal {
                 || intervalStart.isAfter(query.cut().decisionAt())) {
             throw new IllegalArgumentException("Invalid synthetic market coverage query");
         }
-        return researchEvidenceAsOf(policy, query, Optional.of(Observation.Role.HISTORICAL_RESEARCH), Optional.of(intervalStart));
+        return researchEvidenceAsOf(policy, query, Optional.of(Observation.Role.HISTORICAL_RESEARCH), Optional.of(intervalStart),
+                Optional.empty());
     }
 
     private ResearchView researchEvidenceAsOf(Policy policy, AsOf query, Optional<Observation.Role> role,
-            Optional<Instant> intervalStart) {
+            Optional<Instant> intervalStart, Optional<Observation.RevisionRef> reference) {
         var selection = database.read(connection -> {
             var derive = policy.scope(Operation.DERIVE, Destination.IN_MEMORY);
-            if (!policy.rights().evaluate(Entitlement.Request.withoutRetention(derive)).allowed()) {
+            var derivation = policy.rights().evaluate(Entitlement.Request.withoutRetention(derive));
+            if (!derivation.allowed() || (reference.isPresent() && query.cut().decisionAt().isAfter(derivation.evaluatedAt()))) {
                 return new Selection(QueryStatus.UNAUTHORIZED, null, null);
             }
             if (intervalStart.isPresent() && List.of(Operation.RESEARCH, Operation.DERIVE).stream().anyMatch(operation -> {
@@ -332,7 +353,7 @@ public final class FixtureJournal {
             })) {
                 return new Selection(QueryStatus.UNAUTHORIZED, null, null);
             }
-            var selected = select(connection, policy, query, role, true);
+            var selected = select(connection, policy, query, role, true, reference);
             if (selected.status() == QueryStatus.NOT_FOUND && intervalStart.isPresent()) {
                 var floor = replayFloor(connection, policy, query.subject().key());
                 if (floor != null && !floor.isBefore(intervalStart.orElseThrow())) {
@@ -354,15 +375,15 @@ public final class FixtureJournal {
                 .map(fact -> role.filter(requested -> requested != fact.role())
                         .map(requested -> MarketContext.view(fact, requested)).orElse(fact));
         return new ResearchView(selection.status(), evidence, Optional.ofNullable(selection.decision()),
-                Optional.ofNullable(selection.stored()).flatMap(Stored::journalVisibleAt));
+                Optional.ofNullable(selection.stored()).flatMap(Stored::journalVisibleAt), selection.knownLater());
     }
 
     Selection select(Connection connection, Policy policy, AsOf query) throws SQLException {
-        return select(connection, policy, query, Optional.empty(), false);
+        return select(connection, policy, query, Optional.empty(), false, Optional.empty());
     }
 
     private Selection select(Connection connection, Policy policy, AsOf query, Optional<Observation.Role> role,
-            boolean includeWithdrawal) throws SQLException {
+            boolean includeWithdrawal, Optional<Observation.RevisionRef> reference) throws SQLException {
         if (!canRead(policy) || !retentionActive(connection, policy)) {
             return new Selection(QueryStatus.UNAUTHORIZED, null, null);
         }
@@ -376,6 +397,19 @@ public final class FixtureJournal {
         if (rows == null) {
             return new Selection(QueryStatus.WITHHELD, null, null);
         }
+        if (reference.isPresent()) {
+            var visibility = referenceVisibility(connection, policy, reference.orElseThrow(), query.cut().decisionAt());
+            if (visibility != ReferenceVisibility.VISIBLE) {
+                if (!canRead(policy) || !retentionActive(connection, policy)) {
+                    return new Selection(QueryStatus.UNAUTHORIZED, null, null);
+                }
+                if (subjectExpired(connection, query.subject().key())) {
+                    return new Selection(QueryStatus.EXPIRED, null, null);
+                }
+                return visibility == ReferenceVisibility.LATER ? new Selection(QueryStatus.WITHHELD, null, null, true)
+                        : new Selection(QueryStatus.NOT_FOUND, null, null);
+            }
+        }
         if (rows.isEmpty()) {
             return new Selection(QueryStatus.NOT_FOUND, null, null);
         }
@@ -384,11 +418,20 @@ public final class FixtureJournal {
         var request = Entitlement.Request.withoutRetention(policy.scope(Operation.RESEARCH, Destination.IN_MEMORY));
         Selection accepted = null;
         Eligibility.Decision rejection = null;
+        boolean exactEvaluated = false;
+        boolean onlyKnownLater = true;
         for (var candidate : rows) {
             // Other assertions influence qualification, but the same assertion is never its own duplicate.
             var peers = history.stream().filter(other -> other != candidate.revision()).toList();
             var requestedRole = role.orElse(candidate.revision().observation().role());
             var decision = validator.evaluate(candidate.revision(), policy.dataset(), query.cut(), request, peers, requestedRole);
+            var fact = candidate.revision().observation();
+            boolean exact = reference.filter(fact.claim().revision()::equals).isPresent();
+            if (exact) {
+                exactEvaluated = true;
+                onlyKnownLater &= decision.reason() == Eligibility.Reason.TEMPORAL
+                        && decision.temporal().filter(clock -> fact.temporal().knownUnavailable(clock, query.cut())).isPresent();
+            }
             boolean withdrawal = includeWithdrawal
                     && candidate.revision().observation().claim().change() == Observation.Change.WITHDRAWAL
                     && decision.reason() == Eligibility.Reason.REVISION
@@ -398,7 +441,7 @@ public final class FixtureJournal {
                     return new Selection(QueryStatus.WITHHELD, null, null);
                 }
                 accepted = new Selection(QueryStatus.ELIGIBLE, candidate, decision);
-            } else {
+            } else if (reference.isEmpty() || exact) {
                 rejection = decision;
             }
         }
@@ -415,7 +458,38 @@ public final class FixtureJournal {
         if (subjectExpired(connection, query.subject().key())) {
             return new Selection(includeWithdrawal ? QueryStatus.EXPIRED : QueryStatus.WITHHELD, null, null);
         }
-        return accepted == null ? new Selection(QueryStatus.WITHHELD, null, rejection) : accepted;
+        if (accepted == null || (reference.isPresent()
+                && !accepted.stored().revision().observation().claim().revision().equals(reference.orElseThrow()))) {
+            return new Selection(QueryStatus.WITHHELD, null, rejection, exactEvaluated && onlyKnownLater);
+        }
+        return accepted;
+    }
+
+    private static ReferenceVisibility referenceVisibility(Connection connection, Policy policy, Observation.RevisionRef reference,
+            Instant cutoff) throws SQLException {
+        try (var statement = connection.prepareStatement("""
+                SELECT v.observed_ns FROM evidence e LEFT JOIN visibility v USING(evidence_id)
+                 WHERE e.provider=? AND e.dataset=? AND e.category=? AND e.logical_id=? AND e.revision_id=?
+                """)) {
+            bindScope(statement, policy);
+            statement.setString(3, policy.category().name());
+            statement.setString(4, reference.logicalId().key());
+            statement.setString(5, reference.revisionId().key());
+            var boundary = epochNanos(cutoff);
+            var result = ReferenceVisibility.MISSING;
+            try (var rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    var committed = rows.getBigDecimal(1);
+                    if (committed == null) return ReferenceVisibility.UNWITNESSED;
+                    if (committed.compareTo(boundary) < 0) {
+                        result = ReferenceVisibility.VISIBLE;
+                    } else if (result == ReferenceVisibility.MISSING) {
+                        result = ReferenceVisibility.LATER;
+                    }
+                }
+            }
+            return result;
+        }
     }
 
     private static boolean crossCategory(Connection connection, Policy policy, String subject, TemporalEvidence.Cut cut)

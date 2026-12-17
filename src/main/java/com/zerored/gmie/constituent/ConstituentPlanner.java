@@ -175,8 +175,9 @@ public final class ConstituentPlanner {
                             new Proof(fact, read.lineage(), read.grants(), read.journalVisibleAt()));
                 }
             }
+            if (blocked != State.HISTORICALLY_UNAVAILABLE) return Loaded.blocked(blocked);
             if (withdrawn) return Loaded.blocked(accepted == null ? State.WITHDRAWN : State.CONFLICT);
-            if (accepted == null || blocked != State.HISTORICALLY_UNAVAILABLE) return Loaded.blocked(blocked);
+            if (accepted == null) return Loaded.blocked(blocked);
             return new Loaded(State.QUALIFIED, Optional.of(accepted));
         }
 
@@ -384,12 +385,15 @@ public final class ConstituentPlanner {
             case EXPIRED, STALE -> State.EXPIRED;
             case IDENTITY_CONFLICT, UNRESOLVED -> State.CONFLICT;
             case INCOMPATIBLE -> State.INCOMPATIBLE;
+            case TEMPORAL -> State.TEMPORALLY_UNCERTAIN;
+            case MISSING -> State.MISSING_EVIDENCE;
             default -> State.HISTORICALLY_UNAVAILABLE;
         };
     }
 
     private static final List<State> FAILURE_PRIORITY = List.of(State.UNAUTHORIZED, State.EXPIRED, State.CONFLICT,
-            State.AMBIGUOUS, State.INCOMPATIBLE, State.INCOMPLETE, State.WITHDRAWN, State.HISTORICALLY_UNAVAILABLE,
+            State.AMBIGUOUS, State.INCOMPATIBLE, State.TEMPORALLY_UNCERTAIN, State.MISSING_EVIDENCE,
+            State.INCOMPLETE, State.WITHDRAWN, State.HISTORICALLY_UNAVAILABLE,
             State.RELATIONSHIP_UNAVAILABLE, State.UNKNOWN);
 
     private static State strongest(State current, State other) {

@@ -1317,6 +1317,112 @@ class FixturePostgresTest {
         assertEquals(0, fixture.countOutputs());
     }
 
+    @Test
+    void reviewConstituentOverlappingAliasRemainsUncertainAfterJournalReopening() throws Exception {
+        verifyConstituentAliasVisibility("overlap", 33, false);
+    }
+
+    @Test
+    void reviewConstituentBackdatedAliasCannotCrossLaterJournalVisibility() throws Exception {
+        verifyConstituentAliasVisibility("later", 43, false);
+    }
+
+    @Test
+    void reviewConstituentMissingCommitWitnessDoesNotEstablishHistoricalAbsence() throws Exception {
+        verifyConstituentAliasVisibility("unwitnessed", 33, true);
+    }
+
+    private static void verifyConstituentAliasVisibility(String scenario, long appendAt, boolean interrupted) throws Exception {
+        var fixture = new Fixture("review-constituent-" + scenario);
+        var start = fixture.clock.instant();
+        var policy = constituentPolicy(fixture, null);
+        var window = new Window(start.minusSeconds(5), start.plusSeconds(120));
+        var a = new ConstituentAuthority.CompanyId("invented-a");
+        var b = new ConstituentAuthority.CompanyId("invented-b");
+        var entityA = new ConstituentAuthority.Entity(a, ConstituentAuthority.EntityKind.LEGAL_COMPANY, window, List.of());
+        var entityB = new ConstituentAuthority.Entity(b, ConstituentAuthority.EntityKind.LEGAL_COMPANY, window, List.of());
+        var manifest = new ConstituentAuthority.Membership("invented-coverage", window,
+                ConstituentAuthority.Completeness.COMPLETE_DECLARED_FIXTURE_COHORT, Set.of(a, b), List.of(
+                        new ConstituentAuthority.MembershipRow(a, Optional.empty(), true, window),
+                        new ConstituentAuthority.MembershipRow(b, Optional.empty(), true, window)));
+        var first = new ConstituentAuthority.Alias("old-name", a, ConstituentAuthority.AliasKind.OFFICIAL_NAME, "SAME",
+                Optional.empty(), window);
+        var competing = new ConstituentAuthority.Alias("competing-name", b, ConstituentAuthority.AliasKind.OFFICIAL_NAME, "SAME",
+                Optional.empty(), window);
+        var streams = new ArrayList<ConstituentAuthority.Stream>();
+        fixture.clock.move(start.plusSeconds(11));
+        for (var definition : List.<ConstituentAuthority.Definition>of(entityA, entityB, manifest, first)) {
+            var fact = constituentFact(fixture, definition, "first", null, start.plusSeconds(10));
+            assertEquals(QUALIFIED, fixture.journal.append(policy, fact).outcome());
+            streams.add(new ConstituentAuthority.Stream(definition.kind(), definition.subject(), List.of(constituentEdition(fact, definition))));
+        }
+        var original = constituentFact(fixture, competing, "first", null, start.plusSeconds(30));
+        var stamps = new EnumMap<Field, Stamp>(original.temporal().clocks());
+        var overlap = Stamp.bounded(start.plusSeconds(30), start.plusSeconds(40), Origin.SYNTHETIC, "fixture-uncertainty");
+        stamps.put(Field.AVAILABILITY, overlap);
+        stamps.put(Field.QUALIFICATION, overlap);
+        stamps.put(Field.CONSUMER_DURABLE,
+                Stamp.bounded(start.plusSeconds(31), start.plusSeconds(41), Origin.SYNTHETIC, "fixture-consumer"));
+        boolean bounded = !interrupted && appendAt < 35;
+        var competingFact = bounded ? new Observation(original.claim(), original.category(), original.role(), original.value(),
+                new TemporalEvidence(stamps, Optional.empty(), Optional.empty()), original.provenance(), original.quality(), original.coverage())
+                : original;
+        streams.add(new ConstituentAuthority.Stream(competing.kind(), competing.subject(), List.of(constituentEdition(competingFact, competing))));
+        var registry = new ConstituentAuthority.Registry("fixture-authority", fixture.dataset, streams);
+        fixture.clock.move(start.plusSeconds(appendAt));
+        if (interrupted) {
+            var writer = fixture.withFault(FixtureJournal.Boundary.AFTER_COMMIT_BEFORE_VISIBILITY);
+            assertThrows(InjectedFailure.class, () -> writer.append(policy, competingFact));
+        } else {
+            assertEquals(QUALIFIED, fixture.journal.append(policy, competingFact).outcome());
+        }
+
+        fixture.clock.move(start.plusSeconds(50));
+        var cut = new Cut(start.plusSeconds(35), start.plusSeconds(35), Mode.SYNTHETIC, Use.KNOWN_CONTEXT, Optional.empty());
+        var before = new Cut(start.plusSeconds(25), start.plusSeconds(25), Mode.SYNTHETIC, Use.KNOWN_CONTEXT, Optional.empty());
+        var after = new Cut(start.plusSeconds(45), start.plusSeconds(45), Mode.SYNTHETIC, Use.KNOWN_CONTEXT, Optional.empty());
+        var restarted = new FixtureJournal(FixtureDatabase.activate(configuration), fixture.clock);
+        var proof = new EventEvidence.Journal(restarted, policy).readAt(eventPointer(competingFact), cut);
+        if (interrupted) {
+            assertEquals(EventEvidence.Status.MISSING, proof.status());
+            assertFalse(proof.knownLater());
+            assertEquals(ConstituentPlan.State.MISSING_EVIDENCE,
+                    constituentAliasPlan(restarted, policy, registry, start, cut).decisions().getFirst().state());
+            fixture.clock.move(start.plusSeconds(43));
+            assertEquals(1, restarted.recoverVisibility(policy));
+            fixture.clock.move(start.plusSeconds(50));
+        } else {
+            assertEquals(EventEvidence.Status.TEMPORAL, proof.status());
+            assertEquals(appendAt > 35, proof.knownLater());
+            if (appendAt < 35) assertEquals(Optional.of(Reason.FUTURE), proof.clockReason());
+        }
+
+        var historic = constituentAliasPlan(fixture.journal, policy, registry, start, cut);
+        if (interrupted || appendAt > 35) {
+            assertEquals(List.of(a), historic.independentTargets());
+        } else {
+            assertEquals(ConstituentPlan.State.TEMPORALLY_UNCERTAIN, historic.decisions().getFirst().state());
+            assertTrue(historic.independentTargets().isEmpty());
+        }
+        assertEquals(List.of(a), constituentAliasPlan(restarted, policy, registry, start, before).independentTargets());
+        assertEquals(historic, constituentAliasPlan(restarted, policy, registry, start, cut));
+        var later = constituentAliasPlan(restarted, policy, registry, start, after);
+        assertEquals(bounded ? ConstituentPlan.State.TEMPORALLY_UNCERTAIN : ConstituentPlan.State.AMBIGUOUS,
+                later.decisions().getFirst().state());
+        assertTrue(later.independentTargets().isEmpty());
+        assertEquals(5, fixture.countEvidence());
+        assertEquals(0, fixture.countOutputs());
+    }
+
+    private static ConstituentPlan.Result constituentAliasPlan(FixtureJournal journal, Policy policy,
+            ConstituentAuthority.Registry registry, Instant start, Cut cut) {
+        return new ConstituentPlanner(eventSettings(), registry, Optional.of(new EventEvidence.Journal(journal, policy)))
+                .plan(new ConstituentPlan.Request(ConstituentAuthority.INDEX, cut,
+                        new ConstituentPlan.EventSpan(start.plusSeconds(20), start.plusSeconds(20)),
+                        List.of(new ConstituentPlan.Mention(new ConstituentPlan.AliasText("SAME", Optional.empty(), Optional.empty()),
+                                ConstituentPlan.MentionRole.DIRECT_SUBJECT, Optional.empty()))));
+    }
+
     private static Policy constituentPolicy(Fixture fixture, Operation omitted) {
         var base = fixture.policy(fixture.clock, omitted, Category.PUBLICATION);
         var source = base.dataset();
