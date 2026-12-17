@@ -218,7 +218,7 @@ public final class EventModel {
 
     public record Contributor(Observation evidence, Optional<Id> document, Definition classification, boolean authoritative,
             Optional<String> identityProof, List<EventEvidence.GrantWitness> permissionEvidence,
-            List<Edition> verifiedLineage) {
+            List<Edition> verifiedLineage, EventEvidence.Binding binding) {
         public RevisionRef revision() { return evidence.claim().revision(); }
     }
 

@@ -190,7 +190,7 @@ public final class SurpriseEngine {
                         evidence.claim().predecessor(), contributor.verifiedLineage().getLast().assertionFingerprint(), event.id(),
                         event.revision(), contributor.document(), evidence.temporal(), releaseTiming, snapshot.cut(),
                         evidence.coverage(), contributor.verifiedLineage().stream().map(com.zerored.gmie.evidence.Eligibility.Edition::reference).toList(),
-                        contributor.permissionEvidence()));
+                        contributor.permissionEvidence(), contributor.binding()));
             }
         }
         if (actuals.size() > 1) return Result.withheld(Reason.AMBIGUOUS);
@@ -432,7 +432,7 @@ public final class SurpriseEngine {
             if (matched.isEmpty()) return Result.withheld(Reason.INCOMPATIBLE);
             return Result.available(new Expected(declared, value.value(), matched.orElseThrow(),
                     qualified.lineage().getLast().assertionFingerprint(), fact.sourceDocumentId(),
-                    fact.temporal(), before, qualified.journalVisibleAt(), fact.coverage(), qualified.grants()));
+                    fact.temporal(), before, qualified.journalVisibleAt(), fact.coverage(), qualified.grants(), qualified.binding().orElseThrow()));
         }
     }
 }

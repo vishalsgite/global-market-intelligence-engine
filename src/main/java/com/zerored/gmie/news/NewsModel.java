@@ -9,6 +9,7 @@ import com.zerored.gmie.context.ContextModel;
 import com.zerored.gmie.evidence.Eligibility;
 import com.zerored.gmie.evidence.Observation;
 import com.zerored.gmie.evidence.Observation.RevisionRef;
+import com.zerored.gmie.event.EventEvidence;
 import com.zerored.gmie.event.EventEvidence.GrantWitness;
 import com.zerored.gmie.event.EventEvidence.Pointer;
 import com.zerored.gmie.event.EventModel.Channel;
@@ -147,7 +148,8 @@ public final class NewsModel {
     }
 
     public record CoverageView(Coverage state, Optional<Window> interval, Optional<Instant> checked,
-            Optional<Instant> latestPublication, Optional<RevisionRef> monitoringEdition) { }
+            Optional<Instant> latestPublication, Optional<RevisionRef> monitoringEdition,
+            Optional<EventEvidence.Binding> monitoringBinding) { }
     public record Aggregate(Target target, List<Event> events, Set<Sentiment> evidence, boolean unresolved,
             Optional<Instant> latestPublication, Set<Coverage> coverage) {
         public Aggregate {
@@ -158,12 +160,15 @@ public final class NewsModel {
     }
 
     public record Assessment(String policy, String interpreter, Cut cut, Horizon horizon, State state, List<Event> events,
-            List<SourceStatus> sources, Map<Scope, CoverageView> coverage, List<Aggregate> aggregates) {
+            List<SourceStatus> sources, Map<Scope, CoverageView> coverage, List<Aggregate> aggregates,
+            Map<RevisionRef, EventEvidence.Binding> bindings, Map<RevisionRef, EventEvidence.Binding> comparisonBindings) {
         public Assessment {
             events = List.copyOf(events);
             sources = List.copyOf(sources);
             coverage = Map.copyOf(coverage);
             aggregates = List.copyOf(aggregates);
+            bindings = Map.copyOf(bindings);
+            comparisonBindings = Map.copyOf(comparisonBindings);
         }
 
         public EmpiricalAssessment empirical() { return EmpiricalAssessment.UNAVAILABLE; }

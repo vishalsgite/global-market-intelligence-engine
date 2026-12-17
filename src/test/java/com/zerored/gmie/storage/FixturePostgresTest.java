@@ -1748,6 +1748,84 @@ class FixturePostgresTest {
         assertTrue(news.consumer(reopened, true, story).retrieve(request).items().getFirst().events().isEmpty());
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void consumerRejectsConflictingIndependentlyQualifiedJournals(boolean monitoring) {
+        var news = new NewsFixture(monitoring ? "consumer-peer-monitor" : "consumer-peer-story");
+        var fixture = news.fixture;
+        var peerConfiguration = new FixtureDatabase.Settings(true, Integer.parseInt(System.getenv("GMIE_FIXTURE_IT_PEER_PORT")),
+                UUID.fromString(System.getenv("GMIE_FIXTURE_IT_PEER_INSTANCE")), System.getenv("GMIE_FIXTURE_IT_PEER_MIGRATOR"),
+                System.getenv("GMIE_FIXTURE_IT_PEER_RUNTIME"), 32, 5000, RETENTION, 3);
+        assertNotEquals(configuration.port(), peerConfiguration.port());
+        var peer = new FixtureJournal(FixtureDatabase.activate(peerConfiguration), fixture.clock);
+        var scope = new NewsPlanning.Scope(fixture.dataset, NewsEvidence.Geography.DOMESTIC, news.watch);
+        var request = news.consumerRequest(65, null);
+        var preferred = news.edition("first", Observation.Change.ORIGINAL, null, "Aurora reported improved results.", 12);
+        List<NewsModel.Monitor> monitors;
+        List<NewsModel.Delivery> deliveries;
+        EventEvidence.Pointer pointer;
+        if (monitoring) {
+            var complete = news.monitor(fixture.journal, NewsModel.MonitorState.COMPLETE, "monitor", scope, 10, 55, 57, 59, 0);
+            news.monitor(peer, NewsModel.MonitorState.FAILED, "monitor", scope, 10, 55, 57, 59, 0);
+            monitors = List.of(complete);
+            deliveries = List.of();
+            pointer = complete.pointer();
+        } else {
+            var alternative = news.edition("first", Observation.Change.ORIGINAL, null, "Aurora reported lower profit.", 12);
+            fixture.clock.move(fixture.created.plusSeconds(18));
+            assertEquals(QUALIFIED, fixture.journal.append(news.policy, preferred.marker()).outcome());
+            assertEquals(QUALIFIED, peer.append(news.policy, alternative.marker()).outcome());
+            monitors = List.of();
+            deliveries = List.of(preferred.delivery());
+            pointer = preferred.delivery().edition().pointer();
+        }
+        fixture.clock.move(fixture.created.plusSeconds(80));
+        var primaryRead = new EventEvidence.Journal(fixture.journal, news.policy).readAt(pointer, request.decision());
+        var peerRead = new EventEvidence.Journal(peer, news.policy).readAt(pointer, request.decision());
+        assertEquals(EventEvidence.Status.AVAILABLE, primaryRead.status());
+        assertEquals(EventEvidence.Status.AVAILABLE, peerRead.status());
+        assertEquals(primaryRead.journalVisibleAt(), peerRead.journalVisibleAt());
+        assertNotEquals(primaryRead.binding(), peerRead.binding());
+        var same = news.consumer(fixture.journal, fixture.journal, true, deliveries, Set.of(scope), monitors).retrieve(request).items().getFirst();
+        assertTrue(same.coverageSufficient());
+        var mismatch = news.consumer(fixture.journal, peer, true, deliveries, Set.of(scope), monitors).retrieve(request);
+        var withheld = mismatch.items().getFirst();
+        assertTrue(withheld.events().isEmpty());
+        assertFalse(withheld.coverageSufficient());
+        if (monitoring) {
+            assertEquals(ConsumerContract.CoverageState.NO_QUALIFYING_NEWS, same.coverage().getFirst().state());
+            assertEquals(ConsumerContract.CoverageState.CONFLICT, withheld.coverage().getFirst().state());
+            assertConsumerWitnessCannotEnterOutbox();
+        } else {
+            assertEquals(Optional.of(FinancialTextInterpreter.Sentiment.POSITIVE), same.events().getFirst().sentiment());
+            assertTrue(withheld.dispositions().stream().anyMatch(value -> value.state() == NewsModel.State.CONFLICTED));
+        }
+        var reopened = new FixtureJournal(FixtureDatabase.activate(configuration), fixture.clock);
+        var reopenedPeer = new FixtureJournal(FixtureDatabase.activate(peerConfiguration), fixture.clock);
+        assertEquals(mismatch, news.consumer(reopened, reopenedPeer, true, deliveries, Set.of(scope), monitors).retrieve(request));
+    }
+
+    private static void assertConsumerWitnessCannotEnterOutbox() {
+        var fixture = new Fixture("consumer-peer-witness-fence");
+        var base = fixture.policy(fixture.clock, null, Category.PUBLICATION);
+        var original = base.dataset();
+        var schema = com.zerored.gmie.source.SourceCatalog.CONSUMER_WITNESS_SCHEMA;
+        var dataset = new Dataset(original.id(), original.route(), original.capabilities(), original.categories(),
+                original.qualification(), schema, original.entitlementReference());
+        var policy = new Policy(dataset, Category.PUBLICATION, base.rights(),
+                Map.of(Observation.Role.PUBLICATION_REFERENCE, new Eligibility.RolePolicy(Duration.ZERO, Optional.empty())));
+        var marker = new Observation(new Observation.Claim(fixture.ref("invented-consumer-receipt", "first"),
+                Observation.Change.ORIGINAL, Optional.empty(), "invented"), Category.PUBLICATION, Observation.Role.PUBLICATION_REFERENCE,
+                Optional.of(new Observation.PublicationReference("invented-consumer-receipt")), fixture.clocks(),
+                Optional.of(new Observation.Provenance(Route.IN_MEMORY, Optional.of("fixture-only"), schema, "invented", Optional.empty())),
+                new Observation.Quality(Set.of()), Observation.Coverage.OBSERVED);
+        assertEquals(QUALIFIED, fixture.journal.append(policy, marker).outcome());
+        var query = fixture.query(marker, fixture.advance());
+        var pointer = new EventEvidence.Pointer(marker.claim().revision(), Category.PUBLICATION, Optional.empty());
+        assertEquals(EventEvidence.Status.AVAILABLE, new EventEvidence.Journal(fixture.journal, policy).readAt(pointer, query.cut()).status());
+        assertTrue(fixture.journal.outbox().prepare(policy, query, UUID.randomUUID()).isEmpty());
+    }
+
     private static final class NewsFixture {
         final Fixture fixture;
         final Policy policy;
@@ -1824,10 +1902,15 @@ class FixturePostgresTest {
         }
 
         NewsModel.Monitor monitor(String id, NewsPlanning.Scope scope, long from, long checked, long known, long committed, int count) {
+            return monitor(fixture.journal, NewsModel.MonitorState.COMPLETE, id, scope, from, checked, known, committed, count);
+        }
+
+        NewsModel.Monitor monitor(FixtureJournal journal, NewsModel.MonitorState state, String id, NewsPlanning.Scope scope,
+                long from, long checked, long known, long committed, int count) {
             var start = fixture.created;
             var ref = fixture.ref(id, "one");
             var pointer = new EventEvidence.Pointer(ref, Category.PUBLICATION, Optional.empty());
-            var monitor = new NewsModel.Monitor(scope, pointer, NewsModel.MonitorState.COMPLETE,
+            var monitor = new NewsModel.Monitor(scope, pointer, state,
                     new Window(start.plusSeconds(from), start.plusSeconds(from + 40)), start.plusSeconds(checked), count, "invented-news-route");
             var clocks = new EnumMap<Field, Stamp>(Field.class);
             for (var field : List.of(Field.FIRST_OBSERVED, Field.SOURCE_PUBLICATION, Field.RECEIPT, Field.FIRST_KNOWN,
@@ -1842,7 +1925,7 @@ class FixturePostgresTest {
                             com.zerored.gmie.source.SourceCatalog.NEWS_FIXTURE_SCHEMA, "invented", Optional.empty())),
                     new Observation.Quality(Set.of()), Observation.Coverage.OBSERVED);
             fixture.clock.move(start.plusSeconds(committed));
-            assertEquals(QUALIFIED, fixture.journal.append(policy, marker).outcome());
+            assertEquals(QUALIFIED, journal.append(policy, marker).outcome());
             return monitor;
         }
 
@@ -1867,15 +1950,21 @@ class FixturePostgresTest {
         }
 
         ConsumerExchange consumer(FixtureJournal journal, boolean permitted, NewsEdition... editions) {
+            var deliveries = java.util.Arrays.stream(editions).map(NewsEdition::delivery).toList();
+            return consumer(journal, journal, permitted, deliveries,
+                    deliveries.stream().map(NewsModel.Delivery::scope).collect(java.util.stream.Collectors.toSet()), List.of());
+        }
+
+        ConsumerExchange consumer(FixtureJournal journal, FixtureJournal recipient, boolean permitted, List<NewsModel.Delivery> deliveries,
+                Set<NewsPlanning.Scope> scopes, List<NewsModel.Monitor> monitors) {
             var key = ConsumerPolicy.Binding.forDataset(policy.dataset());
             var authorityBinding = ConsumerPolicy.Binding.forDataset(authorityPolicy.dataset());
             var exchangePolicy = new ConsumerPolicy("invented-consumer-policy", "invented-pg-consumer", key,
                     Map.of(key.dataset(), key, authorityBinding.dataset(), authorityBinding), Map.of(), 2);
             var rights = ConsumerTestAuthorization.rights(exchangePolicy, fixture.clock, fixture.created.minusSeconds(120),
                     fixture.created.plusSeconds(900), List.of(watch.target()), ignored -> permitted);
-            var deliveries = java.util.Arrays.stream(editions).map(NewsEdition::delivery).toList();
-            var config = new ConsumerFixture(deliveries, deliveries.stream().map(NewsModel.Delivery::scope).collect(java.util.stream.Collectors.toSet()),
-                    List.of(), List.of(new EventEvidence.Journal(journal, policy)), Optional.empty(), List.of());
+            var config = new ConsumerFixture(deliveries, scopes, monitors, List.of(new EventEvidence.Journal(recipient, policy)),
+                    Optional.empty(), List.of());
             var revalidatedAuthority = new ConstituentPlanner(eventSettings(), authorityRegistry,
                     Optional.of(new EventEvidence.Journal(journal == fixture.journal ? authority.journal
                             : new FixtureJournal(FixtureDatabase.activate(configuration), authority.clock), authorityPolicy)));

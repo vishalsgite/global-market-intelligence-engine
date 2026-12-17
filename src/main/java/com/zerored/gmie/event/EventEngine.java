@@ -192,7 +192,8 @@ public final class EventEngine {
             }
             var proof = proofs.stream().findFirst();
             var contributor = new Contributor(evidence, evidence.sourceDocumentId(), definition,
-                    authoritative(evidence, definition), proof.map(IdentityProof::reference), resolved.grants(), resolved.lineage());
+                    authoritative(evidence, definition), proof.map(IdentityProof::reference), resolved.grants(), resolved.lineage(),
+                    resolved.binding().orElseThrow());
             var id = proof.map(proven -> eventId(proven.coordinates()))
                     .orElseGet(() -> ObservationIdentity.versionedSourceKey("event-native-v1",
                             pointer.revision().logicalId().key()));

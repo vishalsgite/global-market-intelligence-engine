@@ -90,4 +90,4 @@ The combined synthetic 4.2C.2 and 4.2C.3 implementation provides news evidence, 
 
 ## Phase 4.2C.4 synthetic consumer exchange
 
-The fixture exchange supports bounded as-of company and sector requests, minimized evidence, typed coverage, lifecycle and scoped context references. It awaits independent review. Real downstream access, historical feature reconstruction and horizon-specific impact research require their respective approval and evidence gates. [Execution ledger](../status/phase-4.2c.4.md).
+The fixture exchange supports bounded as-of company and sector requests, minimized evidence, typed coverage, lifecycle and scoped context references. Phase 4.2C.4-R.1 addresses the independent assertion-binding findings under **GMIE-4.2C.4-IR-001** and awaits independent re-review. [Remediation ledger](../status/phase-4.2c.4-r.1.md). Real downstream access, historical feature reconstruction and horizon-specific impact research require their respective approval and evidence gates. [Execution ledger](../status/phase-4.2c.4.md).

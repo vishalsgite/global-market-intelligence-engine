@@ -102,3 +102,7 @@ The offline focused suite passed 157 tests. Full isolated verification passed 36
 ## Phase 4.2C.4 constituent intelligence exchange
 
 Full offline Maven verification passed 395 tests, including 56 actual PostgreSQL cases and all 377 baseline tests. The 18 added cases comprise 16 focused consumer cases and two PostgreSQL cases. There were zero failures, errors or skips on the final run. The first run identified a shared fixture purge-count interference. Per-test short-retention cleanup resolved it with original assertions preserved. The [30-scenario ledger](../status/phase-4.2c.4.md) records commands, authority and lifecycle checks, visibility and replay, migration parity and Docker isolation.
+
+## Phase 4.2C.4-R.1 consumer assertion integrity
+
+Both reviewer cases under **GMIE-4.2C.4-IR-001** and two adjacent surprise cases failed on the reviewed production code and passed after remediation. Full isolated verification passed 405 cases, including all 395 baseline cases and 58 PostgreSQL cases. The final focused run passed 126 cases including both independent-journal regressions and the internal-witness outbox control. No failures, errors or skips remained. [Execution and evidence ledger](../status/phase-4.2c.4-r.1.md).

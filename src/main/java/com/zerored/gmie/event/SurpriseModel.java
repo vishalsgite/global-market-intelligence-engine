@@ -160,13 +160,14 @@ public final class SurpriseModel {
     public record Actual(Key release, Stage stage, Observation.Change change, BigDecimal value, RevisionRef edition,
             Optional<RevisionRef> predecessor, String assertion, String eventId, String eventRevision,
             Optional<Id> document, TemporalEvidence clocks, ReleaseClock.Decision releaseTiming, Cut eligibleAt, Observation.Coverage coverage,
-            List<RevisionRef> lineage, List<GrantWitness> grants) {
+            List<RevisionRef> lineage, List<GrantWitness> grants, EventEvidence.Binding binding) {
         /** A qualified public witness when timing is available. See releaseTiming for unavailable states. */
         public Stamp published() { return releaseTiming.witness().orElseThrow(); }
     }
 
     public record Expected(Expectation declaration, BigDecimal nativeValue, BigDecimal matchedValue, String assertion, Optional<Id> document,
-            TemporalEvidence clocks, Cut preReleaseCut, Optional<Instant> journalVisibleAt, Observation.Coverage coverage, List<GrantWitness> grants) { }
+            TemporalEvidence clocks, Cut preReleaseCut, Optional<Instant> journalVisibleAt, Observation.Coverage coverage,
+            List<GrantWitness> grants, EventEvidence.Binding binding) { }
 
     /** Authorized timing diagnostic only. An excluded edition supplies no comparable value. */
     public record ExpectationTiming(RevisionRef edition, DifferenceKind context, Acquisition acquisition, Reason reason,

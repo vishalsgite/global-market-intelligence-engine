@@ -676,6 +676,45 @@ class SurpriseEngineTest {
         assertTrue(badResult.initialSurprise().value().isEmpty());
     }
 
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void reviewSurpriseContextCannotMixDistinctQualifiedAssertions(boolean replaceActual) {
+        var producer = new Fixture();
+        var alternative = new Fixture();
+        var actual = producer.actual(cpi(CURRENT, "first", Observation.Change.ORIGINAL, null, "5.00", 90), CURRENT, Stage.PROVISIONAL);
+        var forecast = expectation(FORECASTER, "verified-early", "first", null, PERIOD, "5.50", Unit.PERCENT_LEVEL, 80, 84);
+        var declared = producer.expect(forecast, target(CURRENT), Unit.PERCENT_LEVEL, Acquisition.CONTEMPORANEOUS_FIXTURE);
+        var actualKey = pointer(actual).key();
+        var expectedKey = declared.pointer().key();
+        alternative.actual(replaceActual ? cpi(CURRENT, "first", Observation.Change.ORIGINAL, null, "5.70", 90) : actual,
+                CURRENT, Stage.PROVISIONAL);
+        alternative.expect(replaceActual ? forecast : expectation(FORECASTER, "verified-early", "first", null, PERIOD, "4.80",
+                Unit.PERCENT_LEVEL, 80, 84), target(CURRENT), Unit.PERCENT_LEVEL, Acquisition.CONTEMPORANEOUS_FIXTURE);
+        var evaluation = producer.at(CURRENT, 125);
+        var original = value(evaluation.initialSurprise());
+        var replacedPointer = replaceActual ? pointer(actual) : declared.pointer();
+        var reread = alternative.source(replacedPointer.key()).readAt(replacedPointer, replaceActual ? cut(125) : original.expectation().preReleaseCut());
+        assertEquals(EventEvidence.Status.AVAILABLE, reread.status());
+        assertNotEquals(replaceActual ? original.actual().assertion() : original.expectation().assertion(),
+                reread.lineage().getLast().assertionFingerprint());
+        var context = new com.zerored.gmie.context.ContextModel.Policy("fixture-context", "domestic", List.of(), List.of(), Map.of());
+        var market = new com.zerored.gmie.context.MarketContextEngine(SETTINGS, context, List.of(), Optional.of(producer.engine()));
+        var fixture = new com.zerored.gmie.consumer.ConsumerFixture.Context(market, Map.of(), Optional.of(CURRENT));
+        var category = com.zerored.gmie.consumer.ConsumerContract.Category.SURPRISE;
+        var sources = Map.of(PUBLISHER.id(), com.zerored.gmie.consumer.ConsumerPolicy.Binding.forDataset(PUBLISHER),
+                FORECASTER.id(), com.zerored.gmie.consumer.ConsumerPolicy.Binding.forDataset(FORECASTER));
+        var request = ConstituentConsumerTest.request(125, null, NewsEngineTest.A_TARGET, category);
+        var authority = new NewsEngineTest.Fixture();
+        var exchange = ConstituentConsumerTest.exchange(authority, List.of(), Set.of(), List.of(), ignored -> true, sources,
+                List.of(alternative.source(actualKey), alternative.source(expectedKey)), Optional.of(fixture), List.of());
+        var result = exchange.retrieve(request).context().getFirst();
+        assertEquals(com.zerored.gmie.consumer.ConsumerContract.ContextState.UNAVAILABLE, result.state());
+        assertTrue(result.evidence().isEmpty());
+        var matching = ConstituentConsumerTest.exchange(authority, List.of(), Set.of(), List.of(), ignored -> true, sources,
+                List.of(producer.source(actualKey), producer.source(expectedKey)), Optional.of(fixture), List.of());
+        assertEquals(com.zerored.gmie.consumer.ConsumerContract.ContextState.QUALIFIED, matching.retrieve(request).context().getFirst().state());
+    }
+
     private static Observation withQualifiedClock(Observation fact, Field clockField, int timestamp, int available) {
         var temporal = clock(fact.temporal(), clockField, stamp(START.plusSeconds(timestamp)));
         for (var field : List.of(Field.FIRST_OBSERVED, Field.RECEIPT, Field.FIRST_KNOWN, Field.QUALIFICATION, Field.AVAILABILITY)) {

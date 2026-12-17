@@ -21,6 +21,7 @@ import com.zerored.gmie.source.SourceCatalog.Route;
 import com.zerored.gmie.storage.FixtureJournal;
 import com.zerored.gmie.storage.JournalRequest;
 import com.zerored.gmie.temporal.TemporalEvidence;
+import com.zerored.gmie.temporal.TemporalEvidence.Field;
 import com.zerored.gmie.temporal.TemporalEvidence.Cut;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -53,12 +54,45 @@ public abstract sealed class EventEvidence permits EventEvidence.Memory, EventEv
 
     public record GrantWitness(Operation operation, String artifact, String grant, int revision, java.time.Instant expiresAt) { }
 
+    /** Internal equality witness using fingerprints already produced by the authorized reader. */
+    public static final class Binding {
+        private record Coordinates(Status status, List<Eligibility.Edition> lineage, Role role,
+                Map<Field, TemporalEvidence.Stamp> clocks, Observation.Quality quality,
+                Observation.Coverage coverage, Optional<java.time.Instant> journalVisibleAt) { }
+
+        private final Coordinates coordinates;
+
+        private Binding(Read read) {
+            var fact = read.observation().orElseThrow();
+            var clocks = new java.util.EnumMap<Field, TemporalEvidence.Stamp>(Field.class);
+            fact.temporal().clocks().forEach((field, stamp) -> {
+                if (field != Field.RESPONSE_GENERATED) {
+                    clocks.put(field, new TemporalEvidence.Stamp(stamp.precision(), stamp.origin(), stamp.bounds(),
+                            stamp.sourceDate(), stamp.sourceZone(), stamp.position(), "source-clock"));
+                }
+            });
+            coordinates = new Coordinates(read.status(), read.lineage(), fact.role(), Map.copyOf(clocks), fact.quality(),
+                    fact.coverage(), read.journalVisibleAt());
+        }
+
+        @Override public boolean equals(Object other) {
+            return other instanceof Binding binding && coordinates.equals(binding.coordinates);
+        }
+        @Override public int hashCode() { return coordinates.hashCode(); }
+        @Override public String toString() { return "[qualified evidence binding]"; }
+    }
+
     public record Read(Status status, Optional<Observation> observation, List<GrantWitness> grants,
             List<Eligibility.Edition> lineage, boolean knownLater, Optional<Instant> journalVisibleAt,
             Optional<TemporalEvidence.Reason> clockReason, Optional<RevisionRules.Status> revisionStatus) {
         public Read {
             grants = List.copyOf(grants);
             lineage = List.copyOf(lineage);
+        }
+
+        public Optional<Binding> binding() {
+            return observation.isPresent() && !lineage.isEmpty() && (status == Status.AVAILABLE || status == Status.WITHDRAWAL)
+                    ? Optional.of(new Binding(this)) : Optional.empty();
         }
 
         private Read(Status status, Optional<Observation> observation, List<GrantWitness> grants,

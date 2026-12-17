@@ -2,6 +2,8 @@
 
 ## 0.1.0-SNAPSHOT
 
+- Closed the Phase 4.2C.4-R.1 assertion-binding findings for the synthetic consumer exchange. Exact producer and recipient assertions now govern article, comparison, withdrawal, monitoring and surprise projection.
+
 - Added the Phase 4.2C.4 in-process synthetic constituent intelligence exchange. Bounded company and sector retrieval preserves as-of authority, separate access and derivation grants, exact edition lineage, explicit corrections and withdrawals, scoped coverage and optional authorized context.
 
 - Established the GMIE Phase 4.0A application, local Kafka/PostgreSQL infrastructure, shared-platform profile and baseline verification.

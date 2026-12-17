@@ -96,7 +96,7 @@ public final class NewsEngine {
         var first = evaluate(request);
         var checked = evaluate(request);
         return first.equals(checked) ? first : new Assessment(policy.version(), interpreterVersion, request.cut(), request.horizon(),
-                State.SUPPORT_CHANGED, List.of(), List.of(), Map.of(), List.of());
+                State.SUPPORT_CHANGED, List.of(), List.of(), Map.of(), List.of(), Map.of(), Map.of());
     }
 
     private record Interpreted(Delivery delivery, boolean canonical, String event, String textDigest, List<Finding> findings) { }
@@ -105,7 +105,21 @@ public final class NewsEngine {
         SourceStatus status() { return new SourceStatus(delivery.scope(), delivery.edition().pointer().revision(), state, authority); }
     }
     private record Group(Target target, String event) { }
-    private record Snapshot(List<Read> reads, Map<Group, List<Interpreted>> groups, Set<Group> identityConflicts) { }
+    private record Snapshot(List<Read> reads, Map<Group, List<Interpreted>> groups, Set<Group> identityConflicts) {
+        Map<RevisionRef, EventEvidence.Binding> bindings() {
+            var bindings = new LinkedHashMap<RevisionRef, EventEvidence.Binding>();
+            var conflicts = new LinkedHashSet<RevisionRef>();
+            for (var read : reads) {
+                var binding = read.evidence().flatMap(EventEvidence.Read::binding);
+                if (binding.isEmpty()) continue;
+                var revision = read.delivery().edition().pointer().revision();
+                var earlier = bindings.putIfAbsent(revision, binding.orElseThrow());
+                if (earlier != null && !earlier.equals(binding.orElseThrow())) conflicts.add(revision);
+            }
+            conflicts.forEach(bindings::remove);
+            return Map.copyOf(bindings);
+        }
+    }
 
     private Assessment evaluate(NewsModel.Request request) {
         var domestic = context.map(engine -> engine.evaluate(new ContextModel.Request("news-assessment", request.cut(),
@@ -122,7 +136,8 @@ public final class NewsEngine {
         var coverage = coverage(request, current);
         var summaries = aggregate(request.cut(), events, coverage, current);
         return new Assessment(policy.version(), interpreterVersion, request.cut(), request.horizon(),
-                State.QUALIFIED, events, current.reads().stream().map(Read::status).toList(), coverage, summaries);
+                State.QUALIFIED, events, current.reads().stream().map(Read::status).toList(), coverage, summaries,
+                current.bindings(), before.map(Snapshot::bindings).orElseGet(Map::of));
     }
 
     private Snapshot snapshot(NewsModel.Request request, Cut cut, Optional<ContextModel.Target> domestic) {
@@ -696,12 +711,14 @@ public final class NewsEngine {
                 result.put(scope, coverageWithoutProof(scoped, latest));
                 continue;
             }
-            var active = monitors.stream().filter(monitor -> monitorAuthorized(monitor, route, cut, source)).toList();
+            var active = monitors.stream().map(monitor -> monitorAuthorized(monitor, route, cut, source)
+                    .map(binding -> new MonitorProof(monitor, binding))).flatMap(Optional::stream).toList();
             if (active.size() != 1) {
                 result.put(scope, active.size() > 1 ? emptyCoverage(Coverage.CONFLICTED) : coverageWithoutProof(scoped, latest));
                 continue;
             }
-            var monitor = active.getFirst();
+            var witness = active.getFirst();
+            var monitor = witness.monitor();
             var state = switch (monitor.state()) {
                 case FAILED -> Coverage.MONITORING_FAILED;
                 case UNAVAILABLE -> Coverage.SOURCE_UNAVAILABLE;
@@ -709,21 +726,23 @@ public final class NewsEngine {
                 case COMPLETE -> completeCoverage(monitor, scoped, source);
             };
             result.put(scope, new CoverageView(state, Optional.of(monitor.interval()), Optional.of(monitor.checked()),
-                    latest, Optional.of(monitor.pointer().revision())));
+                    latest, Optional.of(monitor.pointer().revision()), Optional.of(witness.binding())));
         }
         return Map.copyOf(result);
     }
 
-    private static boolean monitorAuthorized(Monitor monitor, RoutePolicy route, Cut cut, EventEvidence source) {
+    private record MonitorProof(Monitor monitor, EventEvidence.Binding binding) { }
+
+    private static Optional<EventEvidence.Binding> monitorAuthorized(Monitor monitor, RoutePolicy route, Cut cut, EventEvidence source) {
         if (!monitor.routeVersion().equals(route.version()) || !monitor.checked().isBefore(cut.decisionAt())
                 || Duration.between(monitor.interval().from(), monitor.interval().until()).compareTo(route.monitoringInterval()) != 0
                 || Duration.between(monitor.checked(), cut.decisionAt()).compareTo(route.monitoringInterval()) > 0
-                || monitor.delivered() > route.maximumStories()) return false;
+                || monitor.delivered() > route.maximumStories()) return Optional.empty();
         var read = source.readAt(monitor.pointer(), cut);
         return read.status() == EventEvidence.Status.AVAILABLE && read.observation().orElseThrow().value()
                 .equals(Optional.of(new Observation.PublicationReference(monitor.reference())))
                 && read.observation().orElseThrow().temporal().clocks().getOrDefault(Field.RECEIPT, Stamp.unknown("missing-monitor-receipt"))
-                        .bounds().filter(value -> !value.earliest().isBefore(monitor.checked())).isPresent();
+                        .bounds().filter(value -> !value.earliest().isBefore(monitor.checked())).isPresent() ? read.binding() : Optional.empty();
     }
 
     private static Coverage completeCoverage(Monitor monitor, List<Read> scoped, EventEvidence source) {
@@ -762,7 +781,7 @@ public final class NewsEngine {
                 : scoped.stream().anyMatch(read -> read.state() == State.UNAUTHORIZED) ? Coverage.NOT_AUTHORIZED
                 : scoped.stream().anyMatch(read -> read.evidence().flatMap(EventEvidence.Read::observation).isPresent())
                         ? Coverage.FOUND_WITHHELD : Coverage.MISSING;
-        return new CoverageView(state, Optional.empty(), Optional.empty(), latest, Optional.empty());
+        return new CoverageView(state, Optional.empty(), Optional.empty(), latest, Optional.empty(), Optional.empty());
     }
 
     private static Optional<Instant> latest(List<Read> reads) {
@@ -771,7 +790,7 @@ public final class NewsEngine {
     }
 
     private static CoverageView emptyCoverage(Coverage state) {
-        return new CoverageView(state, Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty());
+        return new CoverageView(state, Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty());
     }
 
     private List<Aggregate> aggregate(Cut cut, List<Event> events, Map<Scope, CoverageView> coverage, Snapshot snapshot) {

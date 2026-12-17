@@ -99,7 +99,8 @@ final class ConsumerContext {
         if (actualReader == null || expectedReader == null) return Optional.empty();
         var read = actualReader.readAt(actualKey, actual.eligibleAt());
         var preRelease = expectedReader.readAt(expectation, expected.preReleaseCut());
-        if (read.status() != EventEvidence.Status.AVAILABLE || preRelease.status() != EventEvidence.Status.AVAILABLE) return Optional.empty();
+        if (!read.binding().filter(actual.binding()::equals).isPresent()
+                || !preRelease.binding().filter(expected.binding()::equals).isPresent()) return Optional.empty();
         var grants = new ArrayList<>(exchangeRights);
         grants.addAll(actualRights.orElseThrow());
         grants.addAll(expectedRights.orElseThrow());

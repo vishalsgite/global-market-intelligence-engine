@@ -99,6 +99,7 @@ public final class ConsumerExchange {
     private record Gate(State state, Optional<Authority> authority, List<GrantRef> grants) { }
     private record Released(EvidenceRef reference, EventEvidence.Read read, List<GrantRef> grants) { }
     private record Prior(NewsModel.Event event, List<GrantRef> grants) { }
+    private record Proofs(NewsModel.State state, List<Released> released) { }
 
     private Gate authorize(Selection selection, Request request, ConsumerAuthorization security) {
         var target = selection.target();
@@ -187,17 +188,27 @@ public final class ConsumerExchange {
         var grants = new ArrayList<>(gate.grants());
         coverage.forEach(view -> grants.addAll(view.grants()));
         var events = new ArrayList<Event>();
-        var earlier = previous(comparison, target, request, security);
         if (selected.filter(value -> value.state() == NewsModel.State.QUALIFIED).isPresent()) {
-            for (var event : selected.orElseThrow().events()) {
-                if (!event.target().equals(target)) continue;
-                var projected = project(event, target, request, security, earlier);
-                projected.ifPresent(events::add);
-                if (projected.isEmpty() && within(event, request)) {
-                    dispositions.add(new Disposition("projection-withheld", category(target), NewsModel.State.ABSTAINED));
+            var assessment = selected.orElseThrow();
+            var earlier = previous(comparison, assessment, target, request, security);
+            if (earlier.isEmpty()) {
+                dispositions.add(new Disposition("comparison-withheld", category(target), NewsModel.State.ABSTAINED));
+            } else {
+                for (var event : assessment.events()) {
+                    if (!event.target().equals(target) || event.state() != NewsModel.State.WITHDRAWN && !within(event, request)) continue;
+                    var proofs = releases(event, target, request.decision(), security, assessment.bindings());
+                    if (proofs.state() != NewsModel.State.QUALIFIED) {
+                        dispositions.add(new Disposition("projection-withheld", category(target), proofs.state()));
+                        continue;
+                    }
+                    var projected = project(event, target, request, security, earlier.orElseThrow(), proofs.released());
+                    projected.ifPresent(events::add);
+                    if (projected.isEmpty()) {
+                        dispositions.add(new Disposition("projection-withheld", category(target), NewsModel.State.ABSTAINED));
+                    }
                 }
+                unresolvedReplacements(assessment, target, request, security, earlier.orElseThrow(), events);
             }
-            unresolvedReplacements(selected.orElseThrow(), target, request, security, earlier, events);
         }
         events.forEach(event -> grants.addAll(event.grants()));
         boolean complete = !coverage.isEmpty() && coverage.stream().allMatch(view ->
@@ -232,18 +243,25 @@ public final class ConsumerExchange {
         };
     }
 
-    private List<Prior> previous(Optional<NewsModel.Assessment> history, Target target, Request request, ConsumerAuthorization security) {
-        return history.stream().flatMap(value -> value.events().stream()).filter(event -> event.target().equals(target))
-                .filter(event -> event.state() == NewsModel.State.QUALIFIED && within(event, request))
-                .map(event -> releases(event, target, request.comparison().orElseThrow(), security)
-                        .flatMap(releases -> {
-                            var grants = new ArrayList<GrantRef>();
-                            releases.forEach(release -> grants.addAll(release.grants()));
-                            var historyCut = request.comparison().orElseThrow();
-                            return event.findings().stream().allMatch(value -> authorizeProofs(supportProofs(value.support().scopeProof()),
-                                    target, historyCut, security, grants)) ? Optional.of(new Prior(event, sorted(grants))) : Optional.empty();
-                        }))
-                .flatMap(Optional::stream).toList();
+    private Optional<List<Prior>> previous(Optional<NewsModel.Assessment> history, NewsModel.Assessment current,
+            Target target, Request request, ConsumerAuthorization security) {
+        if (history.isEmpty()) return Optional.of(List.of());
+        var earlier = history.orElseThrow();
+        if (earlier.state() != NewsModel.State.QUALIFIED) return Optional.empty();
+        var historyCut = request.comparison().orElseThrow();
+        var matched = new ArrayList<Prior>();
+        for (var event : earlier.events()) {
+            if (!event.target().equals(target)) continue;
+            var proofs = releases(event, target, historyCut, security, current.comparisonBindings());
+            if (proofs.state() != NewsModel.State.QUALIFIED || event.contributors().stream().anyMatch(revision ->
+                    !Objects.equals(earlier.bindings().get(revision), current.comparisonBindings().get(revision)))) return Optional.empty();
+            var grants = new ArrayList<GrantRef>();
+            proofs.released().forEach(release -> grants.addAll(release.grants()));
+            if (!event.findings().stream().allMatch(value -> authorizeProofs(supportProofs(value.support().scopeProof()),
+                    target, historyCut, security, grants))) return Optional.empty();
+            if (event.state() == NewsModel.State.QUALIFIED && within(event, request)) matched.add(new Prior(event, sorted(grants)));
+        }
+        return Optional.of(List.copyOf(matched));
     }
 
     private static boolean within(NewsModel.Event event, Request request) {
@@ -254,12 +272,11 @@ public final class ConsumerExchange {
         return !event.from().isBefore(scope.from()) && !event.through().isAfter(scope.through());
     }
 
-    private Optional<Event> project(NewsModel.Event event, Target target, Request request, ConsumerAuthorization security, List<Prior> previous) {
+    private Optional<Event> project(NewsModel.Event event, Target target, Request request, ConsumerAuthorization security,
+            List<Prior> previous, List<Released> proofs) {
         var earlier = previous.stream().filter(prior -> related(prior.event(), event)).toList();
         boolean withdrawal = event.state() == NewsModel.State.WITHDRAWN;
         if (withdrawal ? earlier.size() != 1 : !within(event, request)) return Optional.empty();
-        var proofs = releases(event, target, request.decision(), security);
-        if (proofs.isEmpty()) return Optional.empty();
         var findings = new ArrayList<Finding>();
         for (var value : event.findings()) {
             var finding = finding(value, event.originalPublication(), target, request, security);
@@ -267,13 +284,13 @@ public final class ConsumerExchange {
             findings.add(finding.orElseThrow());
         }
         var grants = new ArrayList<GrantRef>();
-        proofs.orElseThrow().forEach(released -> grants.addAll(released.grants()));
+        proofs.forEach(released -> grants.addAll(released.grants()));
         findings.forEach(finding -> grants.addAll(finding.grants()));
         if (earlier.size() == 1) grants.addAll(earlier.getFirst().grants());
         var state = switch (event.state()) {
             case WITHDRAWN -> EventState.WITHDRAWAL;
             case CONFLICTED, AMBIGUOUS_EVENT -> EventState.CONFLICT;
-            default -> event.novelty() == EventModel.Novelty.CORRECTION || proofs.orElseThrow().stream().anyMatch(
+            default -> event.novelty() == EventModel.Novelty.CORRECTION || proofs.stream().anyMatch(
                     value -> value.reference().predecessor().isPresent()
                     && Set.of(Observation.Change.CORRECTION, Observation.Change.REVISION)
                             .contains(value.read().observation().orElseThrow().claim().change()))
@@ -283,7 +300,7 @@ public final class ConsumerExchange {
         return Optional.of(new Event(event.id(), Optional.of(event.assessmentId()), state,
                 withdrawal ? Optional.empty() : Optional.of(event.sentiment()), event.novelty(),
                 prior.map(NewsModel.Event::id), prior.map(NewsModel.Event::assessmentId), event.originalPublication(),
-                proofs.orElseThrow().stream().map(Released::reference).toList(), findings, sorted(grants)));
+                proofs.stream().map(Released::reference).toList(), findings, sorted(grants)));
     }
 
     private static boolean related(NewsModel.Event previous, NewsModel.Event current) {
@@ -292,15 +309,22 @@ public final class ConsumerExchange {
                     .map(Eligibility.Edition::reference).anyMatch(previous.contributors()::contains);
     }
 
-    private Optional<List<Released>> releases(NewsModel.Event event, Target target, Cut cut, ConsumerAuthorization security) {
+    private Proofs releases(NewsModel.Event event, Target target, Cut cut, ConsumerAuthorization security,
+            Map<RevisionRef, EventEvidence.Binding> bindings) {
         var released = new ArrayList<Released>();
         for (var revision : event.contributors().stream().sorted(Comparator.comparing(value -> value.revisionId().key())).toList()) {
             var item = release(new EventEvidence.Pointer(revision, SourceCatalog.Category.PUBLICATION, Optional.empty()),
                     Optional.of(target), cut, security);
-            if (item.isEmpty()) return Optional.empty();
+            if (item.isEmpty()) return new Proofs(NewsModel.State.MISSING, List.of());
+            var binding = bindings.get(revision);
+            if (!matches(item.orElseThrow(), binding)) return new Proofs(NewsModel.State.CONFLICTED, List.of());
             released.add(item.orElseThrow());
         }
-        return released.isEmpty() ? Optional.empty() : Optional.of(List.copyOf(released));
+        return new Proofs(released.isEmpty() ? NewsModel.State.MISSING : NewsModel.State.QUALIFIED, List.copyOf(released));
+    }
+
+    private static boolean matches(Released released, EventEvidence.Binding binding) {
+        return binding != null && released.read().binding().filter(binding::equals).isPresent();
     }
 
     private Optional<Released> release(EventEvidence.Pointer pointer, Optional<Target> target, Cut cut, ConsumerAuthorization security) {
@@ -389,7 +413,8 @@ public final class ConsumerExchange {
             var replacement = current.sources().stream().filter(value -> value.scope().watch().target().equals(target)
                     && value.state() != NewsModel.State.SUPERSEDED && superseded.stream().anyMatch(old -> old.edition().sameSubject(value.edition())))
                     .map(value -> release(new EventEvidence.Pointer(value.edition(), SourceCatalog.Category.PUBLICATION, Optional.empty()),
-                            Optional.of(target), request.decision(), security)).flatMap(Optional::stream)
+                            Optional.of(target), request.decision(), security)
+                            .filter(released -> matches(released, current.bindings().get(value.edition())))).flatMap(Optional::stream)
                     .filter(value -> value.read().status() == EventEvidence.Status.AVAILABLE).distinct().toList();
             var grants = new ArrayList<>(prior.grants());
             replacement.forEach(value -> grants.addAll(value.grants()));
@@ -406,6 +431,18 @@ public final class ConsumerExchange {
         var proof = assessment.map(value -> value.coverage().get(scope));
         if (proof.isEmpty()) return blankCoverage(scope, CoverageState.MISSING);
         var record = proof.orElseThrow();
+        var assessed = assessment.orElseThrow();
+        if (record.latestPublication().isPresent()) {
+            // Publication freshness comes from article reads, while the monitoring claim has its own witness.
+            var publications = assessed.sources().stream().filter(value -> value.scope().equals(scope)
+                    && value.state() == NewsModel.State.QUALIFIED).map(NewsModel.SourceStatus::edition).distinct().toList();
+            for (var edition : publications) {
+                var publication = release(new EventEvidence.Pointer(edition, SourceCatalog.Category.PUBLICATION, Optional.empty()),
+                        Optional.of(scope.watch().target()), request.decision(), security);
+                if (publication.isEmpty()) return blankCoverage(scope, CoverageState.PARTIAL);
+                if (!matches(publication.orElseThrow(), assessed.bindings().get(edition))) return blankCoverage(scope, CoverageState.CONFLICT);
+            }
+        }
         var state = switch (record.state()) {
             case OBSERVED -> CoverageState.OBSERVED;
             case NO_QUALIFYING_NEWS -> CoverageState.NO_QUALIFYING_NEWS;
@@ -422,6 +459,9 @@ public final class ConsumerExchange {
                 new EventEvidence.Pointer(edition, SourceCatalog.Category.PUBLICATION, Optional.empty()),
                 Optional.of(scope.watch().target()), request.decision(), security));
         if (record.monitoringEdition().isPresent() && monitor.isEmpty()) return blankCoverage(scope, CoverageState.PARTIAL);
+        if (monitor.filter(value -> !matches(value, record.monitoringBinding().orElse(null))).isPresent()) {
+            return blankCoverage(scope, CoverageState.CONFLICT);
+        }
         var grants = new ArrayList<>(grant.orElseThrow());
         monitor.ifPresent(value -> grants.addAll(value.grants()));
         return new Coverage(scopeId(scope), category(scope), scope.geography(), state, record.interval(), record.checked(),

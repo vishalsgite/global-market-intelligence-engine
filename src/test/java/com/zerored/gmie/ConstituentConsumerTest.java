@@ -50,6 +50,120 @@ class ConstituentConsumerTest {
     private static final SourceCatalog.Category PUBLICATION = SourceCatalog.Category.PUBLICATION;
 
     @Test
+    void reviewProducerArticleMustMatchConsumerAssertion() {
+        var producer = new Fixture();
+        var alternative = new Fixture();
+        var story = producer.story("Aurora reported higher profit.", A_WATCH, Geography.DOMESTIC);
+        var conflicting = alternative.story("Aurora reported lower profit.", A_WATCH, Geography.DOMESTIC);
+        assertEquals(story.edition().pointer().revision(), conflicting.edition().pointer().revision());
+        assertNotEquals(producer.news.getFirst().value(), alternative.news.getFirst().value());
+        assertEquals(EventEvidence.Status.AVAILABLE, newsReader(alternative).readAt(story.edition().pointer(), cut(65)).status());
+
+        var item = exchange(producer, alternative, List.of(story), Set.of(story.scope()), List.of(), ignored -> true,
+                Map.of(), List.of(), Optional.empty(), List.of()).retrieve(request(65, null, A_TARGET, COMPANY_NEWS)).items().getFirst();
+        assertTrue(item.events().isEmpty(), () -> "Returned sentiments " + item.events().stream().map(Event::sentiment).toList()
+                + ", item state " + item.state());
+        assertFalse(item.coverageSufficient());
+        assertTrue(item.dispositions().stream().anyMatch(value -> value.state() == NewsModel.State.CONFLICTED));
+    }
+
+    @Test
+    void reviewProducerMonitorMustMatchConsumerAssertion() {
+        var producer = new Fixture();
+        var alternative = new Fixture();
+        var scope = producer.scope(A_WATCH, Geography.DOMESTIC);
+        var monitor = producer.monitor(scope, MonitorState.COMPLETE, 0);
+        var conflicting = alternative.monitor(scope, MonitorState.FAILED, 0);
+        assertEquals(monitor.pointer().revision(), conflicting.pointer().revision());
+        assertNotEquals(producer.news.getFirst().value(), alternative.news.getFirst().value());
+        assertEquals(EventEvidence.Status.AVAILABLE, newsReader(alternative).readAt(monitor.pointer(), cut(65)).status());
+
+        var requested = request("review", 65, null, List.of(selection(A_TARGET)), Set.of(COMPANY_NEWS),
+                CoverageRequirement.COMPLETE_DECLARED_SCOPES, null);
+        var item = exchange(producer, alternative, List.of(), Set.of(scope), List.of(monitor), ignored -> true,
+                Map.of(), List.of(), Optional.empty(), List.of()).retrieve(requested).items().getFirst();
+        assertNotEquals(CoverageState.NO_QUALIFYING_NEWS, item.coverage().getFirst().state(),
+                () -> "Coverage " + item.coverage().getFirst().state() + ", sufficient " + item.coverageSufficient());
+        assertFalse(item.coverageSufficient());
+        assertTrue(Set.of(CoverageState.CONFLICT, CoverageState.PARTIAL).contains(item.coverage().getFirst().state()));
+    }
+
+    @Test
+    void sameCorrectionWithDifferentVerifiedParentIsWithheld() {
+        var producer = new Fixture();
+        var alternative = new Fixture();
+        var original = producer.story("Aurora reported higher profit.", A_WATCH, Geography.DOMESTIC);
+        var competingParent = alternative.story("Aurora reported lower revenue.", A_WATCH, Geography.DOMESTIC);
+        var correction = producer.change(original, Observation.Change.CORRECTION, "Aurora reported lower profit.", 55);
+        var competingCorrection = alternative.change(competingParent, Observation.Change.CORRECTION, "Aurora reported lower profit.", 55);
+        var producerRead = newsReader(producer).readAt(correction.edition().pointer(), cut(65));
+        var alternativeRead = newsReader(alternative).readAt(competingCorrection.edition().pointer(), cut(65));
+        assertEquals(EventEvidence.Status.AVAILABLE, producerRead.status());
+        assertEquals(EventEvidence.Status.AVAILABLE, alternativeRead.status());
+        assertEquals(producerRead.lineage().getLast(), alternativeRead.lineage().getLast());
+        assertNotEquals(producerRead.lineage().getFirst(), alternativeRead.lineage().getFirst());
+        var exchange = exchange(producer, alternative, List.of(original, correction), Set.of(original.scope()), List.of(),
+                ignored -> true, Map.of(), List.of(), Optional.empty(), List.of());
+        var item = exchange.retrieve(request(65, null, A_TARGET, COMPANY_NEWS)).items().getFirst();
+        assertTrue(item.events().isEmpty());
+        assertTrue(item.dispositions().stream().anyMatch(value -> value.state() == NewsModel.State.CONFLICTED));
+        assertTrue(exchange.retrieve(request(65, 45L, A_TARGET, COMPANY_NEWS)).items().getFirst().events().isEmpty());
+    }
+
+    @Test
+    void aQualifiedCorrectionCannotServeAsTheProducerWithdrawal() {
+        var producer = new Fixture();
+        var alternative = new Fixture();
+        var original = producer.story("Aurora reported higher profit.", A_WATCH, Geography.DOMESTIC);
+        var matchingParent = alternative.story("Aurora reported higher profit.", A_WATCH, Geography.DOMESTIC);
+        var withdrawal = producer.change(original, Observation.Change.WITHDRAWAL, "", 55);
+        var correction = alternative.change(matchingParent, Observation.Change.CORRECTION, "Aurora reported lower profit.", 55);
+        assertEquals(withdrawal.edition().pointer(), correction.edition().pointer());
+        assertEquals(EventEvidence.Status.AVAILABLE, newsReader(alternative).readAt(withdrawal.edition().pointer(), cut(65)).status());
+        var item = exchange(producer, alternative, List.of(original, withdrawal), Set.of(original.scope()), List.of(),
+                ignored -> true, Map.of(), List.of(), Optional.empty(), List.of()).retrieve(request(65, 45L, A_TARGET, COMPANY_NEWS)).items().getFirst();
+        assertFalse(item.coverageSufficient());
+        assertTrue(item.events().stream().noneMatch(value -> value.sentiment().isPresent() || value.state() == EventState.WITHDRAWAL));
+        assertTrue(item.dispositions().stream().anyMatch(value -> value.state() == NewsModel.State.CONFLICTED));
+    }
+
+    @Test
+    void aMatchingCanonicalContributorCannotHideAConflictingContributor() {
+        var producer = new Fixture();
+        var alternative = new Fixture();
+        var original = producer.canonical("wire-one", "release-a", "Aurora reported higher profit.", NewsEvidence.Authority.INDEPENDENT_REPORT, 30);
+        var second = producer.canonical("wire-two", "release-b", "Aurora reported higher profit than last year.",
+                NewsEvidence.Authority.INDEPENDENT_REPORT, 40);
+        alternative.canonical("wire-one", "release-a", "Aurora reported higher profit.", NewsEvidence.Authority.INDEPENDENT_REPORT, 30);
+        alternative.canonical("wire-two", "release-b", "Aurora reported lower profit.", NewsEvidence.Authority.INDEPENDENT_REPORT, 40);
+        assertEquals(2, producer.assess(65, null, List.of(original, second)).events().getFirst().contributors().size());
+        var monitor = producer.monitor(original.scope(), MonitorState.COMPLETE, 2);
+        alternative.monitor(original.scope(), MonitorState.COMPLETE, 2);
+        var item = exchange(producer, alternative, List.of(original, second), Set.of(original.scope()), List.of(monitor),
+                ignored -> true, Map.of(), List.of(), Optional.empty(), List.of()).retrieve(request(65, null, A_TARGET, COMPANY_NEWS)).items().getFirst();
+        assertTrue(item.events().isEmpty());
+        assertFalse(item.coverageSufficient());
+        assertEquals(CoverageState.CONFLICT, item.coverage().getFirst().state());
+        assertTrue(item.coverage().getFirst().latestEligiblePublication().isEmpty());
+    }
+
+    @Test
+    void equivalentClockCoordinatesPermitDistinctTransportWitnessLabels() {
+        var producer = new Fixture();
+        var alternative = new Fixture();
+        var story = producer.story("Aurora reported higher profit.", A_WATCH, Geography.DOMESTIC);
+        var redelivery = alternative.story("Aurora reported higher profit.", A_WATCH, Geography.DOMESTIC);
+        alternative.clock(redelivery, Field.RECEIPT,
+                com.zerored.gmie.temporal.TemporalEvidence.Stamp.exact(at(28),
+                        com.zerored.gmie.temporal.TemporalEvidence.Origin.SYNTHETIC, "another-receipt-proof"));
+        assertNotEquals(producer.news.getFirst().temporal(), alternative.news.getFirst().temporal());
+        var item = exchange(producer, alternative, List.of(story), Set.of(story.scope()), List.of(),
+                ignored -> true, Map.of(), List.of(), Optional.empty(), List.of()).retrieve(request(65, null, A_TARGET, COMPANY_NEWS)).items().getFirst();
+        assertEquals(Optional.of(Sentiment.POSITIVE), item.events().getFirst().sentiment());
+        assertFalse(item.toString().contains("qualified evidence binding"));
+    }
+
+    @Test
     void activeMemberGetsDirectNewsWithoutArticleText() {
         var f = new Fixture();
         var text = "Aurora reported higher profit but weakened its outlook.";
@@ -320,7 +434,7 @@ class ConstituentConsumerTest {
         }
     }
 
-    private static Request request(long decision, Long comparison, Target target, Category... categories) {
+    static Request request(long decision, Long comparison, Target target, Category... categories) {
         return request("retrieval", decision, comparison, List.of(selection(target)), Set.of(categories), CoverageRequirement.BEST_EFFORT, null);
     }
 
@@ -347,7 +461,17 @@ class ConstituentConsumerTest {
         return exchange(f, news, scopes, monitoring, enabled, Map.of(), List.of(), Optional.empty(), List.of());
     }
 
-    private static ConsumerExchange exchange(Fixture f, List<Delivery> news, Set<Scope> scopes, List<NewsModel.Monitor> monitoring,
+    static ConsumerExchange exchange(Fixture f, List<Delivery> news, Set<Scope> scopes, List<NewsModel.Monitor> monitoring,
+            Predicate<Entitlement.Scope> enabled, Map<SourceCatalog.DatasetId, Binding> additional, List<EventEvidence> readers,
+            Optional<ConsumerFixture.Context> context, List<ConsumerFixture.AvailabilityWitness> availability) {
+        return exchange(f, f, news, scopes, monitoring, enabled, additional, readers, context, availability);
+    }
+
+    private static EventEvidence newsReader(Fixture fixture) {
+        return new EventEvidence.Memory(NEWS, PUBLICATION, rights(NEWS, null), policies(), fixture.news);
+    }
+
+    private static ConsumerExchange exchange(Fixture f, Fixture recipient, List<Delivery> news, Set<Scope> scopes, List<NewsModel.Monitor> monitoring,
             Predicate<Entitlement.Scope> enabled, Map<SourceCatalog.DatasetId, Binding> additional, List<EventEvidence> readers,
             Optional<ConsumerFixture.Context> context, List<ConsumerFixture.AvailabilityWitness> availability) {
         var sources = new LinkedHashMap<>(additional);
@@ -357,7 +481,7 @@ class ConstituentConsumerTest {
         var grants = ConsumerTestAuthorization.rights(policy, Clock.fixed(NOW, ZoneOffset.UTC), at(-1800), NOW.plusSeconds(500),
                 List.of(A_TARGET, B_WATCH.target(), SUPPLIER_WATCH.target(), ENERGY.target(), new SectorTarget("fixture", "v2", ENERGY.target().taxon())), enabled);
         var configured = new ArrayList<>(readers);
-        configured.add(new EventEvidence.Memory(NEWS, PUBLICATION, rights(NEWS, null), policies(), f.news));
+        configured.add(newsReader(recipient));
         return new ConsumerExchange(SETTINGS, policy, new ConsumerFixture(news, scopes, monitoring, configured, context, availability),
                 f.planner(), f.engine(), grants);
     }
