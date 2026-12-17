@@ -79,3 +79,7 @@ The [internal event read](../architecture/lld/event-interpretation.md) evaluates
 ## Phase 4.2A-R.1 comparison and identity adjudication
 
 An event can have a native fallback identity at one cutoff and a confirmed canonical identity at a later cutoff. Each cutoff is independently qualified under current rights, retention, source order and the adjudication proof's own availability. A prior fallback view remains immutable. A later comparison can associate it with the canonical view by verified native subjects. An unknown or expired prior view yields an unavailable comparison. Lifecycle, unresolved dispute state and an information transition are independent. [Event interpretation contract](../architecture/lld/event-interpretation.md#identity-lifecycle-and-reconciliation).
+
+## Phase 4.2B pre-release expectations and vintages
+
+The [synthetic surprise evaluator](../architecture/lld/surprise.md) uses a cutoff at the earliest plausible actual publication bound. An expectation's edition publication, source availability, first-known, receipt, and qualifying system visibility must precede that bound. A same-time tie needs authoritative comparable earlier ordering. Date-only and overlapping uncertain clocks cannot substitute for it. The journal research read exposes the existing visibility witness after current retention and entitlement checks. A later revision leaves the eligible earlier actual and earlier expectation view reproducible.

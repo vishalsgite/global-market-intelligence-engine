@@ -60,3 +60,7 @@ Resolve facts by field and jurisdiction (issuing authority for its decision, lic
 The [event interpretation contract](event-interpretation.md) records the implemented synthetic representation of canonical identity, separately proven relationships, revision-aware snapshots, lifecycle axes, field-scoped conflict handling, novelty, qualitative relevance and evidence-backed hypotheses. The broader continuous state, expectation/surprise, reaction, impact and downstream design above remains prospective.
 
 Phase 4.2A-R.1 separates evidence revision, identity adjudication and assessment comparison. Complete eligible native ancestry carries canonical binding through later editions. Comparison can reference multiple historical fallback identities without changing their historical views. Continued withdrawal or unresolved conflict is an evidence state; novelty requires a transition. [Independent finding and verification ledger](../../status/phase-4.2a-r.1.md).
+
+## Phase 4.2B synthetic surprise slice
+
+The [release and surprise contract](surprise.md) implements Cases A, B and C with exact synthetic data and current evidence gates. It separates prior change, initial release surprise and revision-specific arithmetic. The broader expectation sourcing, calibrated scale, response observation and predictive-effect proposals above remain independently gated.

@@ -70,3 +70,7 @@ Entered from independently accepted `a8b63471e4a3a9a3808d43d3ad198fa43a53e295` u
 ## Phase 4.2A-R.1 canonical continuity and novelty
 
 The exact three-case reproduction reported three failures at the reviewed baseline and three passes after remediation, under **GMIE-4.2A-IR-001**. Final complete isolated PostgreSQL verification passed **230 tests with zero failures, errors or skips**, including all 216 prior cases, 12 added offline cases and two added PostgreSQL cases. Total PostgreSQL integration cases: 35. The [26-scenario execution ledger](../status/phase-4.2a-r.1.md) records the commands, fixture and evidence for revision ancestry, cutoff-controlled identity matching, transition-based novelty and retention.
+
+## Phase 4.2B point-in-time expectations and surprise
+
+Entry acceptance **GMIE-4.2A-R.1-IR-001** identified `b83cb1f61bd181aa47b72f7e317feadc8e71c538`. Final isolated PostgreSQL verification passed **251 tests with zero failures, errors or skips**, including all 230 baseline cases, 19 added offline cases and two added PostgreSQL cases. Total PostgreSQL cases: 37. The [38-scenario ledger](../status/phase-4.2b.md) records release matching, temporal gates, revisions, committed visibility, retention cleanup and the unqualified expectation/empirical boundaries.

@@ -36,3 +36,7 @@ Store run manifest with as-of algorithm, approved dataset digests where permitte
 ## Phase 4.2A interpretation prerequisites
 
 The [synthetic engine](../architecture/lld/event-interpretation.md) records a scoped event identity, distinct comparable claims and observed availability. Its role is deterministic interpretation and explicitly qualified economic-channel hypotheses. It supplies no observed market response, surprise, absorption decision, directional estimate or empirical measure of negligible effect. A study still needs lawful, eligible point-in-time inputs, historical constituent exposure, properly timed expectations where applicable, domestic controls and chronological validation.
+
+## Phase 4.2B synthetic arithmetic and scale research
+
+The [surprise evaluator](../architecture/lld/surprise.md) implements separate actual, prior, expected and revision-targeted fixture inputs. An expectation must qualify before the earliest plausible actual-release time with distinct publication and system-availability evidence. An eventual standardized measure must specify either a lawful versioned historical matched-error scale or a documented survey dispersion statistic. Those answer different questions and require separate validation of units, timing, sample coverage and temporal splits. Synthetic sign proves the arithmetic only. Impact calibration, conditional regime research, actual market absorption and option behavior remain separate studies.

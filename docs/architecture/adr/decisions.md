@@ -82,3 +82,7 @@ ADR-007, ADR-008 and ADR-009 now have a fixture-only implementation under owner 
 ## Phase 4.2A-R.1 verified ancestry and comparison identity
 
 **GMIE-4.2A-IR-001** reproduced three findings at `8cd681cd8d42fc06bc1cbaeeb22fc13587a6b979`. ADR-007 and ADR-009 retain the existing authorized journal retention boundary. ADR-008 uses an authorized chain summary for canonical identity across multiple editions and links prior fallback views by verified native subjects. ADR-010 keeps adjudication and persistent lifecycle conditions distinct from new economic information. Event evidence revision v2 and framed assessment IDs carry separate meanings. [Remediation evidence](../../status/phase-4.2a-r.1.md).
+
+## Phase 4.2B pre-release expectation matching
+
+**GMIE-4.2A-R.1-IR-001** accepted the entry commit `b83cb1f61bd181aa47b72f7e317feadc8e71c538`. ADR-007 gates each actual and expectation by independent current rights. ADR-008 applies source clock, native revision, and release-specific as-of checks. ADR-009 supplies the existing committed journal visibility and retention boundary. ADR-010 limits output to exact invented arithmetic and numerical sign. Real expectations, qualified scales, market responses and prediction remain unverified. [Phase contract](../lld/surprise.md).

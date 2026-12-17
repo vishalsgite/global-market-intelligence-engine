@@ -35,7 +35,7 @@ public final class FixtureJournal {
         QUALIFIED, DUPLICATE, REPRINT, CORRECTION, WITHDRAWAL, CONFLICT, WITHHELD, RETENTION_PROHIBITED, UNAUTHORIZED, INVALID
     }
     public enum Progress { ADVANCED, UNRESOLVED, STALE_WRITER, INVALID_PROGRESS, UNAUTHORIZED }
-    public enum QueryStatus { ELIGIBLE, WITHHELD, NOT_FOUND, UNAUTHORIZED }
+    public enum QueryStatus { ELIGIBLE, WITHHELD, NOT_FOUND, UNAUTHORIZED, EXPIRED }
     public record Disposition(Outcome outcome, Optional<RevisionRules.Status> revision,
             Optional<Observation.Quality> quality, Optional<Observation.Coverage> coverage) {
         boolean resolved() {
@@ -49,12 +49,14 @@ public final class FixtureJournal {
         public BatchResult { dispositions = List.copyOf(dispositions); }
     }
     public record View(QueryStatus status, Optional<Observation> observation, Optional<Eligibility.Decision> decision) { }
+    public record ResearchView(QueryStatus status, Optional<Observation> observation, Optional<Eligibility.Decision> decision,
+            Optional<Instant> journalVisibleAt) { }
 
     enum Boundary { AFTER_JOURNAL, BEFORE_CHECKPOINT, AFTER_COMMIT_BEFORE_VISIBILITY, BETWEEN_OUTPUT_AND_OUTBOX }
     @FunctionalInterface
     interface Fault { void at(Boundary boundary); }
     private record Entry(Disposition disposition, long id, Instant expires) { }
-    record Stored(long id, QualifiedRevision revision, Instant expires) { }
+    record Stored(long id, QualifiedRevision revision, Instant expires, Optional<Instant> journalVisibleAt) { }
     record Selection(QueryStatus status, Stored stored, Eligibility.Decision decision) { }
 
     private final FixtureDatabase.Session database;
@@ -301,7 +303,7 @@ public final class FixtureJournal {
     }
 
     /** Internal research read. A verified withdrawal carries its immutable claim and no value. */
-    public View researchEvidenceAsOf(Policy policy, AsOf query, Optional<Observation.Role> role) {
+    public ResearchView researchEvidenceAsOf(Policy policy, AsOf query, Optional<Observation.Role> role) {
         var selection = database.read(connection -> {
             var derive = policy.scope(Operation.DERIVE, Destination.IN_MEMORY);
             if (!policy.rights().evaluate(Entitlement.Request.withoutRetention(derive)).allowed()) {
@@ -322,7 +324,8 @@ public final class FixtureJournal {
         var evidence = Optional.ofNullable(selection.stored()).map(row -> row.revision().observation())
                 .map(fact -> role.filter(requested -> requested != fact.role())
                         .map(requested -> MarketContext.view(fact, requested)).orElse(fact));
-        return new View(selection.status(), evidence, Optional.ofNullable(selection.decision()));
+        return new ResearchView(selection.status(), evidence, Optional.ofNullable(selection.decision()),
+                Optional.ofNullable(selection.stored()).flatMap(Stored::journalVisibleAt));
     }
 
     Selection select(Connection connection, Policy policy, AsOf query) throws SQLException {
@@ -334,7 +337,10 @@ public final class FixtureJournal {
         if (!canRead(policy) || !retentionActive(connection, policy)) {
             return new Selection(QueryStatus.UNAUTHORIZED, null, null);
         }
-        if (subjectExpired(connection, query.subject().key()) || crossCategory(connection, policy, query.subject().key(), query.cut())) {
+        if (subjectExpired(connection, query.subject().key())) {
+            return new Selection(includeWithdrawal ? QueryStatus.EXPIRED : QueryStatus.WITHHELD, null, null);
+        }
+        if (crossCategory(connection, policy, query.subject().key(), query.cut())) {
             return new Selection(QueryStatus.WITHHELD, null, null);
         }
         var rows = load(connection, policy, query.subject().key(), query.cut().decisionAt());
@@ -378,7 +384,7 @@ public final class FixtureJournal {
             }
         }
         if (subjectExpired(connection, query.subject().key())) {
-            return new Selection(QueryStatus.WITHHELD, null, null);
+            return new Selection(includeWithdrawal ? QueryStatus.EXPIRED : QueryStatus.WITHHELD, null, null);
         }
         return accepted == null ? new Selection(QueryStatus.WITHHELD, null, rejection) : accepted;
     }
@@ -468,7 +474,8 @@ public final class FixtureJournal {
                     if (qualified.isEmpty() || !qualified.orElseThrow().assertionFingerprint().equals(result.getString(3))) {
                         return null;
                     }
-                    rows.add(new Stored(result.getLong(1), qualified.orElseThrow(), FixtureRetention.instant(result.getBigDecimal(4))));
+                    rows.add(new Stored(result.getLong(1), qualified.orElseThrow(), FixtureRetention.instant(result.getBigDecimal(4)),
+                            Optional.ofNullable(witness).map(FixtureRetention::instant)));
                 }
             }
             return rows;

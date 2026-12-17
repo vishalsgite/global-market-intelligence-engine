@@ -65,3 +65,7 @@ The [offline contracts](../architecture/lld/indian-publication-contracts.md) nei
 The [instrument dossier](upstox.md#phase-41c0-global-instrument-qualification) separates exact documented keys from display labels, generic endpoint parameters from global product claims, and contractual permission from observed account access. Start any separately authorized Upstox qualification with a single identified key. Establish economic basis, origin, currency, scale, calendar, source timestamp, entitlements and historical corrections first. Global refresh categories are product documentation. No instrument coverage or latency was measured.
 
 The [FRED and ALFRED dossier](fred.md#phase-41c0-restrictions-and-candidate-roles) lists possible future research context. Both remain blocked. No alternate surface is approved. [Phase verification and gates](../status/phase-4.1c.0.md).
+
+## Phase 4.2B expectations coverage
+
+The synthetic evaluator consumes no real expectation dataset. Existing release calendars and official actuals do not supply qualified pre-announcement consensus. Forecasts from individual authors, true survey aggregates, market-implied inputs and research proxies require independent coverage, provenance, scope and rights verification before they can become real inputs. Approved provider scope and the FRED/ALFRED and NSE restrictions are preserved. [Interpretation boundary](../architecture/lld/surprise.md).

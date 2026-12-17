@@ -61,3 +61,7 @@ The synthetic event slice entered under **GMIE-4.1C.0-R.1-IR-001**. See the [exe
 ## Phase 4.2A-R.1 independent re-review gate
 
 The [remediation ledger](../status/phase-4.2a-r.1.md) records canonical continuity, cutoff-controlled identity adjudication, transition novelty and unchanged storage boundaries. Independent re-review under **GMIE-4.2A-IR-001** and separate owner authorization remain prerequisites for Phase 4.2B.
+
+## Phase 4.2B implementation review gate
+
+The synthetic actual-versus-expectation evaluator entered under independent acceptance **GMIE-4.2A-R.1-IR-001**. See the [implementation and verification report](../status/phase-4.2b.md). Phase 4.2C, empirical research, real provider acquisition and downstream integration each remain subject to independent acceptance and separate owner authorization.

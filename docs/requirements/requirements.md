@@ -43,3 +43,7 @@ The [4.1D evidence ledger](../status/phase-4.1d.md) maps R02, R07 and R10 to exa
 ## Phase 4.2A trace
 
 R03, R04 and R05 use preserved market and release metadata, versioned event fields, explicit scope and eligible exposure. R06 has bounded fixture-only identity, reconciliation, novelty and qualitative relevance. R07 and R10 are covered by independent authorization, session/cut evidence, tombstone visibility, journal expiry and replay tests. Predictive value, expectation verification, exposure authority, transport and empirical assessment require subsequent authorization. [Scenario ledger and executed verification](../status/phase-4.2a.md).
+
+## Phase 4.2B trace
+
+R02 and R10 retain exact entitlement, expiry and isolated-storage gates. R04 and R06 now cover synthetic source-verified actual, comparable previous, independent expectation and exact surprise arithmetic with an explicitly unavailable empirical result. R07 covers original/revised cutoffs, versioned outcome identities and conservative publication, receipt and durable visibility. [38-scenario ledger and verification](../status/phase-4.2b.md).

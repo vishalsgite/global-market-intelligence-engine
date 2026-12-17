@@ -71,3 +71,7 @@ The verifier provisions roles and marker, runs Maven and removes only its own la
 ## Phase 4.2A fixture interpretation policy
 
 `EventEngine` accepts the existing validated NIFTY forecast minutes and research windows, plus a bounded caller-supplied immutable synthetic manifest. It creates no Spring properties, environment switches or provider permissions. Each source requires exact synthetic RESEARCH and DERIVE grants, fingerprint rights, and per-role grants for native v2 when applicable. Reserved `event-memory-*` datasets are fixture-only and cannot be used with the journal policy. [Policy and source boundaries](../architecture/lld/event-interpretation.md#input-and-authority).
+
+## Phase 4.2B synthetic surprise policy
+
+Caller-supplied bounded manifests bind exact source editions to release-series definitions, expected edition targets, configured clock precision and maximum expectation age. The existing configured forecast minutes and research windows apply. No new Spring settings, dependencies, environment switches, provider credentials or production use grants are added. [Policy details](../architecture/lld/surprise.md).

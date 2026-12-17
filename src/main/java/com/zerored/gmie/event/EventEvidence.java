@@ -21,6 +21,7 @@ import com.zerored.gmie.storage.FixtureJournal;
 import com.zerored.gmie.storage.JournalRequest;
 import com.zerored.gmie.temporal.TemporalEvidence;
 import com.zerored.gmie.temporal.TemporalEvidence.Cut;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -31,7 +32,7 @@ import java.util.Optional;
 public abstract sealed class EventEvidence permits EventEvidence.Memory, EventEvidence.Journal {
     public enum Status {
         AVAILABLE, WITHDRAWAL, MISSING, UNAUTHORIZED, TEMPORAL, STALE, SUPERSEDED, OTHER_EDITION, UNRESOLVED, INCOMPATIBLE,
-        IDENTITY_CONFLICT
+        IDENTITY_CONFLICT, EXPIRED
     }
 
     public record Key(DatasetId dataset, Category category) { }
@@ -52,10 +53,10 @@ public abstract sealed class EventEvidence permits EventEvidence.Memory, EventEv
     public record GrantWitness(Operation operation, String artifact, String grant, int revision, java.time.Instant expiresAt) { }
 
     record Read(Status status, Optional<Observation> observation, List<GrantWitness> grants,
-            List<Eligibility.Edition> lineage, boolean knownLater) {
+            List<Eligibility.Edition> lineage, boolean knownLater, Optional<Instant> journalVisibleAt) {
         static Read blocked(Status status) { return blocked(status, false); }
         static Read blocked(Status status, boolean knownLater) {
-            return new Read(status, Optional.empty(), List.of(), List.of(), knownLater);
+            return new Read(status, Optional.empty(), List.of(), List.of(), knownLater, Optional.empty());
         }
     }
 
@@ -99,7 +100,7 @@ public abstract sealed class EventEvidence permits EventEvidence.Memory, EventEv
                 || permitted(MarketContext.scope(scope, role), cut));
     }
 
-    final Read supported(Observation fact, Cut cut, List<Eligibility.Edition> lineage) {
+    final Read supported(Observation fact, Cut cut, List<Eligibility.Edition> lineage, Optional<Instant> journalVisibleAt) {
         if (lineage.isEmpty() || !lineage.getLast().reference().equals(fact.claim().revision())) {
             return Read.blocked(Status.UNRESOLVED);
         }
@@ -122,7 +123,7 @@ public abstract sealed class EventEvidence permits EventEvidence.Memory, EventEv
             }
         }
         var status = fact.claim().change() == Observation.Change.WITHDRAWAL ? Status.WITHDRAWAL : Status.AVAILABLE;
-        return new Read(status, Optional.of(fact), List.copyOf(witnesses), lineage, false);
+        return new Read(status, Optional.of(fact), List.copyOf(witnesses), lineage, false, journalVisibleAt);
     }
 
     public static final class Memory extends EventEvidence {
@@ -200,7 +201,7 @@ public abstract sealed class EventEvidence permits EventEvidence.Memory, EventEv
             if (ambiguousDelivery) {
                 return Read.blocked(Status.UNRESOLVED);
             }
-            return accepted == null ? Read.blocked(rejected, evaluated && onlyKnownLater) : supported(accepted, cut, lineage);
+            return accepted == null ? Read.blocked(rejected, evaluated && onlyKnownLater) : supported(accepted, cut, lineage, Optional.empty());
         }
 
         private static java.time.Instant availability(Observation fact) {
@@ -228,6 +229,7 @@ public abstract sealed class EventEvidence permits EventEvidence.Memory, EventEv
                 return Read.blocked(switch (view.status()) {
                     case NOT_FOUND -> Status.MISSING;
                     case UNAUTHORIZED -> Status.UNAUTHORIZED;
+                    case EXPIRED -> Status.EXPIRED;
                     default -> view.decision().map(EventEvidence::status).orElse(Status.UNRESOLVED);
                 });
             }
@@ -236,7 +238,7 @@ public abstract sealed class EventEvidence permits EventEvidence.Memory, EventEv
                 return Read.blocked(fact.claim().predecessor().filter(pointer.revision()::equals).isPresent()
                         ? Status.SUPERSEDED : Status.OTHER_EDITION);
             }
-            return supported(fact, cut, view.decision().orElseThrow().lineage());
+            return supported(fact, cut, view.decision().orElseThrow().lineage(), view.journalVisibleAt());
         }
     }
 

@@ -26,3 +26,5 @@
 - Implemented Phase 4.2A synthetic event classification, native and canonical identity, cutoff-aware lifecycle, evidence reconciliation, novelty, qualitative NIFTY relevance and channel hypotheses. Verified the isolated journal boundary without schema or provider activation changes.
 
 - Remediated independent Phase 4.2A findings on canonical identity across verified native ancestry, late identity confirmation and persistent withdrawal or conflict novelty. Added explicit comparison coverage, separate assessment IDs and isolated PostgreSQL restart/expiry tests.
+
+- Implemented Phase 4.2B synthetic release-series matching, exact raw surprise, distinct prior and revision calculations, and cutoff-qualified independent expectations. Added isolated journal visibility, authorization, expiry and replay tests without schema changes.
