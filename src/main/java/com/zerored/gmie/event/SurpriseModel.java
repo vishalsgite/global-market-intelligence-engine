@@ -31,7 +31,7 @@ public final class SurpriseModel {
     public enum Case { A_MATCHED, B_ACTUAL_ONLY, C_ACTUAL_UNAVAILABLE }
     public enum Reason {
         AVAILABLE, MISSING, UNAUTHORIZED, CONFLICT, AMBIGUOUS, INCOMPATIBLE, UNPROVEN_TIME, AFTER_RELEASE,
-        LATE_SYSTEM_KNOWLEDGE, RETROSPECTIVE, STALE, WITHDRAWN, EXPIRED, NOT_APPLICABLE, SUPPORT_CHANGED
+        LATE_SYSTEM_KNOWLEDGE, RETROSPECTIVE, STALE, WITHDRAWN, EXPIRED, NOT_APPLICABLE, SUPPORT_CHANGED, RELEASE_CLOCK_CONFLICT
     }
     public enum Sign { ABOVE, INLINE, BELOW }
     public enum DifferenceKind { INITIAL_SURPRISE, REVISION_SURPRISE, REVISION_MAGNITUDE, ACTUAL_VS_PRIOR }
@@ -159,8 +159,11 @@ public final class SurpriseModel {
 
     public record Actual(Key release, Stage stage, Observation.Change change, BigDecimal value, RevisionRef edition,
             Optional<RevisionRef> predecessor, String assertion, String eventId, String eventRevision,
-            Optional<Id> document, TemporalEvidence clocks, Stamp published, Cut eligibleAt, Observation.Coverage coverage,
-            List<RevisionRef> lineage, List<GrantWitness> grants) { }
+            Optional<Id> document, TemporalEvidence clocks, ReleaseClock.Decision releaseTiming, Cut eligibleAt, Observation.Coverage coverage,
+            List<RevisionRef> lineage, List<GrantWitness> grants) {
+        /** A qualified public witness when timing is available. See releaseTiming for unavailable states. */
+        public Stamp published() { return releaseTiming.witness().orElseThrow(); }
+    }
 
     public record Expected(Expectation declaration, BigDecimal nativeValue, BigDecimal matchedValue, String assertion, Optional<Id> document,
             TemporalEvidence clocks, Cut preReleaseCut, Optional<Instant> journalVisibleAt, Observation.Coverage coverage, List<GrantWitness> grants) { }

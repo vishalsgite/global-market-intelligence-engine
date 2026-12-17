@@ -1350,6 +1350,124 @@ class FixturePostgresTest {
         assertTrue(reopened.asOf(forecasts.policy(), forecasts.query(earlyPayload, latest)).observation().isPresent());
     }
 
+    @Test
+    void surpriseJournalPreservesOriginalAndRevisionPublicationBoundariesAfterRestart() {
+        var actuals = new Fixture("surprise-causality-actual");
+        var forecasts = new Fixture("surprise-causality-survey", new ProviderId(Family.SYNTHETIC, "causality-fixture-survey"));
+        var start = forecasts.clock.instant();
+        forecasts.clock.move(start.plusSeconds(96));
+        var lateInitial = changeValue(forecasts.original("late-initial"), "5.50");
+        lateInitial = withClock(lateInitial, Field.SOURCE_PUBLICATION, start.plusSeconds(94));
+        assertEquals(QUALIFIED, forecasts.journal.append(forecasts.policy(), lateInitial).outcome());
+        actuals.clock.move(start.plusSeconds(104));
+        var first = changeValue(actuals.original("clock-tested-output"), "5.00");
+        first = withClock(first, Field.SOURCE_PUBLICATION, start.plusSeconds(90));
+        first = withClock(first, Field.ACTUAL_RELEASE, start.plusSeconds(100));
+        assertEquals(QUALIFIED, actuals.journal.append(actuals.policy(), first).outcome());
+
+        forecasts.clock.move(start.plusSeconds(146));
+        var lateRevision = changeValue(forecasts.original("late-revision"), "5.10");
+        lateRevision = withClock(lateRevision, Field.SOURCE_PUBLICATION, start.plusSeconds(144));
+        assertEquals(QUALIFIED, forecasts.journal.append(forecasts.policy(), lateRevision).outcome());
+        actuals.clock.move(start.plusSeconds(154));
+        var correction = changeValue(actuals.revision(first, "corrected", Observation.Change.CORRECTION, first.claim().revision()), "5.20");
+        correction = withClock(correction, Field.SOURCE_PUBLICATION, start.plusSeconds(140));
+        correction = withClock(correction, Field.SOURCE_REVISION, start.plusSeconds(150));
+        correction = withClock(correction, Field.ACTUAL_RELEASE, start.plusSeconds(100));
+        assertEquals(CORRECTION, actuals.journal.append(actuals.policy(), correction).outcome());
+
+        var initialCut = start.plusSeconds(125);
+        var latest = start.plusSeconds(170);
+        actuals.clock.move(latest);
+        forecasts.clock.move(latest);
+        var key = journalSurpriseKey(first);
+        var actualFacts = List.of(first, correction);
+        var expectations = List.of(journalExpectation(lateInitial, key, Optional.empty()),
+                journalExpectation(lateRevision, key, Optional.of(correction.claim().revision())));
+        var priorRequest = journalSurpriseRequest(key, actuals, first, initialCut, Optional.empty());
+        var currentRequest = journalSurpriseRequest(key, actuals, first, latest, Optional.of(initialCut));
+        var engine = journalSurpriseEngine(actuals.journal, actuals.policy(), forecasts.policy(), key, actualFacts, expectations);
+        var before = engine.evaluate(priorRequest);
+        var after = engine.evaluate(currentRequest);
+        assertEquals(SurpriseModel.Case.B_ACTUAL_ONLY, before.outcome());
+        assertEquals(SurpriseModel.Reason.AFTER_RELEASE, before.initialSurprise().reason());
+        assertEquals(first.claim().revision(), before.actual().value().orElseThrow().edition());
+        assertEquals(SurpriseModel.Case.B_ACTUAL_ONLY, after.outcome());
+        assertEquals(SurpriseModel.Reason.AFTER_RELEASE, after.revisionSurprise().reason());
+        assertEquals(new BigDecimal("0.20"), after.revisionMagnitude().value().orElseThrow().value());
+        assertEquals(start.plusSeconds(90), before.actual().value().orElseThrow().published().bounds().orElseThrow().earliest());
+        assertEquals(start.plusSeconds(140), after.actual().value().orElseThrow().published().bounds().orElseThrow().earliest());
+
+        var restarted = new FixtureJournal(FixtureDatabase.activate(configuration), actuals.clock);
+        var rebuilt = journalSurpriseEngine(restarted, actuals.policy(), forecasts.policy(), key, actualFacts, expectations);
+        assertEquals(before, rebuilt.evaluate(priorRequest));
+        assertEquals(after, rebuilt.evaluate(currentRequest));
+        assertEquals(first, restarted.asOf(actuals.policy(), actuals.query(first, initialCut)).observation().orElseThrow());
+        assertEquals(correction, restarted.asOf(actuals.policy(), actuals.query(first, latest)).observation().orElseThrow());
+    }
+
+    @Test
+    void surpriseJournalRejectsManifestPopulationContradictingNativeCpiAfterRestart() {
+        var actuals = new Fixture("surprise-native-cpi");
+        var forecasts = new Fixture("surprise-native-cpi-survey", new ProviderId(Family.SYNTHETIC, "native-cpi-fixture-survey"));
+        var cpiPolicy = offlineMappingPolicy(actuals, MospiCpiOfflineMapper.SCHEMA);
+        var forecast = changeValue(forecasts.original("statistical-forecast"), "5.50");
+        assertEquals(QUALIFIED, forecasts.journal.append(forecasts.policy(), forecast).outcome());
+        actuals.clock.move(forecasts.clock.instant().plusSeconds(12));
+        var first = new MospiCpiOfflineMapper(cpiPolicy.dataset(), Set.of(2024)).map(new MospiCpiOfflineMapper.ExtractedRelease(
+                offlinePublication(actuals, cpiPolicy, "fixture-combined-cpi"),
+                new MospiCpiOfflineMapper.ExtractedRow(java.time.YearMonth.of(2025, 1), MospiCpiOfflineMapper.Population.COMBINED, 2024,
+                        MospiCpiOfflineMapper.Stage.PROVISIONAL, MospiCpiOfflineMapper.SeriesBasis.AS_PUBLISHED,
+                        new OfflineEconomicRelease.Edition("first", Observation.Change.ORIGINAL, Optional.empty()),
+                        Optional.empty(), Optional.of(new OfflineEconomicRelease.DecimalField("5.00", Observation.Unit.PERCENT))),
+                Optional.empty())).observations().getFirst();
+        assertEquals(QUALIFIED, actuals.journal.append(cpiPolicy, first).outcome());
+        assertEquals(DUPLICATE, actuals.journal.append(cpiPolicy, first).outcome());
+        var at = actuals.advance();
+        forecasts.clock.move(at);
+        var period = LocalDate.of(2025, 1, 1);
+        var nativeSeries = ((Observation.EconomicValue) first.value().orElseThrow()).series();
+        var coords = new EventModel.Coordinates("fixture-cpi-authority", "IN", "headline", EventTaxonomy.Kind.CPI_RELEASE,
+                "fixture-combined-cpi", "headline", Optional.of(period));
+        var base = new EventModel.Definition(coords, EventTaxonomy.Field.INFLATION, "headline-yoy", EventTaxonomy.Stage.PROVISIONAL,
+                Optional.of(new EventModel.Measurement(nativeSeries, Optional.of(period), "all-india", "as-published",
+                        Optional.of(2024), Observation.Unit.PERCENT)), Optional.empty(), EventModel.Scope.INDIA_WIDE, Optional.empty(), List.of());
+        var restarted = new FixtureJournal(FixtureDatabase.activate(configuration), actuals.clock);
+        for (var population : List.of("combined", "rural")) {
+            var series = new ReleaseSeries.Definition(nativeSeries, base.field(), base.component(), "headline-cpi-yoy",
+                    "all-india", population, Optional.empty(), ReleaseSeries.Unit.PERCENT_LEVEL, Optional.of(2024),
+                    ReleaseSeries.Adjustment.UNADJUSTED, ReleaseSeries.Frequency.MONTHLY, "as-published", "fixture-cpi-method");
+            var key = new ReleaseSeries.Key(coords, period, series);
+            var expectation = new SurpriseModel.Expectation(eventPointer(forecast),
+                    new SurpriseModel.Target(key, EventTaxonomy.Stage.PROVISIONAL, Optional.empty()),
+                    "invented-series", ReleaseSeries.Unit.PERCENT_LEVEL, SurpriseModel.ExpectationKind.INDIVIDUAL,
+                    "independent-fixture-publication", Optional.empty(), SurpriseModel.Acquisition.CONTEMPORANEOUS_FIXTURE);
+            var request = journalSurpriseRequest(key, actuals, first, at, Optional.empty());
+            var before = journalSurpriseEngine(actuals.journal, cpiPolicy, forecasts.policy(), key, List.of(first),
+                    List.of(expectation), base).evaluate(request);
+            var after = journalSurpriseEngine(restarted, cpiPolicy, forecasts.policy(), key, List.of(first),
+                    List.of(expectation), base).evaluate(request);
+            assertEquals(before, after);
+            if (population.equals("combined")) {
+                assertEquals(SurpriseModel.Case.A_MATCHED, after.outcome());
+                assertEquals(new BigDecimal("-0.50"), after.initialSurprise().value().orElseThrow().difference().value());
+            } else {
+                assertEquals(SurpriseModel.Case.C_ACTUAL_UNAVAILABLE, after.outcome());
+                assertEquals(SurpriseModel.Reason.INCOMPATIBLE, after.actual().reason());
+                assertTrue(after.initialSurprise().value().isEmpty());
+            }
+        }
+        assertEquals(first, restarted.asOf(cpiPolicy, actuals.query(first, at)).observation().orElseThrow());
+    }
+
+    private static Observation withClock(Observation fact, Field field, Instant at) {
+        var clocks = new EnumMap<Field, Stamp>(fact.temporal().clocks());
+        clocks.put(field, Stamp.exact(at, Origin.SYNTHETIC, "invented-edition-clock"));
+        return new Observation(fact.claim(), fact.category(), fact.role(), fact.value(),
+                new TemporalEvidence(clocks, fact.temporal().valid(), fact.temporal().effective()),
+                fact.provenance(), fact.quality(), fact.coverage());
+    }
+
     private static Observation changeValue(Observation observation, String amount) {
         var value = (Observation.EconomicValue) observation.value().orElseThrow();
         return new Observation(observation.claim(), observation.category(), observation.role(),
@@ -1376,7 +1494,12 @@ class FixturePostgresTest {
 
     private static SurpriseEngine journalSurpriseEngine(FixtureJournal journal, Policy actualPolicy, Policy expectationPolicy,
             ReleaseSeries.Key key, List<Observation> actuals, List<SurpriseModel.Expectation> expectations) {
-        var base = journalEventDefinition(actuals.getFirst());
+        return journalSurpriseEngine(journal, actualPolicy, expectationPolicy, key, actuals, expectations,
+                journalEventDefinition(actuals.getFirst()));
+    }
+
+    private static SurpriseEngine journalSurpriseEngine(FixtureJournal journal, Policy actualPolicy, Policy expectationPolicy,
+            ReleaseSeries.Key key, List<Observation> actuals, List<SurpriseModel.Expectation> expectations, EventModel.Definition base) {
         var classifications = new java.util.HashMap<Observation.RevisionRef, EventModel.Definition>();
         var keys = new java.util.HashMap<Observation.RevisionRef, ReleaseSeries.Key>();
         actuals.forEach(fact -> {

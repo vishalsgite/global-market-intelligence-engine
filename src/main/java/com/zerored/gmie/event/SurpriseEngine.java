@@ -14,7 +14,6 @@ import com.zerored.gmie.event.SurpriseModel.*;
 import com.zerored.gmie.temporal.TemporalEvidence;
 import com.zerored.gmie.temporal.TemporalEvidence.Cut;
 import com.zerored.gmie.temporal.TemporalEvidence.Field;
-import com.zerored.gmie.temporal.TemporalEvidence.Stamp;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -55,8 +54,9 @@ public final class SurpriseEngine {
         var revisionSurprise = Result.<Surprise>withheld(Reason.NOT_APPLICABLE);
         if (actual.value().filter(value -> corrected(value.change())).isPresent()) {
             var revised = actual.value().orElseThrow();
-            var earlierCut = preRelease(revised);
-            var earlier = actual(request.release(), run.eventsAt(earlierCut));
+            var earlier = revised.releaseTiming().before(revised.eligibleAt())
+                    .map(cut -> actual(request.release(), run.eventsAt(cut)))
+                    .orElseGet(() -> Result.withheld(revised.releaseTiming().reason()));
             predecessor = earlier.eligible() && !earlier.value().map(Actual::edition).equals(revised.predecessor())
                     ? Result.withheld(Reason.INCOMPATIBLE) : earlier;
             if (predecessor.eligible()) {
@@ -90,7 +90,6 @@ public final class SurpriseEngine {
         if (!corrected(head.change())) return current;
         if (request.originalCut().isEmpty()) return Result.withheld(Reason.MISSING);
         var cut = request.originalCut().orElseThrow();
-        if (cut.decisionAt().isAfter(preRelease(head).decisionAt())) return Result.withheld(Reason.UNPROVEN_TIME);
         var candidate = onlyOriginal(actual(request.release(), run.eventsAt(cut)));
         if (candidate.value().filter(value -> !head.lineage().contains(value.edition())).isPresent()) {
             return Result.withheld(Reason.INCOMPATIBLE);
@@ -120,12 +119,14 @@ public final class SurpriseEngine {
         }
         var previous = asKnown.value().orElseThrow();
         var current = actual.value().orElseThrow();
-        var preInitial = preRelease(initial.value().orElse(current));
+        var preInitial = initial.value().flatMap(value -> value.releaseTiming().before(value.eligibleAt()));
         Result<Difference> change;
-        if (!initial.eligible() || prior.knownCut().decisionAt().isAfter(preInitial.decisionAt())
-                || !TemporalEvidence.check(Field.SOURCE_PUBLICATION, previous.published(), preInitial,
-                        policy.maximumReleaseClockWidth()).eligible()
-                || !eligibleBefore(previous.clocks(), preInitial)) {
+        if (preInitial.isEmpty()) {
+            change = Result.withheld(initial.value().map(value -> value.releaseTiming().reason()).orElse(initial.reason()));
+        } else if (previous.releaseTiming().witness().isEmpty()) {
+            change = Result.withheld(previous.releaseTiming().reason());
+        } else if (prior.knownCut().decisionAt().isAfter(preInitial.orElseThrow().decisionAt())
+                || !earlierSupport(previous, preInitial.orElseThrow())) {
             change = Result.withheld(Reason.UNPROVEN_TIME);
         } else if (previous.stage() != current.stage()) {
             change = Result.withheld(Reason.INCOMPATIBLE);
@@ -134,6 +135,12 @@ public final class SurpriseEngine {
                     DifferenceKind.ACTUAL_VS_PRIOR));
         }
         return new PriorValues(first, asKnown, latest, change);
+    }
+
+    private boolean earlierSupport(Actual prior, Cut boundary) {
+        return prior.releaseTiming().witness().filter(stamp -> TemporalEvidence.check(Field.SOURCE_PUBLICATION,
+                stamp, boundary, policy.maximumReleaseClockWidth()).eligible()).isPresent()
+                && eligibleBefore(prior.clocks(), boundary);
     }
 
     private static Result<Actual> revisedPrior(Result<Actual> asKnown, Result<Actual> original, Result<Actual> latest) {
@@ -170,19 +177,18 @@ public final class SurpriseEngine {
                 if (!key.equals(policy.actualDefinitions().get(contributor.revision()))
                         || component.measurement().filter(value -> key.series().matches(value, key.period())).isEmpty()
                         || !numericStage(component.stage())
-                        || !(contributor.evidence().value().orElse(null) instanceof Observation.EconomicValue value)) {
+                        || !(contributor.evidence().value().orElse(null) instanceof Observation.EconomicValue value)
+                        || !NativeReleaseSeries.matches(key, component.stage(), contributor.evidence(), value)
+                        || contributor.verifiedLineage().stream().anyMatch(edition ->
+                                !key.equals(policy.actualDefinitions().get(edition.reference())))) {
                     reason = Reason.INCOMPATIBLE;
                     continue;
                 }
                 var evidence = contributor.evidence();
-                var published = releaseClock(evidence);
-                if (published.isEmpty() || !bounded(published.orElseThrow())) {
-                    reason = Reason.UNPROVEN_TIME;
-                    continue;
-                }
+                var releaseTiming = ReleaseClock.adjudicate(evidence, policy.maximumReleaseClockWidth());
                 actuals.add(new Actual(key, component.stage(), evidence.claim().change(), value.value(), contributor.revision(),
                         evidence.claim().predecessor(), contributor.verifiedLineage().getLast().assertionFingerprint(), event.id(),
-                        event.revision(), contributor.document(), evidence.temporal(), published.orElseThrow(), snapshot.cut(),
+                        event.revision(), contributor.document(), evidence.temporal(), releaseTiming, snapshot.cut(),
                         evidence.coverage(), contributor.verifiedLineage().stream().map(com.zerored.gmie.evidence.Eligibility.Edition::reference).toList(),
                         contributor.permissionEvidence()));
             }
@@ -209,27 +215,12 @@ public final class SurpriseEngine {
                 .toList();
     }
 
-    private static Optional<Stamp> releaseClock(Observation observation) {
-        var clocks = observation.temporal().clocks();
-        var relevant = corrected(observation.claim().change()) ? Field.SOURCE_REVISION : Field.ACTUAL_RELEASE;
-        return Optional.ofNullable(clocks.getOrDefault(relevant, clocks.get(Field.SOURCE_PUBLICATION)));
-    }
-
-    private boolean bounded(Stamp stamp) {
-        return stamp.bounds().filter(bounds -> bounds.width().compareTo(policy.maximumReleaseClockWidth()) <= 0).isPresent();
-    }
-
     private static boolean numericStage(Stage stage) {
         return stage == Stage.ANNOUNCED || stage == Stage.PROVISIONAL || stage == Stage.CONFIRMED;
     }
 
     private static boolean corrected(Observation.Change change) {
         return change == Observation.Change.CORRECTION || change == Observation.Change.REVISION;
-    }
-
-    private static Cut preRelease(Actual actual) {
-        var earliest = actual.published().bounds().orElseThrow().earliest();
-        return new Cut(earliest, earliest, actual.eligibleAt().mode(), actual.eligibleAt().use(), actual.published().position());
     }
 
     private boolean eligibleBefore(TemporalEvidence clocks, Cut boundary) {
@@ -277,7 +268,7 @@ public final class SurpriseEngine {
         if (declared.acquisition() == Acquisition.RETROSPECTIVE_FIXTURE) return Reason.RETROSPECTIVE;
         var clocks = evidence.temporal().clocks();
         var published = clocks.get(Field.SOURCE_PUBLICATION);
-        if (published == null || !bounded(published)) return Reason.UNPROVEN_TIME;
+        if (published == null || !ReleaseClock.bounded(published, policy.maximumReleaseClockWidth())) return Reason.UNPROVEN_TIME;
         var bounds = published.bounds().orElseThrow();
         if (declared.collection().filter(window -> window.until().isAfter(bounds.earliest())).isPresent()) {
             return Reason.UNPROVEN_TIME;
@@ -285,7 +276,7 @@ public final class SurpriseEngine {
         for (var field : List.of(Field.SOURCE_PUBLICATION, Field.SOURCE_REVISION)) {
             var stamp = clocks.get(field);
             if (stamp == null) continue;
-            if (!bounded(stamp)) return Reason.UNPROVEN_TIME;
+            if (!ReleaseClock.bounded(stamp, policy.maximumReleaseClockWidth())) return Reason.UNPROVEN_TIME;
             if (stamp.bounds().orElseThrow().earliest().isAfter(before.decisionAt())) return Reason.AFTER_RELEASE;
             if (!TemporalEvidence.check(field, stamp, before, policy.maximumReleaseClockWidth()).eligible()) {
                 return Reason.UNPROVEN_TIME;
@@ -327,7 +318,8 @@ public final class SurpriseEngine {
         }
 
         String id(Case outcome, Reason reason) {
-            var values = new ArrayList<>(List.of(policy.version(), ReleaseSeries.VERSION, request.release().toString(),
+            var values = new ArrayList<>(List.of(policy.version(), ReleaseSeries.VERSION, ReleaseClock.VERSION,
+                    NativeReleaseSeries.VERSION, request.release().toString(),
                     request.cut().toString(), request.horizon().toString(), request.originalCut().toString(), request.prior().toString(),
                     scale(request).name(), outcome.name(), reason.name()));
             snapshots.values().stream().map(EventModel.Assessment::id).forEach(values::add);
@@ -348,6 +340,9 @@ public final class SurpriseEngine {
         }
 
         Result<Surprise> surprise(Actual actual, DifferenceKind kind) {
+            var boundary = actual.releaseTiming().before(actual.eligibleAt());
+            if (boundary.isEmpty()) return Result.withheld(actual.releaseTiming().reason());
+            var before = boundary.orElseThrow();
             var target = new Target(actual.release(), actual.stage(),
                     kind == DifferenceKind.REVISION_SURPRISE ? Optional.of(actual.edition()) : Optional.empty());
             var candidates = new ArrayList<Expected>();
@@ -356,11 +351,11 @@ public final class SurpriseEngine {
             for (var declared : policy.expectations()) {
                 var candidate = declared.target();
                 if (candidate.equals(target)) {
-                    var result = qualify(declared, actual);
-                    recordTiming(declared, actual, kind, result.reason());
+                    var result = qualify(declared, actual, before);
+                    recordTiming(declared, before, kind, result.reason());
                     result.value().ifPresent(candidates::add);
                     if (!result.eligible()) {
-                        boolean knownLater = expectationAt(declared.pointer(), preRelease(actual)).filter(Read::knownLater).isPresent();
+                        boolean knownLater = expectationAt(declared.pointer(), before).filter(Read::knownLater).isPresent();
                         failures.add(new Failure(result.reason(), !knownLater && needsResolution(result.reason())));
                     }
                 } else if (candidate.release().sameReleaseIdentity(actual.release())
@@ -387,9 +382,9 @@ public final class SurpriseEngine {
                     expected.assertion(), expected.matchedValue(), kind)));
         }
 
-        private void recordTiming(Expectation declaration, Actual actual, DifferenceKind kind, Reason reason) {
+        private void recordTiming(Expectation declaration, Cut before, DifferenceKind kind, Reason reason) {
             var pointer = declaration.pointer();
-            var qualified = reads.getOrDefault(new ReadKey(pointer, preRelease(actual)), Optional.empty())
+            var qualified = reads.getOrDefault(new ReadKey(pointer, before), Optional.empty())
                     .filter(read -> read.observation().isPresent())
                     .or(() -> reads.getOrDefault(new ReadKey(pointer, request.cut()), Optional.empty())
                             .filter(read -> read.observation().isPresent()));
@@ -401,11 +396,10 @@ public final class SurpriseEngine {
                     qualified.flatMap(Read::journalVisibleAt)));
         }
 
-        private Result<Expected> qualify(Expectation declared, Actual actual) {
+        private Result<Expected> qualify(Expectation declared, Actual actual, Cut before) {
             if (declared.pointer().revision().scope().dataset().provider().equals(actual.edition().scope().dataset().provider())) {
                 return Result.withheld(Reason.INCOMPATIBLE);
             }
-            var before = preRelease(actual);
             var read = expectationAt(declared.pointer(), before);
             if (read.isEmpty()) return Result.withheld(Reason.MISSING);
             var qualified = read.orElseThrow();
@@ -430,7 +424,8 @@ public final class SurpriseEngine {
             if (reason != Reason.AVAILABLE) return Result.withheld(reason);
             if (!(fact.value().orElse(null) instanceof Observation.EconomicValue value)
                     || !value.series().equals(declared.nativeSeries()) || !value.period().equals(actual.release().period())
-                    || value.unit() != declared.unit().observationUnit() || fact.sourceDocumentId().isEmpty()) {
+                    || value.unit() != declared.unit().observationUnit() || fact.sourceDocumentId().isEmpty()
+                    || !NativeReleaseSeries.independentSeries(fact, value)) {
                 return Result.withheld(Reason.INCOMPATIBLE);
             }
             var matched = declared.unit().convert(value.value(), actual.release().series().unit());

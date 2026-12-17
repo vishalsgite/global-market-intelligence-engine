@@ -83,3 +83,7 @@ An event can have a native fallback identity at one cutoff and a confirmed canon
 ## Phase 4.2B pre-release expectations and vintages
 
 The [synthetic surprise evaluator](../architecture/lld/surprise.md) uses a cutoff at the earliest plausible actual publication bound. An expectation's edition publication, source availability, first-known, receipt, and qualifying system visibility must precede that bound. A same-time tie needs authoritative comparable earlier ordering. Date-only and overlapping uncertain clocks cannot substitute for it. The journal research read exposes the existing visibility witness after current retention and entitlement checks. A later revision leaves the eligible earlier actual and earlier expectation view reproducible.
+
+## Phase 4.2B-R.1 public release and system knowledge
+
+Before-release arithmetic uses a versioned boundary for the relevant native numerical edition. An original's actual release and source publication may provide separate witnesses. A revision needs its own source publication and may carry separate revision timing. A supported earlier public witness controls. Incompatible clock intervals or comparable positions with contradictory chronology withhold the arithmetic. Schedules, occurrence, embargo, legal effect and processing times cannot establish release. The expectation still needs strict eligible local knowledge and independent committed PostgreSQL visibility before the same boundary. [Release-clock and semantic contract](../architecture/lld/surprise.md).

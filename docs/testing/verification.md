@@ -74,3 +74,7 @@ The exact three-case reproduction reported three failures at the reviewed baseli
 ## Phase 4.2B point-in-time expectations and surprise
 
 Entry acceptance **GMIE-4.2A-R.1-IR-001** identified `b83cb1f61bd181aa47b72f7e317feadc8e71c538`. Final isolated PostgreSQL verification passed **251 tests with zero failures, errors or skips**, including all 230 baseline cases, 19 added offline cases and two added PostgreSQL cases. Total PostgreSQL cases: 37. The [38-scenario ledger](../status/phase-4.2b.md) records release matching, temporal gates, revisions, committed visibility, retention cleanup and the unqualified expectation/empirical boundaries.
+
+## Phase 4.2B-R.1 release-clock and native-series remediation
+
+The three **GMIE-4.2B-IR-001** reproductions failed on `c022208070da95ced5457c33c06fa86dd60bad35` and passed unchanged after remediation. All 265 tests passed, including 39 actual PostgreSQL integrations, with zero failures, errors or skips. The [38-scenario remediation ledger](../status/phase-4.2b-r.1.md) records commands, fixture cleanup, edition-clock and native-series cases, and unchanged migration and governance boundaries.

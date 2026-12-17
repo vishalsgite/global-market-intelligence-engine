@@ -28,3 +28,5 @@
 - Remediated independent Phase 4.2A findings on canonical identity across verified native ancestry, late identity confirmation and persistent withdrawal or conflict novelty. Added explicit comparison coverage, separate assessment IDs and isolated PostgreSQL restart/expiry tests.
 
 - Implemented Phase 4.2B synthetic release-series matching, exact raw surprise, distinct prior and revision calculations, and cutoff-qualified independent expectations. Added isolated journal visibility, authorization, expiry and replay tests without schema changes.
+
+- Remediated Phase 4.2B release-clock look-ahead and CPI population misclassification under `GMIE-4.2B-IR-001`. Added edition-specific public-boundary adjudication, native release-series validation and before-and-after offline reproductions and PostgreSQL reconstruction evidence. Independent re-review remains pending.

@@ -253,6 +253,16 @@ class SurpriseEngineTest {
         var asMatched = value(moves.at(moveKey, 120).initialSurprise());
         assertEquals(Unit.BASIS_POINTS, asMatched.difference().unit());
         assertDecimal("-15", asMatched.difference());
+
+        var relabeled = new ReleaseSeries.Definition(rate.nativeSeries(), rate.field(), move.component(), move.concept(),
+                rate.geography(), rate.population(), rate.currency(), Unit.PERCENTAGE_POINTS, rate.baseYear(), rate.adjustment(),
+                rate.frequency(), rate.basis(), rate.methodology());
+        var relabeledKey = new Key(key.event(), PERIOD, relabeled);
+        var invalid = new Fixture();
+        invalid.actual(issued.getFirst(), relabeledKey, Stage.ANNOUNCED);
+        invalid.expect(expectation(FORECASTER, "relabeled-level", "first", null, PERIOD, "-0.10", Unit.PERCENTAGE_POINTS, 60, 64),
+                new Target(relabeledKey, Stage.ANNOUNCED, Optional.empty()), Unit.PERCENTAGE_POINTS, Acquisition.CONTEMPORANEOUS_FIXTURE);
+        assertEquals(Reason.INCOMPATIBLE, invalid.at(relabeledKey, 120).actual().reason());
         assertEquals(0, asMatched.expectation().matchedValue().compareTo(new BigDecimal("-10")));
     }
 
@@ -378,6 +388,278 @@ class SurpriseEngineTest {
         }
     }
 
+    @Test
+    void reviewP101OriginalPublicationPrecedesDeclaredReleaseAndBlocksLaterExpectation() {
+        var f = new Fixture();
+        var release = cpi(CURRENT, "first", Observation.Change.ORIGINAL, null, "5.00", 90);
+        f.actual(withQualifiedClock(release, Field.ACTUAL_RELEASE, 100, 104), CURRENT, Stage.PROVISIONAL);
+        f.expect(expectation(FORECASTER, "after-original-publication", "first", null, PERIOD, "5.50",
+                Unit.PERCENT_LEVEL, 94, 96), target(CURRENT), Unit.PERCENT_LEVEL, Acquisition.CONTEMPORANEOUS_FIXTURE);
+        var result = f.at(CURRENT, 125);
+        assertAll(() -> assertEquals(Case.B_ACTUAL_ONLY, result.outcome(), () -> reproduction(result.initialSurprise())),
+                () -> assertEquals(Reason.AFTER_RELEASE, result.initialSurprise().reason()),
+                () -> assertEquals(new BigDecimal("5.00"), value(result.actual()).value()));
+    }
+
+    @Test
+    void reviewP101RevisedPublicationPrecedesDeclaredRevisionAndBlocksLaterExpectation() {
+        var f = new Fixture();
+        f.actual(cpi(CURRENT, "first", Observation.Change.ORIGINAL, null, "5.00", 100), CURRENT, Stage.PROVISIONAL);
+        var correction = cpi(CURRENT, "second", Observation.Change.CORRECTION, "first", "5.20", 140);
+        f.actual(withQualifiedClock(correction, Field.SOURCE_REVISION, 150, 154), CURRENT, Stage.CONFIRMED);
+        f.expect(expectation(FORECASTER, "after-revised-publication", "first", null, PERIOD, "5.10",
+                Unit.PERCENT_LEVEL, 144, 146), new Target(CURRENT, Stage.CONFIRMED, Optional.of(correction.claim().revision())),
+                Unit.PERCENT_LEVEL, Acquisition.CONTEMPORANEOUS_FIXTURE);
+        var result = f.assess(CURRENT, 170, new EventModel.Forecast(1), Optional.of(cut(125)), Optional.empty(), Optional.empty());
+        assertAll(() -> assertEquals(Case.B_ACTUAL_ONLY, result.outcome(), () -> reproduction(result.revisionSurprise())),
+                () -> assertEquals(Reason.AFTER_RELEASE, result.revisionSurprise().reason()),
+                () -> assertDecimal("0.20", value(result.revisionMagnitude())));
+    }
+
+    @Test
+    void reviewP102IdenticalRuralDeclarationsCannotOverrideCombinedNativeSeries() {
+        var f = new Fixture();
+        var rural = key("dec-release", PERIOD,
+                altered(CPI, "headline-cpi-yoy", 2024, "rural", ReleaseSeries.Adjustment.UNADJUSTED));
+        var combined = cpi(CURRENT, "first", Observation.Change.ORIGINAL, null, "5.00", 100);
+        f.actual(combined, rural, Stage.PROVISIONAL);
+        f.expect(expectation(FORECASTER, "incorrectly-rural", "first", null, PERIOD, "5.50",
+                Unit.PERCENT_LEVEL, 60, 64), target(rural), Unit.PERCENT_LEVEL, Acquisition.CONTEMPORANEOUS_FIXTURE);
+        var result = f.at(rural, 125);
+        assertAll(() -> assertEquals(Case.C_ACTUAL_UNAVAILABLE, result.outcome(), () -> reproduction(result.initialSurprise())),
+                () -> assertEquals(Reason.INCOMPATIBLE, result.actual().reason()),
+                () -> assertTrue(result.initialSurprise().value().isEmpty()));
+    }
+
+    @Test
+    void earlierDeclaredReleaseIsConservativeAndEarlierExpectationsStillMatch() {
+        var actual = withQualifiedClock(cpi(CURRENT, "first", Observation.Change.ORIGINAL, null, "5.00", 100),
+                Field.ACTUAL_RELEASE, 90, 104);
+        var f = new Fixture();
+        f.actual(actual, CURRENT, Stage.PROVISIONAL);
+        f.expect(expectation(FORECASTER, "between-witnesses", "first", null, PERIOD, "5.50", Unit.PERCENT_LEVEL, 94, 96),
+                target(CURRENT), Unit.PERCENT_LEVEL, Acquisition.CONTEMPORANEOUS_FIXTURE);
+        f.expect(expectation(FORECASTER, "before-both", "first", null, PERIOD, "5.75", Unit.PERCENT_LEVEL, 80, 86),
+                target(CURRENT), Unit.PERCENT_LEVEL, Acquisition.CONTEMPORANEOUS_FIXTURE);
+        var result = f.at(CURRENT, 125);
+        assertEquals(Case.A_MATCHED, result.outcome());
+        assertDecimal("-0.75", value(result.initialSurprise()).difference());
+        assertEquals(START.plusSeconds(90), value(result.actual()).published().bounds().orElseThrow().earliest());
+        assertTrue(result.expectationTiming().stream().anyMatch(timing -> timing.reason() == Reason.AFTER_RELEASE));
+    }
+
+    @Test
+    void overlappingOrReversedActualWitnessesWithholdSurpriseButPreserveTheValue() {
+        var original = cpi(CURRENT, "first", Observation.Change.ORIGINAL, null, "5.00", 100);
+        var overlap = clock(original.temporal(), Field.SOURCE_PUBLICATION,
+                Stamp.bounded(START.plusSeconds(97), START.plusSeconds(101), TemporalEvidence.Origin.SYNTHETIC, "publisher-window"));
+        overlap = clock(overlap, Field.ACTUAL_RELEASE,
+                Stamp.bounded(START.plusSeconds(99), START.plusSeconds(102), TemporalEvidence.Origin.SYNTHETIC, "release-window"));
+        var reverse = clock(original.temporal(), Field.SOURCE_PUBLICATION, positioned(90, 14));
+        reverse = clock(reverse, Field.ACTUAL_RELEASE, positioned(100, 12));
+        for (var clocks : List.of(overlap, reverse)) {
+            var f = new Fixture();
+            f.actual(time(original, clocks), CURRENT, Stage.PROVISIONAL);
+            f.expect(expectation(FORECASTER, "early", "first", null, PERIOD, "5.50", Unit.PERCENT_LEVEL, 80, 84),
+                    target(CURRENT), Unit.PERCENT_LEVEL, Acquisition.CONTEMPORANEOUS_FIXTURE);
+            var result = f.at(CURRENT, 125);
+            assertEquals(Case.B_ACTUAL_ONLY, result.outcome());
+            assertEquals(new BigDecimal("5.00"), value(result.actual()).value());
+            assertEquals(Reason.RELEASE_CLOCK_CONFLICT, result.initialSurprise().reason());
+            assertTrue(value(result.actual()).releaseTiming().witness().isEmpty());
+        }
+    }
+
+    @Test
+    void tiedActualWitnessesRequireSharedAuthorityForExpectationOrdering() {
+        var original = cpi(CURRENT, "first", Observation.Change.ORIGINAL, null, "5.00", 100);
+        var publication = clock(original.temporal(), Field.SOURCE_PUBLICATION, positioned(100, 9));
+        var forecast = expectation(FORECASTER, "tied", "first", null, PERIOD, "5.50", Unit.PERCENT_LEVEL, 100, 100);
+        var clocks = forecast.temporal();
+        for (var field : List.of(Field.SOURCE_PUBLICATION, Field.FIRST_OBSERVED, Field.RECEIPT,
+                Field.FIRST_KNOWN, Field.AVAILABILITY, Field.QUALIFICATION)) {
+            clocks = clock(clocks, field, positioned(100, field == Field.SOURCE_PUBLICATION ? 1 : 3));
+        }
+        var unrelated = Stamp.exact(START.plusSeconds(100), TemporalEvidence.Origin.SYNTHETIC, "unrelated",
+                Optional.of(new TemporalEvidence.Position("unrelated-release-sequence", 10)));
+        for (var witness : List.of(positioned(100, 10), unrelated, stamp(START.plusSeconds(100)), positioned(100, 2))) {
+            var f = new Fixture();
+            f.actual(time(original, clock(publication, Field.ACTUAL_RELEASE, witness)), CURRENT, Stage.PROVISIONAL);
+            f.expect(time(forecast, clocks), target(CURRENT), Unit.PERCENT_LEVEL, Acquisition.CONTEMPORANEOUS_FIXTURE);
+            var result = f.at(CURRENT, 125);
+            assertEquals(witness.equals(positioned(100, 10)) ? Case.A_MATCHED : Case.B_ACTUAL_ONLY,
+                    result.outcome(), witness.toString());
+        }
+    }
+
+    @Test
+    void scheduleOccurrenceEffectiveTimeAndEmbargoDoNotProvePublicRelease() {
+        var original = cpi(CURRENT, "first", Observation.Change.ORIGINAL, null, "5.00", 100);
+        var stamps = new EnumMap<Field, Stamp>(original.temporal().clocks());
+        stamps.remove(Field.SOURCE_PUBLICATION);
+        stamps.put(Field.SCHEDULED, stamp(START.plusSeconds(90)));
+        stamps.put(Field.OCCURRENCE, stamp(START.plusSeconds(95)));
+        var effective = new TemporalEvidence.Window(START.plusSeconds(92), START.plusSeconds(160));
+        var f = new Fixture();
+        f.actual(time(original, new TemporalEvidence(stamps, Optional.empty(), Optional.of(effective))), CURRENT, Stage.PROVISIONAL);
+        f.expect(expectation(FORECASTER, "early", "first", null, PERIOD, "5.50", Unit.PERCENT_LEVEL, 80, 84),
+                target(CURRENT), Unit.PERCENT_LEVEL, Acquisition.CONTEMPORANEOUS_FIXTURE);
+        var result = f.at(CURRENT, 125);
+        assertEquals(Case.B_ACTUAL_ONLY, result.outcome());
+        assertEquals(Reason.UNPROVEN_TIME, result.initialSurprise().reason());
+        var embargoOnly = new OfflineEconomicRelease.Publication(PUBLISHER.id(), PUBLISHER.definitionVersion(),
+                "embargo", "embargo", PERIOD, Optional.of(START.plusSeconds(90)), Optional.of(START.plusSeconds(90)),
+                Optional.empty(), Optional.of(START.plusSeconds(107)), Optional.of(START.plusSeconds(108)));
+        assertEquals(TemporalEvidence.Precision.DATE_ONLY, embargoOnly.temporal().clocks().get(Field.SOURCE_PUBLICATION).precision());
+        assertFalse(embargoOnly.temporal().clocks().containsKey(Field.ACTUAL_RELEASE));
+    }
+
+    @Test
+    void correctionUsesItsOwnPublicationAndPreservesEarlierSnapshot() {
+        var f = new Fixture();
+        var first = f.actual(cpi(CURRENT, "first", Observation.Change.ORIGINAL, null, "5.00", 100),
+                CURRENT, Stage.PROVISIONAL);
+        f.expect(expectation(FORECASTER, "initial", "first", null, PERIOD, "5.50", Unit.PERCENT_LEVEL, 80, 84),
+                target(CURRENT), Unit.PERCENT_LEVEL, Acquisition.CONTEMPORANEOUS_FIXTURE);
+        var originalAssessment = f.at(CURRENT, 125);
+        var revision = withQualifiedClock(cpi(CURRENT, "revised", Observation.Change.CORRECTION, "first", "5.20", 140),
+                Field.SOURCE_REVISION, 150, 154);
+        revision = time(revision, clock(revision.temporal(), Field.ACTUAL_RELEASE, stamp(START.plusSeconds(100))));
+        f.actual(revision, CURRENT, Stage.CONFIRMED);
+        f.expect(expectation(FORECASTER, "revision", "first", null, PERIOD, "5.10", Unit.PERCENT_LEVEL, 130, 134),
+                new Target(CURRENT, Stage.CONFIRMED, Optional.of(revision.claim().revision())), Unit.PERCENT_LEVEL,
+                Acquisition.CONTEMPORANEOUS_FIXTURE);
+        var engine = f.engine();
+        var historical = new Request(CURRENT, cut(125), new EventModel.Forecast(1),
+                Optional.empty(), Optional.empty(), Optional.empty());
+        var before = engine.evaluate(historical);
+        assertNotEquals(originalAssessment.id(), before.id());
+        // A separate manifest gets a separate audit ID. All qualified historical output fields are identical.
+        assertEquals(withAuditId(originalAssessment, before.id()), before);
+        var result = engine.evaluate(new Request(CURRENT, cut(170), new EventModel.Forecast(1),
+                Optional.of(cut(125)), Optional.empty(), Optional.empty()));
+        assertEquals(first.claim().revision(), value(result.original()).edition());
+        assertEquals(value(before.initialSurprise()).difference(), value(result.initialSurprise()).difference());
+        assertEquals(START.plusSeconds(140), value(result.actual()).published().bounds().orElseThrow().earliest());
+        assertDecimal("0.10", value(result.revisionSurprise()).difference());
+        assertDecimal("0.20", value(result.revisionMagnitude()));
+        assertEquals(before, engine.evaluate(historical));
+    }
+
+    @Test
+    void correctionClockAloneCannotEstablishPublicRevisionArithmetic() {
+        var f = new Fixture();
+        f.actual(cpi(CURRENT, "first", Observation.Change.ORIGINAL, null, "5.00", 100), CURRENT, Stage.PROVISIONAL);
+        f.expect(expectation(FORECASTER, "initial", "first", null, PERIOD, "5.50", Unit.PERCENT_LEVEL, 80, 84),
+                target(CURRENT), Unit.PERCENT_LEVEL, Acquisition.CONTEMPORANEOUS_FIXTURE);
+        var revision = withQualifiedClock(cpi(CURRENT, "revised", Observation.Change.CORRECTION, "first", "5.20", 140),
+                Field.SOURCE_REVISION, 150, 154);
+        var clocks = new EnumMap<Field, Stamp>(revision.temporal().clocks());
+        clocks.remove(Field.SOURCE_PUBLICATION);
+        f.actual(time(revision, new TemporalEvidence(clocks, Optional.empty(), Optional.empty())), CURRENT, Stage.CONFIRMED);
+        var result = f.engine().evaluate(new Request(CURRENT, cut(170), new EventModel.Forecast(1),
+                Optional.of(cut(125)), Optional.empty(), Optional.empty()));
+        assertEquals(new BigDecimal("5.20"), value(result.actual()).value());
+        assertDecimal("-0.50", value(result.initialSurprise()).difference());
+        assertEquals(Reason.UNPROVEN_TIME, result.revisionMagnitude().reason());
+        assertEquals(Reason.UNPROVEN_TIME, result.revisionSurprise().reason());
+    }
+
+    @Test
+    void supportedCpiPopulationsAndIndexLevelsStayDistinct() {
+        for (var population : MospiCpiOfflineMapper.Population.values()) {
+            var name = population.name().toLowerCase(java.util.Locale.ROOT);
+            var series = new ReleaseSeries.Definition("cpi:general:all-india:" + population + ":2024:yoy",
+                    EventTaxonomy.Field.INFLATION, CPI.component(), CPI.concept(), CPI.geography(), name, Optional.empty(),
+                    Unit.PERCENT_LEVEL, CPI.baseYear(), CPI.adjustment(), CPI.frequency(), CPI.basis(), CPI.methodology());
+            var target = key("dec-release", PERIOD, series);
+            var f = new Fixture();
+            f.actual(cpi(target, "first", Observation.Change.ORIGINAL, null, "5.00", 100, population, false),
+                    target, Stage.PROVISIONAL);
+            f.expect(expectation(FORECASTER, "forecast-" + name, "first", null, PERIOD, "5.50", Unit.PERCENT_LEVEL, 80, 84),
+                    target(target), Unit.PERCENT_LEVEL, Acquisition.CONTEMPORANEOUS_FIXTURE);
+            assertDecimal("-0.50", value(f.at(target, 125).initialSurprise()).difference());
+        }
+        var series = new ReleaseSeries.Definition("cpi:general:all-india:COMBINED:2024:index", EventTaxonomy.Field.CPI_INDEX,
+                "index-level", "headline-cpi-index", CPI.geography(), CPI.population(), Optional.empty(), Unit.INDEX_POINTS,
+                CPI.baseYear(), CPI.adjustment(), CPI.frequency(), CPI.basis(), CPI.methodology());
+        var key = key("dec-release", PERIOD, series);
+        var f = new Fixture();
+        f.actual(cpi(key, "first", Observation.Change.ORIGINAL, null, "107.10", 100, MospiCpiOfflineMapper.Population.COMBINED, true),
+                key, Stage.PROVISIONAL);
+        f.expect(expectation(FORECASTER, "index-forecast", "first", null, PERIOD, "106.60", Unit.INDEX_POINTS, 80, 84),
+                target(key), Unit.INDEX_POINTS, Acquisition.CONTEMPORANEOUS_FIXTURE);
+        var difference = value(f.at(key, 125).initialSurprise()).difference();
+        assertDecimal("0.50", difference);
+        assertEquals(Unit.INDEX_POINTS, difference.unit());
+    }
+
+    @Test
+    void matchingMetadataCannotRelabelKnownNativeCpiEvidence() {
+        var variants = List.of(
+                altered(CPI, "core-cpi-yoy", 2024, "combined", CPI.adjustment()),
+                altered(CPI, CPI.concept(), 2012, "combined", CPI.adjustment()),
+                altered(CPI, CPI.concept(), 2024, "combined", ReleaseSeries.Adjustment.SEASONALLY_ADJUSTED),
+                new ReleaseSeries.Definition(CPI.nativeSeries(), CPI.field(), CPI.component(), CPI.concept(), "region",
+                        CPI.population(), CPI.currency(), CPI.unit(), CPI.baseYear(), CPI.adjustment(), CPI.frequency(), CPI.basis(), CPI.methodology()),
+                new ReleaseSeries.Definition(CPI.nativeSeries(), CPI.field(), CPI.component(), CPI.concept(), CPI.geography(),
+                        CPI.population(), CPI.currency(), CPI.unit(), CPI.baseYear(), CPI.adjustment(), ReleaseSeries.Frequency.QUARTERLY,
+                        CPI.basis(), CPI.methodology()),
+                new ReleaseSeries.Definition(CPI.nativeSeries(), CPI.field(), CPI.component(), CPI.concept(), CPI.geography(),
+                        CPI.population(), CPI.currency(), CPI.unit(), CPI.baseYear(), CPI.adjustment(), CPI.frequency(),
+                        "linked-back-series", CPI.methodology()),
+                new ReleaseSeries.Definition(CPI.nativeSeries(), CPI.field(), CPI.component(), "headline-cpi-index", CPI.geography(),
+                        CPI.population(), CPI.currency(), Unit.PERCENTAGE_POINTS, CPI.baseYear(), CPI.adjustment(), CPI.frequency(),
+                        CPI.basis(), CPI.methodology()));
+        var actual = cpi(CURRENT, "first", Observation.Change.ORIGINAL, null, "5.00", 100);
+        var keys = new ArrayList<>(variants.stream().map(series -> key("dec-release", PERIOD, series)).toList());
+        keys.add(key("dec-release", PERIOD.minusMonths(1), CPI));
+        for (var mismatched : keys) {
+            var f = new Fixture();
+            f.actual(actual, mismatched, Stage.PROVISIONAL);
+            f.expect(expectation(FORECASTER, "wrong-forecast", "first", null, mismatched.period(), "5.50",
+                    mismatched.series().unit(), 80, 84), target(mismatched), mismatched.series().unit(),
+                    Acquisition.CONTEMPORANEOUS_FIXTURE);
+            var result = f.at(mismatched, 125);
+            assertEquals(Case.C_ACTUAL_UNAVAILABLE, result.outcome(), mismatched.series().toString());
+            assertTrue(result.initialSurprise().value().isEmpty());
+        }
+    }
+
+    @Test
+    void nativeSeriesNeedsRecognizedSchemaAndQualifiedReleaseStage() {
+        var actual = cpi(CURRENT, "first", Observation.Change.ORIGINAL, null, "5.00", 100);
+        var provenance = actual.provenance().orElseThrow();
+        var genericSchema = new Observation(actual.claim(), actual.category(), actual.role(), actual.value(), actual.temporal(),
+                Optional.of(new Observation.Provenance(provenance.route(), provenance.documentReference(), "unqualified-cpi-schema",
+                        provenance.qualificationEvidence(), provenance.transformVersion())), actual.quality(), actual.coverage());
+        var noNativeContract = new Fixture();
+        noNativeContract.actual(genericSchema, CURRENT, Stage.PROVISIONAL);
+        assertEquals(Reason.INCOMPATIBLE, noNativeContract.at(CURRENT, 125).actual().reason());
+        var falseFinal = new Fixture();
+        falseFinal.actual(actual, CURRENT, Stage.CONFIRMED);
+        assertEquals(Reason.INCOMPATIBLE, falseFinal.at(CURRENT, 125).actual().reason());
+    }
+
+    private static Assessment withAuditId(Assessment result, String id) {
+        return new Assessment(id, result.policy(), result.seriesContract(), result.cut(), result.horizon(), result.outcome(),
+                result.actual(), result.original(), result.schedules(), result.initialSurprise(), result.revisionPredecessor(),
+                result.revisionMagnitude(), result.revisionSurprise(), result.prior(), result.expectationTiming(), result.standardizedSurprise());
+    }
+
+    private static Observation withQualifiedClock(Observation fact, Field clockField, int timestamp, int available) {
+        var temporal = clock(fact.temporal(), clockField, stamp(START.plusSeconds(timestamp)));
+        for (var field : List.of(Field.FIRST_OBSERVED, Field.RECEIPT, Field.FIRST_KNOWN, Field.QUALIFICATION, Field.AVAILABILITY)) {
+            temporal = clock(temporal, field, stamp(START.plusSeconds(available)));
+        }
+        return time(fact, temporal);
+    }
+
+    private static String reproduction(Result<Surprise> result) {
+        return result.reason() + " " + result.value().map(surprise ->
+                surprise.difference().value() + " " + surprise.difference().unit()).orElse("no difference");
+    }
+
     private static Assessment singleExpectation(int published, int available, Acquisition acquisition) {
         var f = new Fixture();
         f.actual(cpi(CURRENT, "first", Observation.Change.ORIGINAL, null, "5.00", 100), CURRENT, Stage.PROVISIONAL);
@@ -441,11 +723,17 @@ class SurpriseEngineTest {
     }
 
     private static Observation cpi(Key release, String edition, Observation.Change change, String predecessor, String amount, int at) {
+        return cpi(release, edition, change, predecessor, amount, at, MospiCpiOfflineMapper.Population.COMBINED, false);
+    }
+
+    private static Observation cpi(Key release, String edition, Observation.Change change, String predecessor,
+            String amount, int at, MospiCpiOfflineMapper.Population population, boolean index) {
         var status = change == Observation.Change.ORIGINAL ? MospiCpiOfflineMapper.Stage.PROVISIONAL : MospiCpiOfflineMapper.Stage.FINAL;
-        var fields = new MospiCpiOfflineMapper.ExtractedRow(YearMonth.from(release.period()), MospiCpiOfflineMapper.Population.COMBINED,
+        var fields = new MospiCpiOfflineMapper.ExtractedRow(YearMonth.from(release.period()), population,
                 2024, status, MospiCpiOfflineMapper.SeriesBasis.AS_PUBLISHED,
-                new OfflineEconomicRelease.Edition(edition, change, Optional.ofNullable(predecessor)), Optional.empty(),
-                Optional.of(decimal(amount, Observation.Unit.PERCENT)));
+                new OfflineEconomicRelease.Edition(edition, change, Optional.ofNullable(predecessor)),
+                index ? Optional.of(decimal(amount, Observation.Unit.INDEX_POINTS)) : Optional.empty(),
+                index ? Optional.empty() : Optional.of(decimal(amount, Observation.Unit.PERCENT)));
         return new MospiCpiOfflineMapper(PUBLISHER, Set.of(2024)).map(new MospiCpiOfflineMapper.ExtractedRelease(
                 publication(PUBLISHER, release.event().release() + "-" + edition, at), fields, Optional.empty())).observations().getFirst();
     }

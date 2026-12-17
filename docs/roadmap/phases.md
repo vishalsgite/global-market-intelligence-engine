@@ -65,3 +65,7 @@ The [remediation ledger](../status/phase-4.2a-r.1.md) records canonical continui
 ## Phase 4.2B implementation review gate
 
 The synthetic actual-versus-expectation evaluator entered under independent acceptance **GMIE-4.2A-R.1-IR-001**. See the [implementation and verification report](../status/phase-4.2b.md). Phase 4.2C, empirical research, real provider acquisition and downstream integration each remain subject to independent acceptance and separate owner authorization.
+
+## Phase 4.2B-R.1 re-review gate
+
+The owner-authorized remediation answers **GMIE-4.2B-IR-001** at reviewed commit `c022208070da95ced5457c33c06fa86dd60bad35`. The [remediation and verification ledger](../status/phase-4.2b-r.1.md) records release-clock causality, native-series constraints and isolated PostgreSQL verification. Phase 4.2B remains pending independent acceptance. Phase 4.2C requires that acceptance and separate owner authorization.
