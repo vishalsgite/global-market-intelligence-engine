@@ -312,6 +312,238 @@ class ProviderAcquisitionTest {
     }
 
     @Test
+    void reviewShutdownRejectsValidRssReturnedAfterTransportSwallowsInterruption() throws Exception {
+        var data = dataset(PIB_PRESS_FEED);
+        var entered = new CountDownLatch(1);
+        var interrupted = new CountDownLatch(1);
+        var waitForShutdown = new CountDownLatch(1);
+        try (var runtime = standard(PIB_PRESS_FEED, data, new MutableClock(), (request, timeout, maximum) -> {
+            entered.countDown();
+            try {
+                if (!waitForShutdown.await(5, TimeUnit.SECONDS)) throw new AssertionError("Shutdown did not interrupt fixture");
+            } catch (InterruptedException consumed) {
+                interrupted.countDown();
+            }
+            return response(200, "application/rss+xml", """
+                    <rss version="2.0"><channel><item>
+                    <link>https://www.pib.gov.in/invented-publication</link>
+                    <pubDate>Fri, 3 Jan 2025 09:59:00 GMT</pubDate>
+                    </item></channel></rss>
+                    """, null);
+        })) {
+            var plan = plan(data, ProviderRequest.feed(PIB_PRESS_FEED));
+            var task = new FutureTask<>(() -> runtime.fetch(plan));
+            Thread.startVirtualThread(task);
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            runtime.close();
+            assertTrue(interrupted.await(5, TimeUnit.SECONDS));
+            var result = task.get(5, TimeUnit.SECONDS);
+            assertAll(
+                    () -> assertEquals(CANCELLED, result.diagnostics().state()),
+                    () -> assertEquals(0, result.items().size()),
+                    () -> assertTrue(result.diagnostics().lastSuccessfulCheck().isEmpty()),
+                    () -> assertTrue(result.diagnostics().lastObserved().isEmpty()));
+        } finally {
+            waitForShutdown.countDown();
+        }
+    }
+
+    @Test
+    void cancellationDuringDecodingKeepsAnEarlierCompletedResultAndItsCoverage() throws Exception {
+        var data = dataset(PIB_PRESS_FEED);
+        var clock = new MutableClock();
+        var decoding = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var decoderCalls = new AtomicInteger();
+        var plan = plan(data, ProviderRequest.feed(PIB_PRESS_FEED));
+        var policy = route(PIB_PRESS_FEED, data, true, 1, GENEROUS);
+        try (var runtime = ProviderAcquisition.fixtureRuntime(settings(PIB_PRESS_FEED, policy), catalog(data),
+                rights(clock, data, Set.of("wire-non-display")), clock, (request, timeout, max) -> inventedRss(), Thread::sleep,
+                (request, wire, max, receipt, fields) -> {
+                    var value = ProviderPayloads.decode(request, wire, max, receipt, fields);
+                    if (decoderCalls.incrementAndGet() == 2) {
+                        decoding.countDown();
+                        awaitIgnoringInterrupt(release);
+                    }
+                    return value;
+                })) {
+            var completed = runtime.fetch(plan);
+            assertEquals(COMPLETE, completed.diagnostics().state());
+            assertEquals(1, completed.items().size());
+            clock.move(Duration.ofSeconds(2));
+            var task = new FutureTask<>(() -> runtime.fetch(plan));
+            Thread.startVirtualThread(task);
+            assertTrue(decoding.await(5, TimeUnit.SECONDS));
+            runtime.close();
+            runtime.close();
+            release.countDown();
+
+            var cancelled = task.get(5, TimeUnit.SECONDS);
+            assertEquals(CANCELLED, cancelled.diagnostics().state());
+            assertTrue(cancelled.items().isEmpty());
+            assertEquals(completed.diagnostics().lastSuccessfulCheck(), cancelled.diagnostics().lastSuccessfulCheck());
+            assertEquals(completed.diagnostics().lastObserved(), cancelled.diagnostics().lastObserved());
+            assertEquals(Optional.of(NOW), completed.diagnostics().lastSuccessfulCheck());
+            assertEquals(COMPLETE, completed.diagnostics().state());
+            var afterClose = runtime.fetch(plan);
+            assertEquals(CANCELLED, afterClose.diagnostics().state());
+            assertEquals(0, afterClose.diagnostics().attempts());
+            assertEquals(2, decoderCalls.get());
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test
+    void shutdownDuringRetryDelayCannotDispatchASecondAttempt() throws Exception {
+        var data = dataset(PIB_PRESS_FEED);
+        var clock = new MutableClock();
+        var delaying = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var calls = new AtomicInteger();
+        var plan = plan(data, ProviderRequest.feed(PIB_PRESS_FEED));
+        var policy = route(PIB_PRESS_FEED, data, true, 2, GENEROUS);
+        try (var runtime = ProviderAcquisition.fixtureRuntime(settings(PIB_PRESS_FEED, policy), catalog(data),
+                rights(clock, data, Set.of("wire-non-display")), clock, (request, timeout, max) -> {
+                    calls.incrementAndGet();
+                    return response(503, "application/json", "", null);
+                }, delay -> {
+                    delaying.countDown();
+                    awaitIgnoringInterrupt(release);
+                    clock.move(delay);
+                })) {
+            var task = new FutureTask<>(() -> runtime.fetch(plan));
+            Thread.startVirtualThread(task);
+            assertTrue(delaying.await(5, TimeUnit.SECONDS));
+            runtime.close();
+            release.countDown();
+            var cancelled = task.get(5, TimeUnit.SECONDS);
+            assertEquals(CANCELLED, cancelled.diagnostics().state());
+            assertEquals(1, cancelled.diagnostics().attempts());
+            assertEquals(1, calls.get());
+            assertTrue(cancelled.diagnostics().lastSuccessfulCheck().isEmpty());
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test
+    void shutdownDuringCredentialResolutionPreventsTransportAndDoesNotSpendAnAttempt() throws Exception {
+        var data = dataset(UPSTOX_GLOBAL_QUOTE);
+        var clock = new MutableClock();
+        var resolving = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        try (var runtime = standard(UPSTOX_GLOBAL_QUOTE, data, clock, (a, b, c) -> fail("Closed runtime dispatched"))) {
+            var plan = plan(data, ProviderRequest.quotes(List.of(KEY)));
+            var task = new FutureTask<>(() -> runtime.fetch(plan, () -> {
+                resolving.countDown();
+                awaitIgnoringInterrupt(release);
+                return Optional.empty();
+            }));
+            Thread.startVirtualThread(task);
+            assertTrue(resolving.await(5, TimeUnit.SECONDS));
+            runtime.close();
+            release.countDown();
+            var reply = task.get(5, TimeUnit.SECONDS);
+            assertEquals(CANCELLED, reply.diagnostics().state());
+            assertEquals(0, reply.diagnostics().attempts());
+            assertTrue(reply.items().isEmpty());
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test
+    void activePollCancellationWithoutInterruptionFencesTheResponseAndAllowsOtherAcquisition() throws Exception {
+        var data = dataset(PIB_PRESS_FEED);
+        var clock = new MutableClock();
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var reported = new java.util.concurrent.CompletableFuture<ProviderAcquisition.Diagnostics>();
+        var plan = plan(data, ProviderRequest.feed(PIB_PRESS_FEED));
+        var calls = new AtomicInteger();
+        try (var runtime = standard(PIB_PRESS_FEED, data, clock, (a, b, c) -> {
+            if (calls.incrementAndGet() == 1) {
+                entered.countDown();
+                assertTrue(release.await(5, TimeUnit.SECONDS));
+            }
+            return inventedRss();
+        })) {
+            var poll = runtime.schedule(plan, () -> Optional.of(plan), Optional::empty, reported::complete).orElseThrow();
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            assertTrue(poll.cancel(false));
+            assertTrue(runtime.schedule(plan, () -> Optional.of(plan), Optional::empty, ignored -> fail()).isEmpty());
+            release.countDown();
+            var cancelled = reported.get(5, TimeUnit.SECONDS);
+            assertEquals(CANCELLED, cancelled.state());
+            assertTrue(cancelled.lastSuccessfulCheck().isEmpty());
+            assertEquals(COMPLETE, runtime.fetch(plan).diagnostics().state());
+            assertEquals(2, calls.get());
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test
+    void shutdownFencesTwoProvidersIncludingActiveScheduledWorkAndStopsItsWorker() throws Exception {
+        var pib = dataset(PIB_PRESS_FEED);
+        var sebi = dataset(SEBI_FEED);
+        var clock = new MutableClock();
+        var entered = new CountDownLatch(2);
+        var release = new CountDownLatch(1);
+        var reported = new java.util.concurrent.CompletableFuture<ProviderAcquisition.Diagnostics>();
+        var scheduledThread = new java.util.concurrent.atomic.AtomicReference<Thread>();
+        var settings = new Settings(null, Map.of(Family.PIB, provider(3), Family.SEBI, provider(3)),
+                Map.of(PIB_PRESS_FEED, route(PIB_PRESS_FEED, pib, true, 1, GENEROUS),
+                        SEBI_FEED, route(SEBI_FEED, sebi, true, 1, GENEROUS)));
+        try (var runtime = ProviderAcquisition.fixtures(settings, catalog(pib, sebi), rights(clock, pib, Set.of("wire-non-display"), sebi),
+                clock, (request, timeout, max) -> {
+                    if (request.product() == PIB_PRESS_FEED) scheduledThread.set(Thread.currentThread());
+                    entered.countDown();
+                    awaitIgnoringInterrupt(release);
+                    return response(200, "application/rss+xml", "<rss version=\"2.0\"><channel/></rss>", null);
+                })) {
+            var scheduled = plan(pib, ProviderRequest.feed(PIB_PRESS_FEED));
+            var poll = runtime.schedule(scheduled, () -> Optional.of(scheduled), Optional::empty, reported::complete).orElseThrow();
+            var direct = new FutureTask<>(() -> runtime.fetch(plan(sebi, ProviderRequest.feed(SEBI_FEED))));
+            Thread.startVirtualThread(direct);
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            runtime.close();
+            release.countDown();
+            assertTrue(poll.isCancelled());
+            var polled = reported.get(5, TimeUnit.SECONDS);
+            var fetched = direct.get(5, TimeUnit.SECONDS).diagnostics();
+            assertEquals(CANCELLED, polled.state());
+            assertEquals(CANCELLED, fetched.state());
+            assertTrue(polled.lastSuccessfulCheck().isEmpty());
+            assertTrue(fetched.lastSuccessfulCheck().isEmpty());
+            assertTrue(scheduledThread.get().join(Duration.ofSeconds(5)));
+            assertTrue(runtime.schedule(scheduled, () -> Optional.of(scheduled), Optional::empty, ignored -> fail()).isEmpty());
+        } finally {
+            release.countDown();
+        }
+    }
+
+    private static void awaitIgnoringInterrupt(CountDownLatch release) {
+        var until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        for (long remaining = until - System.nanoTime(); remaining > 0; remaining = until - System.nanoTime()) {
+            try {
+                if (release.await(remaining, TimeUnit.NANOSECONDS)) return;
+            } catch (InterruptedException consumed) {
+                // Exercise cancellation independently of the worker thread's interrupt flag.
+            }
+        }
+        throw new AssertionError("Fixture did not release");
+    }
+
+    private static WireResponse inventedRss() {
+        return response(200, "application/rss+xml", """
+                <rss version="2.0"><channel><item><link>https://pib.gov.in/invented-item</link>
+                <pubDate>Fri, 3 Jan 2025 09:59:00 GMT</pubDate></item></channel></rss>
+                """, null);
+    }
+
+    @Test
     void subscriberAndRuntimeRejectOversizedBodies() {
         var subscriber = new ProviderHttpTransport.BoundedBody(3);
         var cancelled = new AtomicInteger();

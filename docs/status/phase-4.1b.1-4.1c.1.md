@@ -1,5 +1,7 @@
 # Phase 4.1B.1 + 4.1C.1 provider integration foundation
 
+The independent review reproduced lifecycle and constituent-scope defects. See the [R.1 remediation and verification record](phase-4.1b.1-4.1c.1-r.1.md). This page retains the original phase results.
+
 **Status**. Ready for independent review of the disabled, production-shaped runtime and invented offline adapters. Entry reference **GMIE-4.3A-4.2D-R.1-IR-001** accepted `790d3149ed0472a3896f244e78c5e504481f07ae`. Exact local and remote `main` matched before the work. Live access, data-rights qualification, real historical population, operational latency and predictive effectiveness remain unverified.
 
 [Runtime contract](../architecture/lld/provider-acquisition.md) · [All eight provider families and owner configuration prerequisites](../data-providers/adapter-readiness.md) · [Disabled configuration example](../operations/configuration.md#phase-41b1--41c1-staged-acquisition)

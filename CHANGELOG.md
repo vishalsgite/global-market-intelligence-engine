@@ -2,6 +2,8 @@
 
 ## 0.1.0-SNAPSHOT
 
+- Closed the acquisition lifecycle and constituent-scope review findings. Result acceptance and coverage now share the cancellation fence. Recent Upstox news rechecks effective membership and NSE listings at the actual acquisition cutoff. Real providers remain disabled.
+
 - Added the default-closed provider acquisition runtime, documented Upstox quote/history/news adapters, official RSS discovery and legacy MoSPI schema preparation. Provider calls were exercised only through invented fixtures. The isolated v2 journal and context path retains its existing rights and publication fences.
 
 - Remediated Phase 4.3A–4.2D-R.1. Descriptive responses are excluded from predictive evaluation. Predictive labels use exact stage-freeze vintages, and an independently qualified fixture publication binds each outcome series.

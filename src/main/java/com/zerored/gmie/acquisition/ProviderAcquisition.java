@@ -21,10 +21,13 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.Delayed;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /** Bounded single-process HTTP lifecycle. Real requests still require existing, independently closed gates. */
 public final class ProviderAcquisition implements AutoCloseable {
@@ -128,6 +131,12 @@ public final class ProviderAcquisition implements AutoCloseable {
     @FunctionalInterface
     interface Delay { void waitFor(Duration delay) throws InterruptedException; }
 
+    @FunctionalInterface
+    interface Decoder {
+        ProviderPayloads.Decoded decode(ProviderRequest request, WireResponse response, int maximum, Instant received,
+                ProviderPayloads.TextPermissions fields);
+    }
+
     private static final class Lane {
         final List<Budget> budgets;
         final ArrayDeque<Instant> attempts = new ArrayDeque<>();
@@ -154,17 +163,18 @@ public final class ProviderAcquisition implements AutoCloseable {
     private final Clock clock;
     private final Optional<Transport> fixture;
     private final Delay delay;
+    private final Decoder decoder;
     private final Optional<ProviderHttpTransport> http;
     private final Map<Family, Lane> providers = new EnumMap<>(Family.class);
     private final Map<Product, Lane> routes = new EnumMap<>(Product.class);
-    private final Map<Product, ScheduledFuture<?>> schedules = new EnumMap<>(Product.class);
+    private final Map<Product, Poll> schedules = new EnumMap<>(Product.class);
     private final Set<Thread> running = new HashSet<>();
     private final ScheduledThreadPoolExecutor scheduler = new ScheduledThreadPoolExecutor(4,
             Thread.ofPlatform().daemon().name("gmie-acquisition-", 0).factory());
     private boolean closed;
 
     public static ProviderAcquisition dormant(Settings settings, SourceCatalog catalog, Entitlement rights, Clock clock) {
-        return new ProviderAcquisition(settings, catalog, rights, clock, Optional.empty(), Thread::sleep);
+        return new ProviderAcquisition(settings, catalog, rights, clock, Optional.empty(), Thread::sleep, ProviderPayloads::decode);
     }
 
     public static ProviderAcquisition fixtures(Settings settings, SourceCatalog catalog, Entitlement rights, Clock clock,
@@ -174,17 +184,23 @@ public final class ProviderAcquisition implements AutoCloseable {
 
     static ProviderAcquisition fixtureRuntime(Settings settings, SourceCatalog catalog, Entitlement rights, Clock clock,
             Transport transport, Delay delay) {
-        return new ProviderAcquisition(settings, catalog, rights, clock, Optional.of(transport), delay);
+        return fixtureRuntime(settings, catalog, rights, clock, transport, delay, ProviderPayloads::decode);
+    }
+
+    static ProviderAcquisition fixtureRuntime(Settings settings, SourceCatalog catalog, Entitlement rights, Clock clock,
+            Transport transport, Delay delay, Decoder decoder) {
+        return new ProviderAcquisition(settings, catalog, rights, clock, Optional.of(transport), delay, decoder);
     }
 
     private ProviderAcquisition(Settings settings, SourceCatalog catalog, Entitlement rights, Clock clock,
-            Optional<Transport> fixture, Delay delay) {
+            Optional<Transport> fixture, Delay delay, Decoder decoder) {
         this.settings = Objects.requireNonNull(settings);
         this.catalog = Objects.requireNonNull(catalog);
         this.rights = Objects.requireNonNull(rights);
         this.clock = Objects.requireNonNull(clock);
         this.fixture = fixture;
-        this.delay = delay;
+        this.delay = Objects.requireNonNull(delay);
+        this.decoder = Objects.requireNonNull(decoder);
         this.http = fixture.isEmpty() ? Optional.of(new ProviderHttpTransport(settings.connectionTimeout())) : Optional.empty();
         settings.providers().forEach((key, policy) -> providers.put(key, new Lane(policy.budgets())));
         settings.routes().forEach((key, policy) -> routes.put(key, new Lane(policy.budgets())));
@@ -210,30 +226,30 @@ public final class ProviderAcquisition implements AutoCloseable {
                         .filter(dataset -> permits(dataset, plan.environment(), product.category.name(), Operation.DERIVE)).isPresent();
     }
 
-    public Result fetch(Plan plan) { return fetch(plan, Optional.empty()); }
+    public Result fetch(Plan plan) { return fetch(plan, Optional.empty(), Optional.empty()); }
 
     /** The token resolver is invoked only after all actual request gates pass. */
     public Result fetch(Plan plan, java.util.function.Supplier<Optional<String>> bearer) {
-        return fetch(plan, Optional.of(bearer));
+        return fetch(plan, Optional.of(bearer), Optional.empty());
     }
 
-    private Result fetch(Plan plan, Optional<java.util.function.Supplier<Optional<String>>> bearer) {
+    private Result fetch(Plan plan, Optional<java.util.function.Supplier<Optional<String>>> bearer, Optional<Poll> poll) {
         var product = plan.request().product();
         var route = settings.routes().get(product);
-        var refused = authorize(plan, route);
-        if (refused.isPresent()) return result(product, refused.orElseThrow(), 0, List.of());
+        var refused = recheck(plan, route, poll);
+        if (refused.isPresent()) return finish(product, poll, refused.orElseThrow(), 0);
         synchronized (this) {
-            if (closed || Thread.currentThread().isInterrupted()) return result(product, State.CANCELLED, 0, List.of());
+            if (cancelled(poll)) return finish(product, poll, State.CANCELLED, 0);
             var provider = providers.get(product.provider());
             if (provider.inFlight >= settings.providers().get(product.provider()).concurrency()
                     || routes.get(product).inFlight != 0 || !running.add(Thread.currentThread())) {
-                return result(product, State.BUSY, 0, List.of());
+                return finish(product, poll, State.BUSY, 0);
             }
             provider.inFlight++;
             routes.get(product).inFlight++;
         }
         try {
-            return perform(plan, route, bearer);
+            return perform(plan, route, bearer, poll);
         } finally {
             synchronized (this) {
                 providers.get(product.provider()).inFlight--;
@@ -241,6 +257,14 @@ public final class ProviderAcquisition implements AutoCloseable {
                 running.remove(Thread.currentThread());
             }
         }
+    }
+
+    private synchronized boolean cancelled(Optional<Poll> poll) {
+        return closed || Thread.currentThread().isInterrupted() || poll.filter(Poll::isCancelled).isPresent();
+    }
+
+    private Optional<State> recheck(Plan plan, RoutePolicy route, Optional<Poll> poll) {
+        return cancelled(poll) ? Optional.of(State.CANCELLED) : authorize(plan, route);
     }
 
     private Optional<State> authorize(Plan plan, RoutePolicy route) {
@@ -267,7 +291,7 @@ public final class ProviderAcquisition implements AutoCloseable {
         }
         if (!permits(dataset, environment, product.category.name(), Operation.AUTO_ACQUIRE)
                 || !permits(dataset, environment, "wire-non-display", Operation.DERIVE)
-                || !plan.request().stillAuthorized()) return Optional.of(State.UNAUTHORIZED);
+                || !plan.request().permitsAcquisitionAt(clock.instant())) return Optional.of(State.UNAUTHORIZED);
         return Optional.empty();
     }
 
@@ -280,25 +304,29 @@ public final class ProviderAcquisition implements AutoCloseable {
         return rights.evaluate(Entitlement.Request.withoutRetention(scope)).allowed();
     }
 
-    private Result perform(Plan plan, RoutePolicy policy, Optional<java.util.function.Supplier<Optional<String>>> bearer) {
+    private Result perform(Plan plan, RoutePolicy policy, Optional<java.util.function.Supplier<Optional<String>>> bearer,
+            Optional<Poll> poll) {
         var request = plan.request();
         var product = request.product();
         var attempts = 0;
         try {
             for (int retry = 0; retry < policy.maxAttempts(); retry++) {
-                var refused = authorize(plan, policy).or(() -> admit(product));
-                if (refused.isPresent()) return result(product, refused.orElseThrow(), attempts, List.of());
+                var refused = recheck(plan, policy, poll).or(() -> attemptGate(product, poll, false));
+                if (refused.isPresent()) return finish(product, poll, refused.orElseThrow(), attempts);
                 Optional<String> credential;
                 try {
-                    credential = fixture.isPresent() || !product.requiresToken() ? Optional.empty()
-                            : bearer.flatMap(java.util.function.Supplier::get);
+                    credential = request.product().requiresToken() ? bearer.flatMap(java.util.function.Supplier::get) : Optional.empty();
                 } catch (RuntimeException unavailable) {
-                    isolateAuthentication(product);
-                    return result(product, State.AUTHENTICATION_FAILED, attempts, List.of());
+                    return authenticationFailed(product, poll, attempts);
                 }
+                // Authority or lifecycle can change while a credential supplier is running.
+                refused = recheck(plan, policy, poll);
+                if (refused.isPresent()) return finish(product, poll, refused.orElseThrow(), attempts);
                 if (fixture.isEmpty() && product.requiresToken() && credential.filter(ProviderHttpTransport::validToken).isEmpty()) {
-                    return result(product, State.AUTHENTICATION_FAILED, attempts, List.of());
+                    return finish(product, poll, State.AUTHENTICATION_FAILED, attempts);
                 }
+                refused = attemptGate(product, poll, true);
+                if (refused.isPresent()) return finish(product, poll, refused.orElseThrow(), attempts);
                 attempts++;
                 State state;
                 Optional<Instant> remoteDelay = Optional.empty();
@@ -306,54 +334,57 @@ public final class ProviderAcquisition implements AutoCloseable {
                     var response = fixture.isPresent() ? fixture.orElseThrow().get(request, policy.responseTimeout(), policy.maxResponseBytes())
                             : http.orElseThrow().get(request, policy.responseTimeout(), policy.maxResponseBytes(), credential);
                     var receipt = clock.instant();
+                    var processing = recheck(plan, policy, poll);
+                    if (processing.isPresent()) return finish(product, poll, processing.orElseThrow(), attempts);
                     if (response.status() >= 200 && response.status() < 300) {
-                        if (response.body().length > policy.maxResponseBytes()) return result(product, State.RESPONSE_LIMIT, attempts, List.of());
-                        var processing = authorize(plan, policy);
-                        if (processing.isPresent()) return result(product, processing.orElseThrow(), attempts, List.of());
+                        if (response.body().length > policy.maxResponseBytes()) return finish(product, poll, State.RESPONSE_LIMIT, attempts);
                         var dataset = catalog.resolve(plan.dataset(), product.capability, true).dataset().orElseThrow();
-                        var textPermissions = new ProviderPayloads.TextPermissions(
-                                permits(dataset, plan.environment(), "news-headline", Operation.DERIVE),
-                                permits(dataset, plan.environment(), "news-summary", Operation.DERIVE));
-                        var decoded = ProviderPayloads.decode(request, response, policy.maxItems(), receipt, textPermissions);
-                        success(product, decoded);
-                        return result(product, decoded.state(), attempts, decoded.items());
+                        var textPermissions = textPermissions(plan, dataset);
+                        var decoded = decoder.decode(request, response, policy.maxItems(), receipt, textPermissions);
+                        var acceptance = recheck(plan, policy, poll);
+                        if (acceptance.isPresent()) return finish(product, poll, acceptance.orElseThrow(), attempts);
+                        if (!textPermissions.equals(textPermissions(plan, dataset))) return finish(product, poll, State.UNAUTHORIZED, attempts);
+                        return accept(product, poll, attempts, decoded);
                     }
                     state = status(response.status());
                     if (state == State.THROTTLED || state == State.TRANSIENT_FAILURE) {
                         remoteDelay = response.retryAfter().flatMap(value -> retryAfter(value, clock.instant()));
                     }
                 } catch (ProviderHttpTransport.ResponseLimit ignored) {
-                    return result(product, State.RESPONSE_LIMIT, attempts, List.of());
+                    return finish(product, poll, State.RESPONSE_LIMIT, attempts);
                 } catch (IOException ignored) {
                     state = State.TRANSIENT_FAILURE;
                 } catch (ProviderPayloads.InvalidPayload ignored) {
-                    return result(product, State.SCHEMA_WITHHELD, attempts, List.of());
+                    return finish(product, poll, State.SCHEMA_WITHHELD, attempts);
                 }
-                if (state == State.AUTHENTICATION_FAILED) {
-                    isolateAuthentication(product);
-                    return result(product, state, attempts, List.of());
-                }
-                if (state != State.TRANSIENT_FAILURE && state != State.THROTTLED) return result(product, state, attempts, List.of());
+                if (state == State.AUTHENTICATION_FAILED) return authenticationFailed(product, poll, attempts);
+                if (state != State.TRANSIENT_FAILURE && state != State.THROTTLED) return finish(product, poll, state, attempts);
                 var now = clock.instant();
                 var localDelay = jitter(policy, retry);
                 var retryAt = remoteDelay.orElse(now.plus(localDelay));
                 if (retryAt.isBefore(now.plus(localDelay))) retryAt = now.plus(localDelay);
-                failure(product, state, retryAt);
+                if (!failure(product, poll, state, retryAt)) return finish(product, poll, State.CANCELLED, attempts);
                 var wait = Duration.between(now, retryAt);
                 if (retry + 1 >= policy.maxAttempts() || wait.compareTo(policy.maxRetryDelay()) > 0) {
-                    return result(product, state, attempts, List.of());
+                    return finish(product, poll, state, attempts);
                 }
                 delay.waitFor(wait);
             }
             throw new IllegalStateException("Unreachable acquisition retry state");
         } catch (InterruptedException ignored) {
             Thread.currentThread().interrupt();
-            return result(product, State.CANCELLED, attempts, List.of());
+            return finish(product, poll, State.CANCELLED, attempts);
         }
     }
 
-    private synchronized Optional<State> admit(Product product) {
-        if (closed || Thread.currentThread().isInterrupted()) return Optional.of(State.CANCELLED);
+    private ProviderPayloads.TextPermissions textPermissions(Plan plan, SourceCatalog.Dataset dataset) {
+        return new ProviderPayloads.TextPermissions(
+                permits(dataset, plan.environment(), "news-headline", Operation.DERIVE),
+                permits(dataset, plan.environment(), "news-summary", Operation.DERIVE));
+    }
+
+    private synchronized Optional<State> attemptGate(Product product, Optional<Poll> poll, boolean dispatch) {
+        if (cancelled(poll)) return Optional.of(State.CANCELLED);
         var now = clock.instant();
         var provider = providers.get(product.provider());
         var route = routes.get(product);
@@ -361,21 +392,27 @@ public final class ProviderAcquisition implements AutoCloseable {
         if (now.isBefore(provider.retryAt) || now.isBefore(route.retryAt) || !provider.hasBudget(now) || !route.hasBudget(now)) {
             return Optional.of(State.THROTTLED);
         }
-        provider.attempts.addLast(now);
-        route.attempts.addLast(now);
+        if (dispatch) {
+            provider.attempts.addLast(now);
+            route.attempts.addLast(now);
+        }
         return Optional.empty();
     }
 
-    private synchronized void success(Product product, ProviderPayloads.Decoded decoded) {
+    /** Result acceptance and successful coverage use the same lock as runtime and individual poll cancellation. */
+    private synchronized Result accept(Product product, Optional<Poll> poll, int attempts, ProviderPayloads.Decoded decoded) {
+        if (cancelled(poll)) return result(product, State.CANCELLED, attempts, List.of());
         providers.get(product.provider()).failures = 0;
         var route = routes.get(product);
         route.checked = Optional.of(decoded.received());
         decoded.items().stream().flatMap(item -> item.sourceTime().stream()).max(Instant::compareTo)
                 .filter(value -> route.observed.filter(previous -> !value.isAfter(previous)).isEmpty())
                 .ifPresent(value -> route.observed = Optional.of(value));
+        return result(product, decoded.state(), attempts, decoded.items());
     }
 
-    private synchronized void failure(Product product, State state, Instant retryAt) {
+    private synchronized boolean failure(Product product, Optional<Poll> poll, State state, Instant retryAt) {
+        if (cancelled(poll)) return false;
         var route = routes.get(product);
         route.retryAt = retryAt;
         var provider = providers.get(product.provider());
@@ -384,13 +421,21 @@ public final class ProviderAcquisition implements AutoCloseable {
             provider.circuitUntil = clock.instant().plus(settings.providers().get(product.provider()).cooldown());
             provider.failures = 0;
         }
+        return true;
     }
 
-    private synchronized void isolateAuthentication(Product product) {
+    private synchronized Result authenticationFailed(Product product, Optional<Poll> poll, int attempts) {
+        if (cancelled(poll)) return result(product, State.CANCELLED, attempts, List.of());
         providers.get(product.provider()).circuitUntil = clock.instant().plus(settings.providers().get(product.provider()).cooldown());
+        return result(product, State.AUTHENTICATION_FAILED, attempts, List.of());
     }
 
-    private synchronized Result result(Product product, State state, int attempts, List<ProviderPayloads.Item> items) {
+    private synchronized Result finish(Product product, Optional<Poll> poll, State state, int attempts) {
+        return result(product, cancelled(poll) ? State.CANCELLED : state, attempts, List.of());
+    }
+
+    // Called only with the lifecycle lock held.
+    private Result result(Product product, State state, int attempts, List<ProviderPayloads.Item> items) {
         var route = routes.get(product);
         if (route == null) return new Result(new Diagnostics(state, attempts, Optional.empty(), Optional.empty(), Optional.empty()), items);
         var provider = providers.get(product.provider());
@@ -400,28 +445,65 @@ public final class ProviderAcquisition implements AutoCloseable {
     }
 
     /** Fixed delay, bounded to one active registration per product. Historical work is explicitly requested. */
-    public synchronized Optional<ScheduledFuture<?>> schedule(Plan registration, java.util.function.Supplier<Optional<Plan>> next,
+    public Optional<ScheduledFuture<?>> schedule(Plan registration, java.util.function.Supplier<Optional<Plan>> next,
             java.util.function.Supplier<Optional<String>> bearer, java.util.function.Consumer<Diagnostics> monitor) {
         var product = registration.request().product();
         var route = settings.routes().get(product);
-        var current = schedules.get(product);
-        if (closed || route == null || route.pollInterval() == null || current != null && !current.isDone()
-                || authorize(registration, route).isPresent()) return Optional.empty();
-        var future = scheduler.scheduleWithFixedDelay(() -> {
-            var outcome = next.get().filter(plan -> plan.dataset().equals(registration.dataset())
-                    && plan.request().product() == product && plan.environment() == registration.environment())
-                    .map(plan -> fetch(plan, bearer)).orElseGet(() -> result(product, State.WRONG_SCOPE, 0, List.of()));
-            monitor.accept(outcome.diagnostics());
-        }, 0, route.pollInterval().toMillis(), TimeUnit.MILLISECONDS);
-        schedules.put(product, future);
-        return Optional.of(future);
+        if (route == null || route.pollInterval() == null || recheck(registration, route, Optional.empty()).isPresent()) {
+            return Optional.empty();
+        }
+        synchronized (this) {
+            var current = schedules.get(product);
+            if (closed || current != null && (!current.isDone() || current.running)) return Optional.empty();
+            var poll = new Poll();
+            var scope = Optional.of(poll);
+            poll.task = scheduler.scheduleWithFixedDelay(() -> {
+                synchronized (this) {
+                    if (cancelled(scope)) return;
+                    poll.running = true;
+                }
+                try {
+                    var outcome = next.get().filter(plan -> plan.dataset().equals(registration.dataset())
+                            && plan.request().product() == product && plan.environment() == registration.environment())
+                            .map(plan -> fetch(plan, Optional.of(bearer), scope))
+                            .orElseGet(() -> finish(product, scope, State.WRONG_SCOPE, 0));
+                    monitor.accept(outcome.diagnostics());
+                } finally {
+                    synchronized (this) { poll.running = false; }
+                }
+            }, 0, route.pollInterval().toMillis(), TimeUnit.MILLISECONDS);
+            schedules.put(product, poll);
+            return Optional.of(poll);
+        }
     }
 
-    @Override public synchronized void close() {
-        closed = true;
-        schedules.values().forEach(task -> task.cancel(true));
-        scheduler.shutdownNow();
-        running.stream().filter(thread -> thread != Thread.currentThread()).forEach(Thread::interrupt);
+    private final class Poll implements ScheduledFuture<Object> {
+        // Published by the runtime lock before the scheduled callback or returned handle can use it.
+        private ScheduledFuture<?> task;
+        private boolean running;
+
+        @Override public boolean cancel(boolean mayInterrupt) {
+            synchronized (ProviderAcquisition.this) { return task.cancel(mayInterrupt); }
+        }
+        @Override public boolean isCancelled() { return task.isCancelled(); }
+        @Override public boolean isDone() { return task.isDone(); }
+        @Override public Object get() throws InterruptedException, ExecutionException { return task.get(); }
+        @Override public Object get(long timeout, TimeUnit unit) throws InterruptedException, ExecutionException, TimeoutException {
+            return task.get(timeout, unit);
+        }
+        @Override public long getDelay(TimeUnit unit) { return task.getDelay(unit); }
+        @Override public int compareTo(Delayed other) { return task.compareTo(other instanceof Poll poll ? poll.task : other); }
+    }
+
+    @Override public void close() {
+        synchronized (this) {
+            if (closed) return;
+            closed = true;
+            schedules.values().forEach(task -> task.cancel(true));
+            schedules.clear();
+            scheduler.shutdownNow();
+            running.stream().filter(thread -> thread != Thread.currentThread()).forEach(Thread::interrupt);
+        }
         http.ifPresent(ProviderHttpTransport::close);
     }
 

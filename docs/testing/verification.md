@@ -118,3 +118,7 @@ All three **GMIE-4.3A-4.2D-IR-001** assertions failed on the reviewed production
 ## Phase 4.1B.1 + 4.1C.1 provider acquisition foundation
 
 Entry **GMIE-4.3A-4.2D-R.1-IR-001** accepted `790d3149ed0472a3896f244e78c5e504481f07ae`. The focused isolated run passed 169 cases, including two real PostgreSQL fixture cases. Full offline Maven verification passed 470 cases, including all 445 baseline cases and 65 PostgreSQL cases, with zero failures, errors or skips. Added 24 offline cases and one PostgreSQL case. The [phase record](../status/phase-4.1b.1-4.1c.1.md) records route and rights limits, verified synthetic lifecycle behavior, migration comparison and exact fixture cleanup. No actual provider requests occurred.
+
+## Phase 4.1B.1 + 4.1C.1-R.1 acquisition lifecycle and current constituent scope
+
+Both **GMIE-4.1B.1-4.1C.1-IR-001** regressions failed on the unchanged reviewed production code at `ec81f372defb4f3e544cb0511d6ae0787d558dd3` and passed with unchanged assertions after remediation. The focused suite passed 150 cases, including three PostgreSQL cases. The complete offline Maven verification passed 485 cases, including all 470 baseline cases and 66 isolated PostgreSQL integrations, with zero failures, errors or skips. Added 14 offline cases and one PostgreSQL case. The [remediation ledger](../status/phase-4.1b.1-4.1c.1-r.1.md) records the before/after observations, cancellation ordering, acquisition-clock authority, historical replay, migration parity and exact-label cleanup.

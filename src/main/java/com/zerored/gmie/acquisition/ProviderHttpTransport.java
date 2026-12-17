@@ -26,13 +26,14 @@ final class ProviderHttpTransport implements AutoCloseable {
 
     ProviderHttpTransport(Duration connectionTimeout) { this.connectionTimeout = connectionTimeout; }
 
-    private synchronized HttpClient client() throws InterruptedException {
-        if (closed) throw new InterruptedException();
+    private synchronized CompletableFuture<HttpResponse<byte[]>> dispatch(HttpRequest request, int maxBytes)
+            throws InterruptedException {
+        if (closed || Thread.currentThread().isInterrupted()) throw new InterruptedException();
         if (client == null) {
             client = HttpClient.newBuilder().connectTimeout(connectionTimeout)
                     .followRedirects(HttpClient.Redirect.NEVER).proxy(ProxySelector.of(null)).build();
         }
-        return client;
+        return client.sendAsync(request, info -> new BoundedBody(maxBytes));
     }
 
     static boolean validToken(String token) {
@@ -45,7 +46,7 @@ final class ProviderHttpTransport implements AutoCloseable {
         var request = HttpRequest.newBuilder(plan.uri()).timeout(timeout).GET()
                 .header("Accept", plan.product().rss() ? "application/rss+xml, application/xml, text/xml" : "application/json");
         bearer.ifPresent(token -> request.header("Authorization", "Bearer " + token));
-        var pending = client().sendAsync(request.build(), info -> new BoundedBody(maxBytes));
+        var pending = dispatch(request.build(), maxBytes);
         try {
             var response = pending.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
             return new ProviderAcquisition.WireResponse(response.statusCode(),

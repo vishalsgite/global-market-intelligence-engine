@@ -1388,6 +1388,86 @@ class FixturePostgresTest {
     }
 
     @Test
+    void acquisitionRechecksCommittedMembershipRevisionWithoutChangingHistoricalInterpretation() throws Exception {
+        var fixture = new Fixture("constituent-acquisition-review");
+        var start = fixture.created;
+        var policy = constituentPolicy(fixture, null);
+        var company = new ConstituentAuthority.CompanyId("fixture-listed-member");
+        var window = new Window(start.minusSeconds(5), start.plusSeconds(180));
+        var isin = "XY0000000011";
+        var instrument = new ProviderRequest.NewsInstrument(company, isin);
+        var entity = new ConstituentAuthority.Entity(company, ConstituentAuthority.EntityKind.LEGAL_COMPANY, window,
+                List.of(new ConstituentAuthority.Security("fixture-cash", Optional.of(isin), window,
+                        List.of(new ConstituentAuthority.Listing("fixture-nse", "NSE", window)))));
+        var first = new ConstituentAuthority.Membership("initial-cohort", window,
+                ConstituentAuthority.Completeness.COMPLETE_DECLARED_FIXTURE_COHORT, Set.of(company),
+                List.of(new ConstituentAuthority.MembershipRow(company, Optional.empty(), true, window)));
+        var changed = new ConstituentAuthority.Membership("corrected-cohort", window,
+                ConstituentAuthority.Completeness.COMPLETE_DECLARED_FIXTURE_COHORT, Set.of(company),
+                List.of(new ConstituentAuthority.MembershipRow(company, Optional.empty(), true, new Window(window.from(), start.plusSeconds(90))),
+                        new ConstituentAuthority.MembershipRow(company, Optional.empty(), false, new Window(start.plusSeconds(90), window.until()))));
+        var identity = constituentFact(fixture, entity, "first", null, start.plusSeconds(2));
+        var initial = constituentFact(fixture, first, "first", null, start.plusSeconds(3));
+        fixture.clock.move(start.plusSeconds(10));
+        assertEquals(QUALIFIED, fixture.journal.append(policy, identity).outcome());
+        assertEquals(QUALIFIED, fixture.journal.append(policy, initial).outcome());
+        var entityStream = new ConstituentAuthority.Stream(entity.kind(), entity.subject(), List.of(constituentEdition(identity, entity)));
+        var firstEdition = constituentEdition(initial, first);
+        var firstRegistry = new ConstituentAuthority.Registry("fixture-current-membership", fixture.dataset,
+                List.of(entityStream, new ConstituentAuthority.Stream(first.kind(), first.subject(), List.of(firstEdition))));
+        var planner = new ConstituentPlanner(eventSettings(), firstRegistry, Optional.of(new EventEvidence.Journal(fixture.journal, policy)));
+        fixture.clock.move(start.plusSeconds(95));
+        var planningTime = start.plusSeconds(65);
+        var planningCut = new Cut(planningTime, planningTime, Mode.SYNTHETIC, Use.KNOWN_CONTEXT, Optional.empty());
+        var planned = ProviderRequest.constituentNews(planner, planningCut, List.of(instrument), 1, 5).orElseThrow();
+        var historical = constituentPlan(fixture.journal, policy, firstRegistry, company, start.plusSeconds(95), start.plusSeconds(95));
+        assertEquals(List.of(company), historical.independentTargets());
+
+        // An earlier payload clock cannot make a correction acquired after the historical cutoff visible earlier.
+        var correction = constituentFact(fixture, changed, "corrected", initial.claim().revision(), start.plusSeconds(70));
+        fixture.clock.move(start.plusSeconds(100));
+        assertEquals(CORRECTION, fixture.journal.append(policy, correction).outcome());
+        var fullRegistry = new ConstituentAuthority.Registry(firstRegistry.version(), fixture.dataset, List.of(entityStream,
+                new ConstituentAuthority.Stream(first.kind(), first.subject(), List.of(firstEdition, constituentEdition(correction, changed)))));
+        fixture.clock.move(start.plusSeconds(101));
+        var reopened = new FixtureJournal(FixtureDatabase.activate(configuration), fixture.clock);
+        assertEquals(historical, constituentPlan(reopened, policy, fullRegistry, company, start.plusSeconds(95), start.plusSeconds(95)));
+        var current = constituentPlan(reopened, policy, fullRegistry, company, fixture.clock.instant(), fixture.clock.instant());
+        assertEquals(ConstituentAuthority.MembershipStatus.NON_MEMBER, current.decisions().getFirst().atDecision());
+        assertEquals(Optional.of(start.plusSeconds(100)), current.universe().proof().orElseThrow().journalVisibleAt());
+
+        var syntheticNews = new Dataset(new DatasetId(PROVIDER, "review-no-provider-news"), Route.IN_MEMORY, Set.of(Capability.SNAPSHOT),
+                Set.of(Category.PUBLICATION), Qualification.QUALIFIED, "invented-wire", "fixture-wire-rights");
+        var catalog = new com.zerored.gmie.source.SourceCatalog(
+                List.of(new ProviderDefinition(PROVIDER, Qualification.QUALIFIED, true, true)), List.of(syntheticNews));
+        var product = planned.product();
+        var budget = new ProviderAcquisition.Budget(5, Duration.ofSeconds(1));
+        var configuration = new ProviderAcquisition.Settings(null, Map.of(Family.UPSTOX,
+                new ProviderAcquisition.ProviderPolicy(List.of(budget), 1, 2, Duration.ofSeconds(5))),
+                Map.of(product, new ProviderAcquisition.RoutePolicy(syntheticNews.id().name(), product.schema(), Set.of(), List.of(budget),
+                        Duration.ofMillis(500), null, 4096, 5, 1, Duration.ofMillis(2), Duration.ofSeconds(1), true)));
+        var grants = List.of("PUBLICATION", "wire-non-display").stream().map(field -> new Entitlement.Grant(field, 1,
+                new Entitlement.Scope(syntheticNews.id(), Route.IN_MEMORY, field, Entitlement.Environment.SYNTHETIC,
+                        Entitlement.Purpose.FIXTURE, Destination.IN_MEMORY,
+                        field.equals("PUBLICATION") ? Operation.AUTO_ACQUIRE : Operation.DERIVE, syntheticNews.entitlementReference()),
+                Entitlement.Effect.ALLOW, window.from(), window.from(), window.until(), TRUST, List.of())).toList();
+        var reopenedPlanner = new ConstituentPlanner(eventSettings(), fullRegistry, Optional.of(new EventEvidence.Journal(reopened, policy)));
+        var reconstructed = ProviderRequest.constituentNews(reopenedPlanner, planningCut, List.of(instrument), 1, 5).orElseThrow();
+        assertEquals(planned.uri(), reconstructed.uri());
+        try (var runtime = ProviderAcquisition.fixtures(configuration, catalog,
+                new Entitlement(fixture.clock, Set.of(TRUST), grants), fixture.clock,
+                (request, timeout, maxBytes) -> fail("Superseded membership reached fixture transport"))) {
+            for (var earlierPlan : List.of(planned, reconstructed)) {
+                var result = runtime.fetch(new ProviderAcquisition.Plan(syntheticNews.id(), earlierPlan, Entitlement.Environment.SYNTHETIC));
+                assertEquals(ProviderAcquisition.State.UNAUTHORIZED, result.diagnostics().state());
+                assertEquals(0, result.diagnostics().attempts());
+            }
+        }
+        assertEquals(3, fixture.countEvidence());
+        assertEquals(0, fixture.countOutputs());
+    }
+
+    @Test
     void constituentAuthorityRechecksAuthorizationExpiryAndPurgeBeforeAnyNewPlan() throws Exception {
         var fixture = new Fixture("constituent-retention");
         var start = fixture.clock.instant();

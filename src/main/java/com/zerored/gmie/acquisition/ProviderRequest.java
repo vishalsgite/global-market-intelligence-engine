@@ -7,10 +7,12 @@ import com.zerored.gmie.source.SourceCatalog.Capability;
 import com.zerored.gmie.source.SourceCatalog.Category;
 import com.zerored.gmie.source.SourceCatalog.Family;
 import com.zerored.gmie.source.SourceCatalog.Route;
+import com.zerored.gmie.temporal.TemporalEvidence;
 import com.zerored.gmie.temporal.TemporalEvidence.Cut;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
@@ -68,7 +70,14 @@ public final class ProviderRequest {
 
     private record NewsAuthority(ConstituentPlanner planner, ConstituentPlan.Request request,
             List<NewsInstrument> instruments) {
-        boolean current() { return authorized(planner, request, instruments); }
+        boolean permitsAcquisitionAt(Instant now) {
+            if (now.isBefore(request.cut().decisionAt())) return false;
+            // Historical ordering evidence belongs to the original interpretation cut. A poll has its own knowledge cut.
+            var currentCut = new Cut(now, now, request.cut().mode(), TemporalEvidence.Use.KNOWN_CONTEXT, Optional.empty());
+            var current = new ConstituentPlan.Request(request.index(), currentCut, new ConstituentPlan.EventSpan(now, now),
+                    request.mentions());
+            return authorized(planner, current, instruments);
+        }
     }
 
     public record NewsInstrument(ConstituentAuthority.CompanyId company, String isin) {
@@ -161,7 +170,9 @@ public final class ProviderRequest {
     int pageSize() { return pageSize; }
     Optional<LocalDate> from() { return from; }
     Optional<LocalDate> through() { return through; }
-    boolean stillAuthorized() { return newsAuthority.map(NewsAuthority::current).orElse(true); }
+    boolean permitsAcquisitionAt(Instant now) {
+        return newsAuthority.map(authority -> authority.permitsAcquisitionAt(now)).orElse(true);
+    }
 
     static void checkGlobalKey(String key) {
         if (!key.matches("GLOBAL_(INDEX|INDICATOR)\\|[A-Za-z0-9^][A-Za-z0-9^ ._&-]{0,63}")) {

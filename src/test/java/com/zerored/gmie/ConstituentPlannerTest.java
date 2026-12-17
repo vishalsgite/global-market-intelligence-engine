@@ -612,6 +612,47 @@ class ConstituentPlannerTest {
         }
     }
 
+    @Test
+    void reviewOldNewsRequestCannotAcquireAfterConstituentRemoval() {
+        var fixture = new Fixture();
+        var isin = "XY0000000011";
+        fixture.original(entity(A, security("a-shares", isin, "a-nse", "NSE")), 5);
+        fixture.original(manifest("news-removal", Set.of(A), row(A, true, 0, 100), row(A, false, 100, 300)), 10);
+        var instrument = new ProviderRequest.NewsInstrument(A, isin);
+        var planner = fixture.planner();
+        var request = ProviderRequest.constituentNews(planner, cut(65), List.of(instrument), 1, 10).orElseThrow();
+        assertTrue(ProviderRequest.constituentNews(planner, cut(100), List.of(instrument), 1, 10).isEmpty());
+
+        var product = request.product();
+        var data = new Dataset(new DatasetId(PROVIDER, "review-removal-news"), Route.IN_MEMORY, Set.of(Capability.SNAPSHOT),
+                Set.of(Category.PUBLICATION), Qualification.QUALIFIED, "invented-wire", AGREEMENT);
+        var catalog = new SourceCatalog(List.of(new ProviderDefinition(PROVIDER, Qualification.QUALIFIED, true, true)), List.of(data));
+        var clock = java.time.Clock.fixed(at(101), java.time.ZoneOffset.UTC);
+        var budget = new ProviderAcquisition.Budget(8, java.time.Duration.ofSeconds(1));
+        var policy = new ProviderAcquisition.RoutePolicy(data.id().name(), product.schema(), Set.of(), List.of(budget),
+                java.time.Duration.ofMillis(500), null, 4096, 20, 1, java.time.Duration.ofMillis(2), java.time.Duration.ofSeconds(1), true);
+        var settings = new ProviderAcquisition.Settings(null, Map.of(Family.UPSTOX, new ProviderAcquisition.ProviderPolicy(
+                List.of(budget), 1, 2, java.time.Duration.ofSeconds(1))), Map.of(product, policy));
+        var evidence = new Entitlement.Evidence("fixture", "v1", "review-removal-news");
+        var grants = new ArrayList<Entitlement.Grant>();
+        for (var key : List.of("PUBLICATION", "wire-non-display")) {
+            var scope = new Entitlement.Scope(data.id(), Route.IN_MEMORY, key, Entitlement.Environment.SYNTHETIC, Entitlement.Purpose.FIXTURE,
+                    Entitlement.Destination.IN_MEMORY, key.equals("PUBLICATION") ? Operation.AUTO_ACQUIRE : Operation.DERIVE, AGREEMENT);
+            grants.add(new Entitlement.Grant(key, 1, scope, Entitlement.Effect.ALLOW, at(0), at(0), at(190), evidence, List.of()));
+        }
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        try (var runtime = ProviderAcquisition.fixtures(settings, catalog, new Entitlement(clock, Set.of(evidence), grants), clock,
+                (query, timeout, maximum) -> {
+                    calls.incrementAndGet();
+                    return new ProviderAcquisition.WireResponse(404, "application/json", Optional.empty(), new byte[0]);
+                })) {
+            var result = runtime.fetch(new ProviderAcquisition.Plan(data.id(), request, Entitlement.Environment.SYNTHETIC));
+            assertAll(
+                    () -> assertEquals(0, calls.get()),
+                    () -> assertEquals(ProviderAcquisition.State.UNAUTHORIZED, result.diagnostics().state()));
+        }
+    }
+
     private static Fixture standard() {
         var f = new Fixture();
         for (var company : List.of(A, B, C, SUPPLIER, CUSTOMER, COMPETITOR)) f.original(entity(company), 5);
