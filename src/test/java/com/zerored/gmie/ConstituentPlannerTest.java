@@ -653,6 +653,35 @@ class ConstituentPlannerTest {
         }
     }
 
+    @Test
+    void operationalCohortPagingCoversFiftyEffectiveMembersWithDeterministicBoundedBatches() {
+        var fixture = new Fixture();
+        var candidates = new ArrayList<ProviderRequest.NewsInstrument>();
+        var roster = new java.util.HashSet<CompanyId>();
+        var membership = new ArrayList<MembershipRow>();
+        for (int i = 0; i < 52; i++) {
+            var company = new CompanyId("invented-cohort-" + i);
+            var isin = "XY%010d".formatted(i);
+            fixture.original(entity(company, security("security-" + i, isin, "listing-" + i, "NSE")), 5);
+            candidates.add(new ProviderRequest.NewsInstrument(company, isin));
+            roster.add(company);
+            membership.add(i < 50 ? active(company) : row(company, false, 0, 300));
+        }
+        fixture.original(manifest("complete-invented-operational-cohort", roster, membership.toArray(MembershipRow[]::new)), 12);
+        var planner = fixture.planner();
+        var page = com.zerored.gmie.acquisition.NewsCohortPlan.page(planner, cut(65), candidates, 20, 2, 10, 3);
+        var reverse = new ArrayList<>(candidates);
+        java.util.Collections.reverse(reverse);
+        var repeated = com.zerored.gmie.acquisition.NewsCohortPlan.page(planner, cut(65), reverse, 20, 2, 10, 3);
+        var uris = page.requests().stream().map(ProviderRequest::uri).toList();
+        assertEquals(uris, repeated.requests().stream().map(ProviderRequest::uri).toList());
+        assertEquals(List.of(candidates.get(50), candidates.get(51)), page.withheld());
+        assertEquals(List.of(20L, 20L, 10L), uris.stream().map(uri -> uri.getQuery().split(",").length * 1L).toList());
+        assertTrue(uris.stream().allMatch(uri -> uri.getQuery().endsWith("page_number=2&page_size=10")));
+        assertThrows(IllegalArgumentException.class,
+                () -> com.zerored.gmie.acquisition.NewsCohortPlan.page(planner, cut(65), candidates, 20, 4, 10, 3));
+    }
+
     private static Fixture standard() {
         var f = new Fixture();
         for (var company : List.of(A, B, C, SUPPLIER, CUSTOMER, COMPETITOR)) f.original(entity(company), 5);

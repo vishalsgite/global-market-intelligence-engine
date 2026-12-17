@@ -6,6 +6,9 @@ import static com.zerored.gmie.storage.JournalRequest.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 import com.zerored.gmie.acquisition.FixtureQuoteNormalization;
+import com.zerored.gmie.acquisition.IngestionMarket;
+import com.zerored.gmie.acquisition.OperationalIngestion;
+import com.zerored.gmie.acquisition.OperationalIntelligence;
 import com.zerored.gmie.acquisition.ProviderAcquisition;
 import com.zerored.gmie.acquisition.ProviderRequest;
 import com.zerored.gmie.evidence.Eligibility;
@@ -1137,6 +1140,622 @@ class FixturePostgresTest {
     }
 
     @Test
+    void scheduledOperationalIngestionCommitsQuoteThenReplaysItsNativeContextWithoutDuplicates() throws Exception {
+        var wire = new OperationalWire("scheduled");
+        var processed = new java.util.concurrent.CompletableFuture<OperationalIngestion.Report>();
+        try (var ingestion = wire.ingestion(wire.fixture.journal, wire.quote("101.250"))) {
+            var schedule = ingestion.schedule(wire.plan, () -> Optional.of(wire.plan), processed::complete).orElseThrow();
+            var result = processed.get(5, TimeUnit.SECONDS);
+            schedule.cancel(false);
+            assertEquals(OperationalIngestion.Progress.ADVANCED, result.progress());
+            var item = result.items().getFirst();
+            assertEquals(OperationalIngestion.State.PERSISTED, item.state());
+            assertEquals(wire.start.plusSeconds(20), result.commitObservedAt().orElseThrow());
+            wire.fixture.clock.move(wire.start.plusSeconds(40));
+            var reopened = new FixtureJournal(FixtureDatabase.activate(configuration), wire.fixture.clock);
+            var before = wire.context(wire.fixture.journal, item, wire.start.plusSeconds(15));
+            var after = wire.context(wire.fixture.journal, item, wire.start.plusSeconds(40));
+            assertTrue(before.cells().getFirst().evidence().isEmpty());
+            var nativeFact = after.cells().getFirst().evidence().orElseThrow();
+            assertEquals(item.edition().orElseThrow(), nativeFact.fact().claim().revision());
+            assertEquals(Optional.of(wire.start.plusSeconds(20)), nativeFact.journalVisibleAt());
+            assertEquals(0, new BigDecimal("101.250").compareTo(((Observation.MarketValue) nativeFact.fact().value().orElseThrow()).value()));
+            assertEquals(Observation.PriceBasis.OBSERVATION, ((Observation.MarketValue) nativeFact.fact().value().orElseThrow()).basis());
+            assertEquals(Duration.between(wire.observed, wire.start.plusSeconds(40)),
+                    after.cells().getFirst().age().orElseThrow().sourceAge());
+            assertEquals(after, wire.context(reopened, item, wire.start.plusSeconds(40)));
+            var progress = reopened.checkpoint(wire.policy, wire.bootstrap.partition()).orElseThrow();
+            assertEquals(new Poll(wire.observed), progress.cursor());
+            assertEquals(1, progress.version());
+            assertEquals(1, wire.fixture.countEvidence());
+            assertEquals(0, wire.fixture.countOutputs());
+            assertTrue(reopened.outbox().prepare(wire.policy,
+                    wire.fixture.query(nativeFact.fact(), wire.start.plusSeconds(40)), UUID.randomUUID()).isEmpty());
+
+            var replay = ingestion.acquire(wire.plan);
+            assertEquals(OperationalIngestion.State.DUPLICATE, replay.items().getFirst().state());
+            assertEquals(OperationalIngestion.Progress.NO_CHANGE, replay.progress());
+            assertEquals(progress, reopened.checkpoint(wire.policy, wire.bootstrap.partition()).orElseThrow());
+            assertEquals(1, wire.fixture.countEvidence());
+        }
+    }
+
+    @Test
+    void operationalIngestionRollsBackProgressAndRecoversEvidenceAfterDurableFailures() throws Exception {
+        var wire = new OperationalWire("rollback");
+        var database = FixtureDatabase.activate(configuration);
+        var failed = new FixtureJournal(database, wire.fixture.clock, boundary -> {
+            if (boundary == FixtureJournal.Boundary.BEFORE_CHECKPOINT) throw new FixtureDatabase.StorageUnavailable("fixture failure", null);
+        });
+        try (var ingestion = wire.ingestion(failed, wire.quote("99.5"))) {
+            var report = ingestion.acquire(wire.plan);
+            assertEquals(OperationalIngestion.Progress.PENDING, report.progress());
+            assertEquals(OperationalIngestion.State.DURABLE_PENDING, report.items().getFirst().state());
+            assertTrue(report.commitObservedAt().isEmpty());
+        }
+        assertEquals(0, wire.fixture.countEvidence());
+        assertEquals(wire.bootstrap, wire.fixture.journal.checkpoint(wire.policy, wire.bootstrap.partition()).orElseThrow());
+        var afterCommit = new FixtureJournal(database, wire.fixture.clock, boundary -> {
+            if (boundary == FixtureJournal.Boundary.AFTER_COMMIT_BEFORE_VISIBILITY) {
+                throw new FixtureDatabase.StorageUnavailable("fixture witness failure", null);
+            }
+        });
+        var reopened = new FixtureJournal(database, wire.fixture.clock);
+        try (var ingestion = wire.ingestion(afterCommit, wire.quote("99.5"))) {
+            assertEquals(OperationalIngestion.Progress.PENDING, ingestion.acquire(wire.plan).progress());
+        }
+        assertEquals(1, wire.fixture.countEvidence());
+        assertEquals(1, reopened.checkpoint(wire.policy, wire.bootstrap.partition()).orElseThrow().version());
+        wire.fixture.clock.move(wire.start.plusSeconds(40));
+        try (var ingestion = wire.ingestion(reopened, wire.quote("99.5"))) {
+            assertEquals(1, ingestion.recoverVisibility(wire.policy));
+            wire.fixture.clock.move(wire.start.plusSeconds(45));
+            var completed = ingestion.acquire(wire.plan);
+            var selected = completed.items().getFirst();
+            assertEquals(OperationalIngestion.State.DUPLICATE, selected.state());
+            assertEquals(1, wire.fixture.countEvidence());
+            assertTrue(wire.context(reopened, selected, wire.start.plusSeconds(30)).cells().getFirst().evidence().isEmpty());
+            assertEquals(Optional.of(wire.start.plusSeconds(40)), wire.context(reopened, selected, wire.start.plusSeconds(45))
+                    .cells().getFirst().evidence().orElseThrow().journalVisibleAt());
+        }
+        var changed = wire.fixture.created.plusSeconds(44);
+        wire.fixture.clock.move(changed);
+        try (var ingestion = wire.ingestion(reopened, wire.quote("103.5"))) {
+            assertEquals(OperationalIngestion.State.CONFLICT, ingestion.acquire(wire.plan).items().getFirst().state());
+            assertEquals(1, reopened.checkpoint(wire.policy, wire.bootstrap.partition()).orElseThrow().version());
+        }
+    }
+
+    @Test
+    void cancelledScheduledPayloadCannotCreateDurableEvidenceAndNextIndependentRouteSurvives() throws Exception {
+        var wire = new OperationalWire("cancelled");
+        var product = wire.plan.request().product();
+        var pib = ProviderRequest.Product.PIB_PRESS_FEED;
+        var discovery = new Dataset(new DatasetId(PROVIDER, "operational-cancel-rss"), Route.IN_MEMORY, Set.of(Capability.PUBLICATION),
+                Set.of(Category.PUBLICATION), Qualification.QUALIFIED, "fixture-wire-rss", "invented-grant");
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var hold = new java.util.concurrent.CountDownLatch(1);
+        var processed = new java.util.concurrent.CompletableFuture<OperationalIngestion.Report>();
+        var quote = wire.quote("106.5");
+        var runtime = operationalRuntime(wire.fixture.clock, Map.of(product, wire.policy.dataset(), pib, discovery),
+                Map.of(product, Set.of(wire.key)), (request, timeout, maxBytes) -> {
+                    if (request.product() == pib) {
+                        return new ProviderAcquisition.WireResponse(200, "application/rss+xml", Optional.empty(), """
+                                <rss version="2.0"><channel><item><link>https://pib.gov.in/independent-fixture</link></item></channel></rss>
+                                """.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    }
+                    entered.countDown();
+                    try {
+                        if (!hold.await(5, TimeUnit.SECONDS)) throw new AssertionError("Fixture worker was not cancelled");
+                    } catch (InterruptedException consumed) {
+                        // Simulate a provider completing after a caller cancellation.
+                    }
+                    return wireJson(quote);
+                });
+        try (var ingestion = new OperationalIngestion(runtime, wire.fixture.journal, Map.of(product, wire.lane))) {
+            var scheduled = ingestion.schedule(wire.plan, () -> Optional.of(wire.plan), processed::complete).orElseThrow();
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            assertTrue(scheduled.cancel(true));
+            var rejected = processed.get(5, TimeUnit.SECONDS);
+            assertEquals(OperationalIngestion.State.CANCELLED, rejected.items().getFirst().state());
+            assertTrue(rejected.commitObservedAt().isEmpty());
+            assertEquals(0, wire.fixture.countEvidence());
+            assertTrue(wire.fixture.journal.checkpoint(wire.policy, wire.bootstrap.partition()).isEmpty());
+            var independent = ingestion.acquire(new ProviderAcquisition.Plan(discovery.id(), ProviderRequest.feed(pib),
+                    Entitlement.Environment.SYNTHETIC));
+            assertEquals(OperationalIngestion.State.DISCOVERY_ONLY, independent.items().getFirst().state());
+        } finally {
+            hold.countDown();
+        }
+    }
+
+    @Test
+    void qualifiedMarketHandoffStillWithholdsNormalizedRetentionWhenRightsAreAbsent() throws Exception {
+        var wire = new OperationalWire("retention-denied");
+        var omitted = wire.fixture.policy(wire.fixture.clock, Operation.NORMALIZED_RETENTION, Category.MARKET);
+        var restricted = new Policy(wire.policy.dataset(), wire.policy.category(), omitted.rights(), wire.policy.temporalPolicies());
+        var product = wire.plan.request().product();
+        var runtime = operationalRuntime(wire.fixture.clock, Map.of(product, restricted.dataset()), Map.of(product, Set.of(wire.key)),
+                (request, timeout, maxBytes) -> wireJson(wire.quote("106.70")));
+        try (var ingestion = new OperationalIngestion(runtime, wire.fixture.journal, Map.of(product,
+                new OperationalIngestion.MarketLane(restricted, wire.lane.mapping(), Optional.of(wire.bootstrap))))) {
+            var result = ingestion.acquire(wire.plan);
+            assertEquals(ProviderAcquisition.State.COMPLETE, result.acquisition().orElseThrow().state());
+            assertEquals(OperationalIngestion.State.TRANSIENT_ONLY, result.items().getFirst().state());
+            assertTrue(result.items().getFirst().edition().isEmpty());
+            assertTrue(result.commitObservedAt().isEmpty());
+            assertEquals(0, wire.fixture.countEvidence());
+            assertTrue(wire.fixture.journal.checkpoint(wire.policy, wire.bootstrap.partition()).isEmpty());
+        }
+    }
+
+    @Test
+    void operationalMissingClockAndPartialPayloadDoNotAdvancePollingProgress() throws Exception {
+        var wire = new OperationalWire("partial");
+        var missing = wire.quote("101.250").replaceAll("\"last_trade_time\":\"[0-9]+\",", "");
+        try (var ingestion = wire.ingestion(wire.fixture.journal, missing)) {
+            var outcome = ingestion.acquire(wire.plan);
+            assertEquals(ProviderAcquisition.State.PARTIAL, outcome.acquisition().orElseThrow().state());
+            assertEquals(OperationalIngestion.State.MISSING_CLOCK, outcome.items().getFirst().state());
+            assertTrue(wire.fixture.journal.checkpoint(wire.policy, wire.bootstrap.partition()).isEmpty());
+            assertEquals(0, wire.fixture.countEvidence());
+        }
+        var another = "GLOBAL_INDEX|Unreturned 42";
+        var partialPlan = new ProviderAcquisition.Plan(wire.policy.dataset().id(), ProviderRequest.quotes(List.of(wire.key, another)),
+                Entitlement.Environment.SYNTHETIC);
+        try (var ingestion = wire.ingestion(wire.fixture.journal, wire.quote("101.250"), Set.of(wire.key, another))) {
+            var outcome = ingestion.acquire(partialPlan);
+            assertEquals(ProviderAcquisition.State.PARTIAL, outcome.acquisition().orElseThrow().state());
+            assertEquals(OperationalIngestion.State.PERSISTED, outcome.items().getFirst().state());
+            assertNotEquals(OperationalIngestion.Progress.ADVANCED, outcome.progress());
+            assertTrue(wire.fixture.journal.checkpoint(wire.policy, wire.bootstrap.partition()).isEmpty());
+            assertEquals(1, wire.fixture.countEvidence());
+        }
+    }
+
+    @Test
+    void operationalHistoricalCandleRequiresCompletionAndUsesAnExplicitNonPollingLane() throws Exception {
+        var wire = new OperationalWire("history");
+        var end = wire.start.truncatedTo(java.time.temporal.ChronoUnit.DAYS).minusSeconds(86_400).plusSeconds(3600);
+        var from = end.minusSeconds(3600);
+        var session = new GlobalSession("fixture-history-bar", wire.instrument.venue(), wire.instrument.calendarVersion(), ZoneOffset.UTC,
+                LocalDate.ofInstant(from, ZoneOffset.UTC), GlobalSession.Segment.REGULAR, Optional.of(new Window(from, end)));
+        var source = wire.policy.dataset();
+        var data = new Dataset(source.id(), Route.IN_MEMORY, Set.of(Capability.HISTORY), Set.of(Category.MARKET),
+                Qualification.QUALIFIED, source.definitionVersion(), source.entitlementReference());
+        var policy = new Policy(data, Category.MARKET, wire.policy.rights(), wire.policy.temporalPolicies());
+        var mapper = new GlobalMarketOfflineMapper(data, Map.of(wire.instrument.id(), wire.instrument), Map.of(session.id(), session));
+        var proof = new IngestionMarket.CompletedBar(wire.key, wire.instrument, session, from.atOffset(ZoneOffset.UTC), end, "fixture-day-01",
+                new GlobalMarketOfflineMapper.Edition("first", Observation.Change.ORIGINAL, Optional.empty()), Optional.empty());
+        var request = ProviderRequest.history(wire.key, ProviderRequest.Unit.DAYS, session.sessionDate(), session.sessionDate());
+        var plan = new ProviderAcquisition.Plan(data.id(), request, Entitlement.Environment.SYNTHETIC);
+        var response = """
+                {"status":"success","data":{"candles":[["%s",99,103,98,102,30,0]]}}
+                """.formatted(from);
+        var product = request.product();
+        var runtime = operationalRuntime(wire.fixture.clock, Map.of(product, data), Map.of(product, Set.of(wire.key)),
+                (query, timeout, maxBytes) -> wireJson(response));
+        try (var ingestion = new OperationalIngestion(runtime, wire.fixture.journal,
+                Map.of(product, new OperationalIngestion.MarketLane(policy, new IngestionMarket(mapper, List.of(), List.of(proof)), Optional.empty())))) {
+            assertTrue(ingestion.schedule(plan, () -> Optional.of(plan), ignored -> fail("Historical requests cannot be scheduled")).isEmpty());
+            var result = ingestion.acquire(plan);
+            assertEquals(OperationalIngestion.Lane.HISTORICAL, result.lane());
+            assertEquals(OperationalIngestion.State.PERSISTED, result.items().getFirst().state());
+            assertEquals(new GlobalMarketOfflineMapper.Candle(from, end), result.items().getFirst().market().orElseThrow().candle().orElseThrow());
+            var ref = result.items().getFirst().edition().orElseThrow();
+            var later = wire.start.plusSeconds(40);
+            wire.fixture.clock.move(later);
+            var research = wire.fixture.journal.researchEvidenceAsOf(policy,
+                    new AsOf(ref.logicalId(), new Cut(later, later, Mode.SYNTHETIC, Use.KNOWN_CONTEXT, Optional.empty())),
+                    Optional.of(Observation.Role.HISTORICAL_RESEARCH));
+            assertTrue(research.observation().isPresent());
+            var current = wire.fixture.journal.asOf(policy,
+                    new AsOf(ref.logicalId(), new Cut(later, later, Mode.SYNTHETIC, Use.KNOWN_CONTEXT, Optional.empty())),
+                    Observation.Role.CURRENT_MARKET);
+            assertTrue(current.observation().isEmpty());
+            assertTrue(wire.fixture.journal.checkpoint(policy, wire.bootstrap.partition()).isEmpty());
+        }
+    }
+
+    @Test
+    void operationalMixedAssessmentUsesIndependentMacroCompanySectorAndDomesticAuthority() throws Exception {
+        var wire = new OperationalWire("mixed");
+        var news = new NewsFixture("operational-mixed", true);
+        var clock = wire.fixture.clock;
+        var repository = wire.fixture.journal;
+        var start = wire.start;
+        var forecast = new Fixture("operational-cpi-consensus", new ProviderId(Family.SYNTHETIC, "operational-independent-survey"));
+        forecast.clock.move(start.plusSeconds(4));
+        var expected = changeValue(forecast.original("operational-cpi-forecast"), "5.50");
+        assertEquals(QUALIFIED, forecast.journal.append(forecast.policy(), expected).outcome());
+
+        var cpi = new Fixture("operational-cpi");
+        cpi.clock.move(start.plusSeconds(26));
+        var cpiPolicy = offlineMappingPolicy(cpi, MospiCpiOfflineMapper.SCHEMA);
+        var cpiMapper = new MospiCpiOfflineMapper(cpiPolicy.dataset(), Set.of(2024));
+        var originalEdition = new OfflineEconomicRelease.Edition("initial", Observation.Change.ORIGINAL, Optional.empty());
+        var period = java.time.YearMonth.of(2025, 1);
+        var cpiInput = new MospiCpiOfflineMapper.ExtractedRelease(offlinePublication(cpi, cpiPolicy, "fixture-cpi-release"),
+                new MospiCpiOfflineMapper.ExtractedRow(period, MospiCpiOfflineMapper.Population.COMBINED, 2024,
+                        MospiCpiOfflineMapper.Stage.PROVISIONAL, MospiCpiOfflineMapper.SeriesBasis.AS_PUBLISHED, originalEdition,
+                        Optional.empty(), Optional.of(new OfflineEconomicRelease.DecimalField("5.00", Observation.Unit.PERCENT))), Optional.empty());
+        var inflation = cpiMapper.map(cpiInput).observations().getFirst();
+
+        var rbi = new Fixture("operational-repo");
+        rbi.clock.move(start.plusSeconds(27));
+        var rbiPolicy = offlineMappingPolicy(rbi, RbiMpcOfflineMapper.SCHEMA);
+        var repoMapper = new RbiMpcOfflineMapper(rbiPolicy.dataset());
+        var release = offlinePublication(rbi, rbiPolicy, "fixture-repo-press");
+        var mpcInput = new RbiMpcOfflineMapper.ExtractedDecision(release, originalEdition, RbiMpcOfflineMapper.DocumentKind.MPC_RESOLUTION,
+                "fixture-repo-decision", RbiMpcOfflineMapper.Instrument.LAF_POLICY_REPO, release.displayedDate(), Optional.empty(),
+                new OfflineEconomicRelease.DecimalField("4.125", Observation.Unit.PERCENT), Optional.empty(), Optional.empty(),
+                Optional.empty(), Optional.empty(), Optional.empty());
+        var repo = repoMapper.map(mpcInput).observations().getFirst();
+
+        var company = news.edition("initial", Observation.Change.ORIGINAL, null, "Aurora reported higher profit.", 18);
+        var industry = operationalNews(news, "sector", "Energy reported falling demand.", news.sector, NewsEvidence.Geography.DOMESTIC, 19);
+        var supplier = operationalNews(news, "supplier", "Terra reported a supply disruption.", news.supply, NewsEvidence.Geography.INTERNATIONAL, 20);
+        var articleUrl = java.net.URI.create("https://example.invalid/operational-fixture-company");
+        var sourcePublication = company.marker().temporal().clocks().get(Field.SOURCE_PUBLICATION).bounds().orElseThrow().earliest();
+        var publishedMillis = Instant.ofEpochMilli(sourcePublication.toEpochMilli());
+        company = new NewsEdition(company.delivery(), withClock(company.marker(), Field.SOURCE_PUBLICATION, publishedMillis));
+        var issuerInput = new OperationalIngestion.NewsLink("NSE_EQ|XY0000000011", articleUrl, publishedMillis, news.policy,
+                company.delivery(), company.marker(), news.permissions(null));
+
+        var newsDataset = new Dataset(new DatasetId(PROVIDER, "operational-wire-news"), Route.IN_MEMORY, Set.of(Capability.SNAPSHOT),
+                Set.of(Category.PUBLICATION), Qualification.QUALIFIED, "invented-news-wire", "invented-grant");
+        var pibDataset = new Dataset(new DatasetId(PROVIDER, "operational-wire-pib"), Route.IN_MEMORY, Set.of(Capability.PUBLICATION),
+                Set.of(Category.PUBLICATION), Qualification.QUALIFIED, "invented-rss-wire", "invented-grant");
+        var newsRoute = ProviderRequest.Product.UPSTOX_INSTRUMENT_NEWS;
+        var pibRoute = ProviderRequest.Product.PIB_PRESS_FEED;
+        var quoteRoute = wire.plan.request().product();
+        var articleResponse = """
+                {"status":"success","data":{"NSE_EQ|XY0000000011":[
+                {"article_link":"%s","published_time":%d},
+                {"article_link":"https://example.invalid/unknown-article","published_time":%d}]},
+                "metadata":{"page":{"page_number":1,"page_size":10,"total_records":12,"total_pages":2}}}
+                """.formatted(articleUrl, publishedMillis.toEpochMilli(), publishedMillis.toEpochMilli());
+        var runtime = operationalRuntime(clock, Map.of(quoteRoute, wire.policy.dataset(), newsRoute, newsDataset, pibRoute, pibDataset),
+                Map.of(quoteRoute, Set.of(wire.key)), (request, timeout, bytes) -> switch (request.product()) {
+                    case UPSTOX_GLOBAL_QUOTE -> wireJson(wire.quote("110.125"));
+                    case UPSTOX_INSTRUMENT_NEWS -> wireJson(articleResponse);
+                    case PIB_PRESS_FEED -> new ProviderAcquisition.WireResponse(200, "application/rss+xml", Optional.empty(), """
+                            <rss version="2.0"><channel><item><link>https://pib.gov.in/invented-announcement</link>
+                            <title>Unqualified macroeconomic reference</title></item></channel></rss>
+                            """.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    default -> throw new AssertionError("Not a fixture route in this assessment");
+                });
+        clock.move(start.plusSeconds(35));
+        news.fixture.clock.move(start.plusSeconds(35));
+        cpi.clock.move(start.plusSeconds(35));
+        rbi.clock.move(start.plusSeconds(35));
+        forecast.clock.move(start.plusSeconds(35));
+        try (var ingestion = new OperationalIngestion(runtime, repository, Map.of(quoteRoute, wire.lane), List.of(issuerInput))) {
+            var market = ingestion.acquire(wire.plan);
+            assertEquals(OperationalIngestion.State.PERSISTED, market.items().getFirst().state());
+            assertEquals(OperationalIngestion.State.PERSISTED, ingestion.mpc(rbiPolicy, repoMapper, mpcInput).items().getFirst().state());
+            assertEquals(OperationalIngestion.State.PERSISTED, ingestion.cpi(cpiPolicy, cpiMapper, cpiInput).items().getFirst().state());
+            var discovery = ingestion.acquire(new ProviderAcquisition.Plan(pibDataset.id(), ProviderRequest.feed(pibRoute),
+                    Entitlement.Environment.SYNTHETIC));
+            assertEquals(OperationalIngestion.State.DISCOVERY_ONLY, discovery.items().getFirst().state());
+            assertTrue(discovery.items().getFirst().edition().isEmpty());
+            var plannedCut = operationalCut(start.plusSeconds(30));
+            var tagged = ProviderRequest.constituentNews(news.planner, plannedCut,
+                    List.of(new ProviderRequest.NewsInstrument(news.company, "XY0000000011")), 1, 10).orElseThrow();
+            var request = new ProviderAcquisition.Plan(newsDataset.id(), tagged, Entitlement.Environment.SYNTHETIC);
+            var routed = ingestion.acquire(request);
+            assertEquals(ProviderAcquisition.State.PARTIAL, routed.acquisition().orElseThrow().state());
+            assertEquals(List.of(OperationalIngestion.State.PERSISTED, OperationalIngestion.State.DISCOVERY_ONLY),
+                    routed.items().stream().map(OperationalIngestion.Item::state).toList());
+            assertEquals(company.marker().claim().revision(), routed.items().getFirst().edition().orElseThrow());
+            assertEquals(OperationalIngestion.State.DUPLICATE, ingestion.acquire(request).items().getFirst().state());
+            for (var separate : List.of(industry, supplier)) {
+                assertEquals(OperationalIngestion.State.PERSISTED, ingestion.publisher(news.policy, separate.delivery(), separate.marker(),
+                        news.permissions(null), plannedCut).items().getFirst().state());
+            }
+            assertEquals(3, news.fixture.countEvidence());
+
+            var processed = start.plusSeconds(65);
+            clock.move(processed);
+            news.fixture.clock.move(processed);
+            cpi.clock.move(processed);
+            rbi.clock.move(processed);
+            forecast.clock.move(processed);
+            var cut = operationalCut(processed);
+            var combined = new MixedOperationalAssessment(wire, market.items().getFirst(), news, cpiPolicy, inflation,
+                    rbiPolicy, repo, forecast.policy(), expected);
+            var original = combined.engine(repository, company, industry, supplier);
+            var assembled = original.after(market, combined.request(cut)).orElseThrow();
+            assertEquals(cut, assembled.decision());
+            assertEquals(EventModel.Forecast.class, assembled.horizon().getClass());
+            assertEquals(processed, assembled.assessedAt());
+            assertEquals(2, assembled.events().events().size());
+            assertEquals(ContextModel.State.QUALIFIED, assembled.context().domestic().calendar().state());
+            assertEquals(ContextModel.State.QUALIFIED, assembled.context().cells().getFirst().state());
+            assertEquals(SurpriseModel.Case.A_MATCHED, assembled.surprise().getFirst().outcome(),
+                    () -> assembled.surprise().getFirst().actual().reason() + "/" + assembled.surprise().getFirst().initialSurprise().reason());
+            assertEquals(new BigDecimal("-0.50"), assembled.surprise().getFirst().initialSurprise().value().orElseThrow().difference().value());
+            assertEquals(SurpriseModel.Case.B_ACTUAL_ONLY, assembled.surprise().getLast().outcome());
+            var report = assembled.news().orElseThrow();
+            var companyView = report.items().stream().filter(item -> item.target().equals(news.watch.target())).findFirst().orElseThrow();
+            var sectorView = report.items().stream().filter(item -> item.target().equals(news.sector.target())).findFirst().orElseThrow();
+            assertEquals(2, companyView.events().size(), () -> companyView.dispositions().toString());
+            assertTrue(companyView.events().stream().flatMap(value -> value.findings().stream()).anyMatch(value -> value.relationship().isPresent()));
+            assertTrue(companyView.events().stream().anyMatch(value -> value.sentiment().filter(FinancialTextInterpreter.Sentiment.POSITIVE::equals).isPresent()));
+            assertEquals(1, sectorView.events().size(), () -> sectorView.state() + "/" + sectorView.dispositions());
+            assertEquals(Optional.of(FinancialTextInterpreter.Sentiment.NEGATIVE), sectorView.events().getFirst().sentiment());
+            assertFalse(companyView.coverageSufficient());
+            assertTrue(companyView.coverage().stream().noneMatch(value -> value.state() == ConsumerContract.CoverageState.NO_QUALIFYING_NEWS));
+
+            var historical = combined.historical(cut);
+            var before = original.reconstruct(historical);
+            assertEquals(2, before.events().size());
+            assertEquals(2, before.news().size());
+            assertTrue(before.context().stream().anyMatch(value -> value.family() == HistoricalReconstruction.Family.GLOBAL
+                    && value.evidence().isPresent()));
+
+            var withdrawn = news.edition("withdrawn", Observation.Change.WITHDRAWAL, company, "Unused text", 75);
+            var later = start.plusSeconds(95);
+            clock.move(later);
+            news.fixture.clock.move(later);
+            cpi.clock.move(later);
+            rbi.clock.move(later);
+            forecast.clock.move(later);
+            assertEquals(OperationalIngestion.State.PERSISTED, ingestion.publisher(news.policy, withdrawn.delivery(), withdrawn.marker(),
+                    news.permissions(null), operationalCut(later)).items().getFirst().state());
+            var reopened = combined.engine(new FixtureJournal(FixtureDatabase.activate(configuration), clock), company, industry, supplier, withdrawn);
+            assertEquals(before, reopened.reconstruct(historical));
+            var afterCut = later.plusSeconds(5);
+            clock.move(afterCut);
+            news.fixture.clock.move(afterCut);
+            cpi.clock.move(afterCut);
+            rbi.clock.move(afterCut);
+            forecast.clock.move(afterCut);
+            var after = reopened.assess(combined.request(operationalCut(afterCut), Optional.of(cut)));
+            var revisedCompany = after.news().orElseThrow().items().stream().filter(item -> item.target().equals(news.watch.target())).findFirst().orElseThrow();
+            assertTrue(revisedCompany.events().stream().anyMatch(value -> value.state() == ConsumerContract.EventState.WITHDRAWAL),
+                    () -> revisedCompany.events().stream().map(value -> value.state()).toList() + "/" + revisedCompany.dispositions());
+            assertTrue(revisedCompany.events().stream().noneMatch(event -> event.sentiment().filter(FinancialTextInterpreter.Sentiment.POSITIVE::equals).isPresent()));
+            assertEquals(0, news.fixture.countOutputs());
+            assertEquals(0, wire.fixture.countOutputs());
+        }
+    }
+
+    private static NewsEdition operationalNews(NewsFixture news, String key, String headline, NewsPlanning.Watch watch,
+            NewsEvidence.Geography geography, long at) {
+        var story = new NewsEvidence.StoryId("invented-wire", key);
+        return news.edition(story, new NewsEvidence.Attribution(NewsEvidence.Reporting.ORIGINAL, story, "independent-fixture-publisher"),
+                Optional.empty(), "initial", Observation.Change.ORIGINAL, null, headline, at,
+                new NewsPlanning.Scope(news.fixture.dataset, geography, watch));
+    }
+
+    private static Cut operationalCut(Instant at) { return new Cut(at, at, Mode.SYNTHETIC, Use.KNOWN_CONTEXT, Optional.empty()); }
+
+    private static final class MixedOperationalAssessment {
+        private final OperationalWire wire;
+        private final NewsFixture news;
+        private final Policy cpi;
+        private final Policy rbi;
+        private final Policy survey;
+        private final Observation expected;
+        private final EventModel.Policy eventPolicy;
+        private final List<EventEvidence.Pointer> events;
+        private final ContextModel.Policy contextPolicy;
+        private final List<EventEvidence> calendars;
+        private final ReleaseSeries.Key cpiKey;
+        private final ReleaseSeries.Key rbiKey;
+        private final Map<Observation.RevisionRef, ReleaseSeries.Key> actuals;
+        private final ConstituentPlan.EventSpan relevant;
+        private final List<ConsumerContract.Selection> targets;
+        private final Set<ConsumerContract.Category> categories = Set.of(ConsumerContract.Category.COMPANY_NEWS,
+                ConsumerContract.Category.SECTOR_NEWS, ConsumerContract.Category.RELATIONSHIP_NEWS);
+
+        MixedOperationalAssessment(OperationalWire wire, OperationalIngestion.Item market, NewsFixture news, Policy cpi, Observation inflation,
+                Policy rbi, Observation repo, Policy survey, Observation expected) {
+            this.wire = wire;
+            this.news = news;
+            this.cpi = cpi;
+            this.rbi = rbi;
+            this.survey = survey;
+            this.expected = expected;
+            events = List.of(eventPointer(inflation), eventPointer(repo));
+            var cpiDefinition = operationalDefinition(inflation, "fixture-mospi", EventTaxonomy.Kind.CPI_RELEASE,
+                    "fixture-cpi-release", EventTaxonomy.Field.INFLATION, EventTaxonomy.Stage.PROVISIONAL, "headline-yoy", Optional.of(2024));
+            var rbiDefinition = operationalDefinition(repo, "fixture-rbi", EventTaxonomy.Kind.SCHEDULED_MPC,
+                    "fixture-repo-decision", EventTaxonomy.Field.REPO, EventTaxonomy.Stage.ANNOUNCED, "policy-level", Optional.empty());
+            cpiKey = operationalKey(cpiDefinition, "headline-cpi-yoy", "combined", ReleaseSeries.Adjustment.UNADJUSTED, ReleaseSeries.Frequency.MONTHLY);
+            rbiKey = operationalKey(rbiDefinition, "policy-rate", "eligible-facility", ReleaseSeries.Adjustment.NOT_APPLICABLE, ReleaseSeries.Frequency.DECISION);
+            actuals = Map.of(inflation.claim().revision(), cpiKey, repo.claim().revision(), rbiKey);
+            eventPolicy = new EventModel.Policy("operational-claims", 8,
+                    Map.of(inflation.claim().revision(), cpiDefinition, repo.claim().revision(), rbiDefinition), Map.of(),
+                    Set.of(journalEventAuthority(inflation, cpiDefinition), journalEventAuthority(repo, rbiDefinition)),
+                    Set.of(), List.of(), List.of());
+
+            var fixtureDay = LocalDate.ofInstant(wire.start, ZoneOffset.UTC);
+            var domesticSession = new GlobalSession("fixture-nifty-session", "fixture-india", "fixture-nifty-calendar",
+                    ZoneOffset.UTC, fixtureDay, GlobalSession.Segment.SPECIAL,
+                    Optional.of(new Window(wire.start, wire.start.plusSeconds(180))));
+            var domestic = new ContextModel.Calendar("domestic", domesticSession.window().orElseThrow(), List.of(domesticSession),
+                    fixtureCalendarPointer("operational-domestic-mixed"));
+            var recipe = new ContextModel.Recipe("global-context", Observation.Role.CURRENT_MARKET,
+                    new ContextModel.Market(market.market().orElseThrow(), "foreign", ContextModel.MarketOrigin.EXTERNAL),
+                    List.of(new EventEvidence.Pointer(market.edition().orElseThrow(), Category.MARKET, Optional.empty())), Optional.empty());
+            contextPolicy = new ContextModel.Policy("operational-mixed-context", "domestic", List.of(domestic, wire.calendar),
+                    List.of(recipe), wire.policy.temporalPolicies());
+            calendars = List.of(fixtureCalendarReader(domestic, wire.start, true), wire.calendarReader);
+            targets = List.of(new ConsumerContract.Selection(news.watch.target(), Optional.empty()),
+                    new ConsumerContract.Selection(news.sector.target(), Optional.empty()));
+            relevant = new ConstituentPlan.EventSpan(news.fixture.created.minusSeconds(10), news.fixture.created.plusSeconds(8));
+        }
+
+        OperationalIntelligence engine(FixtureJournal journal, NewsEdition... editions) {
+            var settings = eventSettings();
+            var readers = new ArrayList<EventEvidence>(List.of(new EventEvidence.Journal(journal, cpi),
+                    new EventEvidence.Journal(journal, rbi), new EventEvidence.Journal(journal, survey)));
+            var event = new EventEngine(settings, eventPolicy, readers);
+            var expectation = new SurpriseModel.Expectation(eventPointer(expected), new SurpriseModel.Target(cpiKey,
+                    EventTaxonomy.Stage.PROVISIONAL, Optional.empty()), "invented-series", ReleaseSeries.Unit.PERCENT_LEVEL,
+                    SurpriseModel.ExpectationKind.INDIVIDUAL, "independent-operational-fixture", Optional.empty(),
+                    SurpriseModel.Acquisition.CONTEMPORANEOUS_FIXTURE);
+            var surprise = new SurpriseEngine(event, new SurpriseModel.Policy("operational-surprise", events, actuals,
+                    List.of(expectation), Duration.ZERO, Duration.ofMinutes(5)), readers);
+            readers.addAll(calendars);
+            readers.add(new EventEvidence.Journal(journal, wire.policy));
+            var context = new com.zerored.gmie.context.MarketContextEngine(settings, contextPolicy, readers, Optional.of(surprise));
+            var exchange = news.consumer(journal, true, editions);
+            var research = new HistoricalReconstruction(settings, new HistoricalReconstruction.Policy("operational-history", 8, events,
+                    Optional.of(cpiKey), Optional.of(new HistoricalReconstruction.ConsumerSelection("invented-consumer-policy", targets, false))),
+                    event, context, Optional.of(exchange));
+            return new OperationalIntelligence(wire.fixture.clock, event, context, Optional.of(surprise), Optional.of(exchange), research);
+        }
+
+        OperationalIntelligence.Request request(Cut cut) { return request(cut, Optional.empty()); }
+
+        OperationalIntelligence.Request request(Cut cut, Optional<Cut> comparison) {
+            var horizon = new EventModel.Forecast(1);
+            var eventRequest = new EventModel.Request(cut, comparison, horizon, events);
+            var consumer = new ConsumerContract.Request(ConsumerContract.VERSION, "invented-consumer-policy", "mixed-operational-fixture",
+                    ConsumerContract.Role.CONSTITUENT_ENGINE, ConsumerContract.Purpose.HISTORICAL_FEATURE_RESEARCH, ConstituentAuthority.INDEX,
+                    targets, cut, relevant, comparison, horizon, categories,
+                    ConsumerContract.CoverageRequirement.COMPLETE_DECLARED_SCOPES, Optional.empty());
+            return new OperationalIntelligence.Request("mixed-operational-fixture", eventRequest, List.of(
+                    new SurpriseModel.Request(cpiKey, cut, horizon, Optional.empty(), Optional.empty(), Optional.empty()),
+                    new SurpriseModel.Request(rbiKey, cut, horizon, Optional.empty(), Optional.empty(), Optional.empty())), Optional.of(consumer));
+        }
+
+        HistoricalReconstruction.Request historical(Cut cut) {
+            return new HistoricalReconstruction.Request(cut, relevant, new EventModel.Forecast(1),
+                    Optional.empty(), Optional.empty(), Optional.empty());
+        }
+    }
+
+    private static EventModel.Definition operationalDefinition(Observation actual, String issuer, EventTaxonomy.Kind kind,
+            String release, EventTaxonomy.Field field, EventTaxonomy.Stage stage, String component, Optional<Integer> baseYear) {
+        var value = (Observation.EconomicValue) actual.value().orElseThrow();
+        var coordinates = new EventModel.Coordinates(issuer, "IN", component, kind, release, "fixture-national", Optional.of(value.period()));
+        return new EventModel.Definition(coordinates, field, component, stage,
+                Optional.of(new EventModel.Measurement(value.series(), Optional.of(value.period()), "all-india", "as-published",
+                        baseYear, value.unit())), Optional.empty(), EventModel.Scope.INDIA_WIDE, Optional.empty(), List.of());
+    }
+
+    private static ReleaseSeries.Key operationalKey(EventModel.Definition definition, String concept, String population,
+            ReleaseSeries.Adjustment adjustment, ReleaseSeries.Frequency frequency) {
+        var measure = definition.measurement().orElseThrow();
+        var series = new ReleaseSeries.Definition(measure.series(), definition.field(), definition.component(), concept,
+                "all-india", population, Optional.empty(), ReleaseSeries.Unit.PERCENT_LEVEL, measure.baseYear(), adjustment,
+                frequency, "as-published", "fixture-operational-method");
+        return new ReleaseSeries.Key(definition.coordinates(), measure.period().orElseThrow(), series);
+    }
+
+    private static final class OperationalWire {
+        final Fixture fixture;
+        final Instant start;
+        final Instant observed;
+        final String key = "GLOBAL_INDEX|Invented GMIE";
+        final Policy policy;
+        final GlobalMarketOfflineMapper.Instrument instrument;
+        final GlobalSession session;
+        final OperationalIngestion.MarketLane lane;
+        final Checkpoint bootstrap;
+        final ProviderAcquisition.Plan plan;
+        final ContextModel.Calendar calendar;
+        final EventEvidence calendarReader;
+
+        OperationalWire(String id) {
+            fixture = new Fixture("phase-41e-" + id + "-v2");
+            start = fixture.created;
+            observed = Instant.ofEpochMilli(start.plusSeconds(10).toEpochMilli());
+            fixture.clock.move(start.plusSeconds(20));
+            var base = fixture.policy(fixture.clock, null, Category.MARKET);
+            var data = new Dataset(fixture.dataset, Route.IN_MEMORY, Set.of(Capability.SNAPSHOT), Set.of(Category.MARKET),
+                    Qualification.QUALIFIED, GlobalMarketOfflineMapper.SCHEMA, base.dataset().entitlementReference());
+            var freshness = new Eligibility.RolePolicy(Duration.ZERO, Optional.of(Duration.ofMinutes(5)));
+            policy = new Policy(data, Category.MARKET, base.rights(), Map.of(Observation.Role.CURRENT_MARKET, freshness,
+                    Observation.Role.HISTORICAL_RESEARCH, new Eligibility.RolePolicy(Duration.ZERO, Optional.empty()), Observation.Role.OVERNIGHT, freshness));
+            instrument = new GlobalMarketOfflineMapper.Instrument("fixture-operational-index", "fixture-global", "fixture-global-calendar",
+                    GlobalMarketOfflineMapper.Basis.CASH_INDEX, Observation.Unit.INDEX_POINTS, Optional.empty(), "fixture-operational-basis");
+            session = new GlobalSession("fixture-foreign-session", instrument.venue(), instrument.calendarVersion(), ZoneOffset.UTC,
+                    LocalDate.ofInstant(start, ZoneOffset.UTC), GlobalSession.Segment.REGULAR, Optional.of(new Window(start, start.plusSeconds(180))));
+            calendar = new ContextModel.Calendar("foreign", session.window().orElseThrow(), List.of(session),
+                    fixtureCalendarPointer("operational-global-" + id));
+            calendarReader = fixtureCalendarReader(calendar, start, false);
+            bootstrap = new Checkpoint("fixture-provider-checkpoint", UUID.randomUUID(), 0, new Poll(start.minusSeconds(1)));
+            var mapper = new GlobalMarketOfflineMapper(data, Map.of(instrument.id(), instrument), Map.of(session.id(), session));
+            lane = new OperationalIngestion.MarketLane(policy, new IngestionMarket(mapper,
+                    List.of(new FixtureQuoteNormalization.Binding(key, instrument, session, GlobalMarketOfflineMapper.Use.CURRENT)), List.of()),
+                    Optional.of(bootstrap));
+            plan = new ProviderAcquisition.Plan(data.id(), ProviderRequest.quotes(List.of(key)), Entitlement.Environment.SYNTHETIC);
+        }
+
+        String quote(String price) {
+            return """
+                    {"status":"success","data":{"display-only":{"instrument_token":"%s","last_price":%s,
+                    "last_trade_time":"%d","timestamp":"%s","prev_close_price":94}}}
+                    """.formatted(key, price, observed.toEpochMilli(), start.plusSeconds(14));
+        }
+
+        OperationalIngestion ingestion(FixtureJournal journal, String json) { return ingestion(journal, json, Set.of(key)); }
+
+        OperationalIngestion ingestion(FixtureJournal journal, String json, Set<String> keys) {
+            var product = plan.request().product();
+            var runtime = operationalRuntime(fixture.clock, Map.of(product, policy.dataset()), Map.of(product, keys),
+                    (request, timeout, maximum) -> wireJson(json));
+            return new OperationalIngestion(runtime, journal, Map.of(product, lane));
+        }
+
+        ContextModel.Manifest context(FixtureJournal journal, OperationalIngestion.Item item, Instant cutoff) {
+
+            var recipe = new ContextModel.Recipe("operational-quote", Observation.Role.CURRENT_MARKET,
+                    new ContextModel.Market(item.market().orElseThrow(), "foreign", ContextModel.MarketOrigin.EXTERNAL),
+                    List.of(new EventEvidence.Pointer(item.edition().orElseThrow(), Category.MARKET, Optional.empty())), Optional.empty());
+            return contextManifest(journal, policy, new ContextModel.Policy("operational-context", "domestic", List.of(calendar),
+                    List.of(recipe), policy.temporalPolicies()), List.of(calendarReader), cutoff);
+        }
+    }
+
+    private static ProviderAcquisition operationalRuntime(Clock clock, Map<ProviderRequest.Product, Dataset> datasets,
+            Map<ProviderRequest.Product, Set<String>> keys, ProviderAcquisition.Transport transport) {
+        var providers = new EnumMap<Family, ProviderAcquisition.ProviderPolicy>(Family.class);
+        var routes = new EnumMap<ProviderRequest.Product, ProviderAcquisition.RoutePolicy>(ProviderRequest.Product.class);
+        var budget = new ProviderAcquisition.Budget(20, Duration.ofSeconds(1));
+        for (var input : datasets.entrySet()) {
+            var product = input.getKey();
+            providers.put(product.provider(), new ProviderAcquisition.ProviderPolicy(List.of(budget), 1, 3, Duration.ofSeconds(2)));
+            routes.put(product, new ProviderAcquisition.RoutePolicy(input.getValue().id().name(), product.schema(),
+                    keys.getOrDefault(product, Set.of()), List.of(budget), Duration.ofMillis(500),
+                    product == ProviderRequest.Product.UPSTOX_GLOBAL_HISTORY ? null : Duration.ofSeconds(1),
+                    8192, 32, 1, Duration.ofMillis(2), Duration.ofSeconds(1), true));
+        }
+        var grants = new ArrayList<Entitlement.Grant>();
+        for (var data : datasets.values()) {
+            var category = data.categories().iterator().next().name();
+            for (var operation : List.of(Operation.AUTO_ACQUIRE, Operation.DERIVE)) {
+                var scope = new Entitlement.Scope(data.id(), Route.IN_MEMORY, category, Entitlement.Environment.SYNTHETIC,
+                        Entitlement.Purpose.FIXTURE, Destination.IN_MEMORY, operation, data.entitlementReference());
+                grants.add(operationalGrant(clock, scope));
+            }
+            var processing = new Entitlement.Scope(data.id(), Route.IN_MEMORY, "wire-non-display",
+                    Entitlement.Environment.SYNTHETIC, Entitlement.Purpose.FIXTURE, Destination.IN_MEMORY, Operation.DERIVE, data.entitlementReference());
+            grants.add(operationalGrant(clock, processing));
+        }
+        var catalog = new com.zerored.gmie.source.SourceCatalog(datasets.values().stream().map(data -> data.id().provider()).distinct()
+                .map(provider -> new ProviderDefinition(provider, Qualification.QUALIFIED, true, true)).toList(), datasets.values());
+        return ProviderAcquisition.fixtures(new ProviderAcquisition.Settings(null, providers, routes), catalog,
+                new Entitlement(clock, Set.of(TRUST), grants), clock, transport);
+    }
+
+    private static Entitlement.Grant operationalGrant(Clock clock, Entitlement.Scope scope) {
+        return new Entitlement.Grant(scope.dataset().name() + "-" + scope.artifactOrField() + "-" + scope.operation(), 1, scope,
+                Entitlement.Effect.ALLOW, clock.instant().minusSeconds(300), clock.instant().minusSeconds(300),
+                clock.instant().plusSeconds(360), TRUST, List.of());
+    }
+
+    private static ProviderAcquisition.WireResponse wireJson(String content) {
+        return new ProviderAcquisition.WireResponse(200, "application/json", Optional.empty(),
+                content.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    @Test
     void contextJournalReopensCrossSessionLineageAndRejectsRetrospectiveCorrectionVisibility() throws Exception {
         var fixture = new Fixture("context-lineage-v2");
         var start = fixture.clock.instant();
@@ -2248,8 +2867,16 @@ class FixturePostgresTest {
         final Policy authorityPolicy;
         final ConstituentAuthority.Registry authorityRegistry;
         final boolean expireText;
+        final boolean operational;
+        final NewsPlanning.SectorWatch sector = new NewsPlanning.SectorWatch(new NewsPlanning.SectorTarget("fixture-industry", "v1",
+                new ConstituentAuthority.Taxon("energy", Optional.empty())), company);
+        final ConstituentAuthority.CompanyId supplier = new ConstituentAuthority.CompanyId("invented-foreign-supplier");
+        final NewsPlanning.RelationshipWatch supply = new NewsPlanning.RelationshipWatch("Terra", watch.target());
 
-        NewsFixture(String name) {
+        NewsFixture(String name) { this(name, false); }
+
+        NewsFixture(String name, boolean operational) {
+            this.operational = operational;
             fixture = new Fixture("news-fixture-" + name);
             expireText = name.equals("retention");
             var base = fixture.policy(fixture.clock, null, Category.PUBLICATION);
@@ -2263,13 +2890,26 @@ class FixturePostgresTest {
             authority.clock.move(start.minusSeconds(4));
             authorityPolicy = constituentPolicy(authority, null);
             var window = new Window(start.minusSeconds(60), start.plusSeconds(180));
-            var legal = new ConstituentAuthority.Entity(company, ConstituentAuthority.EntityKind.LEGAL_COMPANY, window, List.of());
+            var listings = operational ? List.of(new ConstituentAuthority.Security("listed-share", Optional.of("XY0000000011"), window,
+                    List.of(new ConstituentAuthority.Listing("synthetic-nse", "NSE", window)))) : List.<ConstituentAuthority.Security>of();
+            var legal = new ConstituentAuthority.Entity(company, ConstituentAuthority.EntityKind.LEGAL_COMPANY, window, listings);
             var alias = new ConstituentAuthority.Alias("aurora", company, ConstituentAuthority.AliasKind.OFFICIAL_NAME, "Aurora", Optional.empty(), window);
             var manifest = new ConstituentAuthority.Membership("invented-membership", window,
                     ConstituentAuthority.Completeness.COMPLETE_DECLARED_FIXTURE_COHORT, Set.of(company),
                     List.of(new ConstituentAuthority.MembershipRow(company, Optional.empty(), true, window)));
             var streams = new ArrayList<ConstituentAuthority.Stream>();
-            for (var item : List.<ConstituentAuthority.Definition>of(legal, alias, manifest)) {
+            var definitions = new ArrayList<>(List.<ConstituentAuthority.Definition>of(legal, alias, manifest));
+            if (operational) {
+                definitions.add(new ConstituentAuthority.Taxonomy(sector.target().taxonomy(), sector.target().version(), Set.of(sector.target().taxon())));
+                definitions.add(new ConstituentAuthority.SectorAssignment("energy-assignment", company, sector.target().taxonomy(),
+                        sector.target().version(), sector.target().taxon(), ConstituentAuthority.Classification.PRIMARY, window));
+                definitions.add(new ConstituentAuthority.Entity(supplier, ConstituentAuthority.EntityKind.LEGAL_COMPANY, window, List.of()));
+                definitions.add(new ConstituentAuthority.Alias("terra", supplier, ConstituentAuthority.AliasKind.OFFICIAL_NAME,
+                        "Terra", Optional.empty(), window));
+                definitions.add(new ConstituentAuthority.Relationship("fixture-supply", supplier, company, company,
+                        ConstituentAuthority.RelationKind.SUPPLIER_TO, ConstituentAuthority.Certainty.VERIFIED, "fixture-contract", window));
+            }
+            for (var item : definitions) {
                 var marker = constituentFact(authority, item, "original", null, start.minusSeconds(9));
                 assertEquals(QUALIFIED, authority.journal.append(authorityPolicy, marker).outcome());
                 streams.add(new ConstituentAuthority.Stream(item.kind(), item.subject(), List.of(constituentEdition(marker, item))));
@@ -2286,9 +2926,14 @@ class FixturePostgresTest {
 
         NewsEdition edition(NewsEvidence.StoryId story, NewsEvidence.Attribution attribution, Optional<EventModel.IdentityProof> identity,
                 String id, Observation.Change change, NewsEdition prior, String headline, long declared) {
+            return edition(story, attribution, identity, id, change, prior, headline, declared,
+                    new NewsPlanning.Scope(fixture.dataset, NewsEvidence.Geography.DOMESTIC, watch));
+        }
+
+        NewsEdition edition(NewsEvidence.StoryId story, NewsEvidence.Attribution attribution, Optional<EventModel.IdentityProof> identity,
+                String id, Observation.Change change, NewsEdition prior, String headline, long declared, NewsPlanning.Scope scope) {
             var revision = fixture.ref(story.key(), id);
             var start = fixture.created;
-            var scope = new NewsPlanning.Scope(fixture.dataset, NewsEvidence.Geography.DOMESTIC, watch);
             var occurrence = start.plusSeconds(Math.min(7, declared - 4));
             var event = new ConstituentPlan.EventSpan(occurrence, occurrence);
             var article = change == Observation.Change.WITHDRAWAL ? Optional.<NewsEvidence.Article>empty() : Optional.of(
@@ -2371,9 +3016,10 @@ class FixturePostgresTest {
             var key = ConsumerPolicy.Binding.forDataset(policy.dataset());
             var authorityBinding = ConsumerPolicy.Binding.forDataset(authorityPolicy.dataset());
             var exchangePolicy = new ConsumerPolicy("invented-consumer-policy", "invented-pg-consumer", key,
-                    Map.of(key.dataset(), key, authorityBinding.dataset(), authorityBinding), Map.of(), 2);
+                    Map.of(key.dataset(), key, authorityBinding.dataset(), authorityBinding),
+                    operational ? Map.of(sector.target(), company) : Map.of(), 2);
             var rights = ConsumerTestAuthorization.rights(exchangePolicy, fixture.clock, fixture.created.minusSeconds(120),
-                    fixture.created.plusSeconds(900), List.of(watch.target()), ignored -> permitted);
+                    fixture.created.plusSeconds(900), operational ? List.of(watch.target(), sector.target()) : List.of(watch.target()), ignored -> permitted);
             var config = new ConsumerFixture(deliveries, scopes, monitors, List.of(new EventEvidence.Journal(recipient, policy)),
                     Optional.empty(), List.of());
             var revalidatedAuthority = new ConstituentPlanner(eventSettings(), authorityRegistry,
@@ -2387,8 +3033,10 @@ class FixturePostgresTest {
         }
 
         private NewsEngine engine(FixtureJournal journal, String deniedField, ConstituentPlanner referencePlanner) {
-            var route = new NewsPlanning.RoutePolicy(policy.dataset(), "invented-news-route", Set.of(NewsPlanning.ScopeKind.COMPANY),
-                    Set.of(NewsEvidence.Geography.DOMESTIC), Set.of("en"), Set.of(NewsEvidence.TextField.HEADLINE), 2, 16,
+            var route = new NewsPlanning.RoutePolicy(policy.dataset(), "invented-news-route", operational
+                    ? Set.of(NewsPlanning.ScopeKind.COMPANY, NewsPlanning.ScopeKind.SECTOR, NewsPlanning.ScopeKind.RELATIONSHIP)
+                    : Set.of(NewsPlanning.ScopeKind.COMPANY), operational ? Set.of(NewsEvidence.Geography.DOMESTIC, NewsEvidence.Geography.INTERNATIONAL)
+                    : Set.of(NewsEvidence.Geography.DOMESTIC), Set.of("en"), Set.of(NewsEvidence.TextField.HEADLINE), 2, 16,
                     Duration.ofSeconds(40), Duration.ofMinutes(3), Set.of("invented-event-issuer"), Set.of());
             return new NewsEngine(eventSettings(), new NewsModel.Policy("invented-news-policy",
                     Stamp.exact(fixture.created.minusSeconds(20), Origin.SYNTHETIC, "invented-model"), 16), referencePlanner, List.of(route),

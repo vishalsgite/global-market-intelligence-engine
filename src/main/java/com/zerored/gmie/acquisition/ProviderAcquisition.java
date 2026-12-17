@@ -34,7 +34,7 @@ public final class ProviderAcquisition implements AutoCloseable {
     public enum State {
         COMPLETE, PARTIAL, EMPTY_UNCONFIRMED, UNCONFIGURED, LICENSING_BLOCKED, DISABLED, UNQUALIFIED,
         UNAUTHORIZED, WRONG_SCOPE, BUSY, THROTTLED, CIRCUIT_OPEN, AUTHENTICATION_FAILED, REJECTED,
-        TRANSIENT_FAILURE, SCHEMA_WITHHELD, RESPONSE_LIMIT, CANCELLED
+        TRANSIENT_FAILURE, SCHEMA_WITHHELD, RESPONSE_LIMIT, CALLBACK_FAILED, CANCELLED
     }
 
     public record Budget(int requests, Duration window) {
@@ -113,6 +113,44 @@ public final class ProviderAcquisition implements AutoCloseable {
         public Result { items = List.copyOf(items); }
         @Override public String toString() { return "ProviderResult[" + diagnostics + ", items=" + items.size() + "]"; }
     }
+
+    /** One local handoff from the acquisition lane. Only this runtime can issue it. */
+    final class Handoff {
+        private final Plan plan;
+        private final Result accepted;
+        private final Optional<Poll> poll;
+        private final Instant offeredAt;
+
+        private Handoff(Plan plan, Result accepted, Optional<Poll> poll) {
+            this.plan = plan;
+            this.accepted = accepted;
+            this.poll = poll;
+            this.offeredAt = clock.instant();
+        }
+
+        Plan plan() { return plan; }
+        Result accepted() { return accepted; }
+        Instant offeredAt() { return offeredAt; }
+
+        Optional<State> blocked(Entitlement.Operation operation, String artifact) {
+            var route = settings.routes().get(plan.request().product());
+            var problem = recheck(plan, route, poll);
+            if (problem.isPresent()) return problem;
+            var product = plan.request().product();
+            var dataset = catalog.resolve(plan.dataset(), product.capability, true).dataset().orElseThrow();
+            if (!permits(dataset, plan.environment(), artifact, operation)) return Optional.of(State.UNAUTHORIZED);
+            // This is the durable dispatch boundary. Work admitted here may finish before close returns to the caller.
+            return cancelled(poll) ? Optional.of(State.CANCELLED) : Optional.empty();
+        }
+    }
+
+    Handoff acquireForIngestion(Plan plan) {
+        return new Handoff(plan, fetch(plan), Optional.empty());
+    }
+
+    boolean fixtureOnly() { return fixture.isPresent(); }
+
+    boolean openForLocalAdmission() { return !cancelled(Optional.empty()); }
 
     @FunctionalInterface
     public interface Transport {
@@ -447,6 +485,16 @@ public final class ProviderAcquisition implements AutoCloseable {
     /** Fixed delay, bounded to one active registration per product. Historical work is explicitly requested. */
     public Optional<ScheduledFuture<?>> schedule(Plan registration, java.util.function.Supplier<Optional<Plan>> next,
             java.util.function.Supplier<Optional<String>> bearer, java.util.function.Consumer<Diagnostics> monitor) {
+        return register(registration, next, bearer, (outcome, handoff) -> monitor.accept(outcome.diagnostics()));
+    }
+
+    Optional<ScheduledFuture<?>> scheduleForIngestion(Plan registration, java.util.function.Supplier<Optional<Plan>> next,
+            java.util.function.BiConsumer<Result, Optional<Handoff>> monitor) {
+        return register(registration, next, Optional::empty, monitor);
+    }
+
+    private Optional<ScheduledFuture<?>> register(Plan registration, java.util.function.Supplier<Optional<Plan>> next,
+            java.util.function.Supplier<Optional<String>> bearer, java.util.function.BiConsumer<Result, Optional<Handoff>> monitor) {
         var product = registration.request().product();
         var route = settings.routes().get(product);
         if (route == null || route.pollInterval() == null || recheck(registration, route, Optional.empty()).isPresent()) {
@@ -463,11 +511,18 @@ public final class ProviderAcquisition implements AutoCloseable {
                     poll.running = true;
                 }
                 try {
-                    var outcome = next.get().filter(plan -> plan.dataset().equals(registration.dataset())
-                            && plan.request().product() == product && plan.environment() == registration.environment())
-                            .map(plan -> fetch(plan, Optional.of(bearer), scope))
-                            .orElseGet(() -> finish(product, scope, State.WRONG_SCOPE, 0));
-                    monitor.accept(outcome.diagnostics());
+                    Optional<Handoff> handoff;
+                    Result outcome;
+                    try {
+                        handoff = next.get().filter(plan -> plan.dataset().equals(registration.dataset())
+                                && plan.request().product() == product && plan.environment() == registration.environment())
+                                .map(plan -> new Handoff(plan, fetch(plan, Optional.of(bearer), scope), scope));
+                        outcome = handoff.map(Handoff::accepted).orElseGet(() -> finish(product, scope, State.WRONG_SCOPE, 0));
+                    } catch (RuntimeException failure) {
+                        handoff = Optional.empty();
+                        outcome = finish(product, scope, State.CALLBACK_FAILED, 0);
+                    }
+                    monitor.accept(outcome, handoff);
                 } finally {
                     synchronized (this) { poll.running = false; }
                 }

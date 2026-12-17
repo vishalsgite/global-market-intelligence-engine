@@ -60,6 +60,10 @@ GMIE owns permitted external discovery and acquisition, evidence qualification, 
 
 Acceptance includes strict historical universe and alias tests, raw ambiguous/mixed-entity text fixtures, replay and coverage negative controls, and a representative consumer contract. Qualified constituent and sector intelligence must be present in the 4.3A historical feature population before 4.3B empirical evaluation. Documentation of a provider's news endpoint supplies neither acquisition permission nor retention, automated-processing or ML rights. Each real source, route and purpose needs separate qualification and authorization. [Planned dependencies](../roadmap/phases.md).
 
+## Phase 4.1E trace
+
+R03, R04, R07, R09 and R11 use the [operational fixture contract](../architecture/lld/operational-ingestion.md) for independently gated transport, typed normalization, durable progress and internal assessment. The [verification ledger](../status/phase-4.1e.md) distinguishes transport and publisher authority, real-source readiness, and historical reconstruction.
+
 ## Phase 4.3A and 4.2D trace
 
 R03–R08 and R11 are exercised in the synthetic reconstruction and descriptive study. Existing event, context, surprise and constituent authorities supply the manifest. An independent outcome lane measures configured horizons. Historical pins, coverage masks, calendar windows and chronological allocation are fixture-verified. Real R11 historical population coverage remains blocked on licensed company/sector archives and approved upstream authority. [Architecture](../architecture/lld/historical-market-impact.md) · [4.3A verification](../status/phase-4.3a.md) · [4.2D verification](../status/phase-4.2d.md).

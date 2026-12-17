@@ -15,4 +15,20 @@ Documentation checked 2026-12-17. The adapter exercised invented HTTP messages o
 | **NSE** | No adapter or configurable route. Public-site automation remains prohibited. Licensed delivery requires a separate agreement, entitlement and verified product contract. [Terms](https://www.nseindia.in/static/nse-terms-of-use) · [Market data policy](https://www.nseindia.in/static/market-data/nse-data-policy) | Verify specific licensed cost and rights, timestamp and correction semantics, per-account limits and coverage. An Upstox instrument tag is not evidence of a licensed NSE file or archive. |
 | **NSDL** | No adapter or configurable route. SEBI lists public daily and fortnightly FPI reports. No approved operational machine contract or credentials established. [Official report directory](https://www.sebi.gov.in/curation/fpi.html) | Preserve delayed context only. Verify account, report timing, publication and revisions, quota, archive, automation, retention, ML rights and cost. Aggregate reports do not establish intraday or NIFTY-specific flow. |
 
+## Phase 4.1E ingestion boundary
+
+The verification below refers to invented response fixtures and the GMIE PostgreSQL journal. The route, account and rights blockers in the preceding table still apply to every real dataset.
+
+| Dataset | Request and parser | Normalization and fixture durability | Qualified intelligence consumption |
+| --- | --- | --- | --- |
+| Upstox global quote | Bounded offline REST | Native v2 quote, durable poll checkpoint and replay | Session-aligned global context |
+| Upstox historical candle | Explicit offline REST, daily/weekly/monthly row parser | Completed daily close only with independent session and edition evidence. Historical lane has no current poll checkpoint | Historical market reference, no inferred verified close |
+| Upstox instrument news | Bounded offline REST across independently qualified effective constituent keys | Discovery only for unverified items. A fixture publisher attestation can independently qualify retained news evidence | Existing company, sector and relationship intelligence where authorized. Partial pagination gives no completeness guarantee |
+| RBI MPC | Offline RSS discovery | Independent structured fixture fields through accepted mapper and journal | Event and actual-only surprise when expectation is unavailable |
+| MoSPI CPI | Offline legacy parser, no enabled acquisition route | Independent structured fixture fields through accepted mapper and journal | Exact series through event and surprise engines |
+| PIB / SEBI | Offline RSS document discovery | Typed discovery metadata, no fabricated actual or legal-effective assertion | Requires separate structured authority |
+| FRED/ALFRED, NSE, NSDL | No operational adapters | No enabled route to retention. NSDL remains delayed context | Real evidence remains blocked |
+
+No family is approved for a live smoke test. Production durable handoff, approval for retention and interpretation, credential rotation, verified actual payloads and account-wide quota coordination remain separate gates.
+
 For historical population and real pre-live work, establish rights and exact source/clock evidence, acquire independently approved CIE historical membership and S1/S2 authority, and validate retention and visibility. A written, narrowly scoped smoke-test authorization remains separate from technical review. Dataset authorization for acquisition would not automatically authorize assets to be stored, converted into features, used in training, or published.

@@ -122,3 +122,7 @@ Entry **GMIE-4.3A-4.2D-R.1-IR-001** accepted `790d3149ed0472a3896f244e78c5e50448
 ## Phase 4.1B.1 + 4.1C.1-R.1 acquisition lifecycle and current constituent scope
 
 Both **GMIE-4.1B.1-4.1C.1-IR-001** regressions failed on the unchanged reviewed production code at `ec81f372defb4f3e544cb0511d6ae0787d558dd3` and passed with unchanged assertions after remediation. The focused suite passed 150 cases, including three PostgreSQL cases. The complete offline Maven verification passed 485 cases, including all 470 baseline cases and 66 isolated PostgreSQL integrations, with zero failures, errors or skips. Added 14 offline cases and one PostgreSQL case. The [remediation ledger](../status/phase-4.1b.1-4.1c.1-r.1.md) records the before/after observations, cancellation ordering, acquisition-clock authority, historical replay, migration parity and exact-label cleanup.
+
+## Phase 4.1E operational ingestion
+
+The complete isolated command `mvn -B -ntp -Dgmie.fixture.it=true -o clean verify` passed 493 cases, including the 485 baseline tests and 73 PostgreSQL integration cases. It added one offline case and seven PostgreSQL cases. The focused run passed 43 cases, including seven PostgreSQL cases. Both final runs completed with zero failures, errors or skips. The [phase verification record](../status/phase-4.1e.md) maps the acquisition-to-intelligence scenarios to executable tests and records fixture cleanup, Compose validation, migration parity, and live-readiness gates.

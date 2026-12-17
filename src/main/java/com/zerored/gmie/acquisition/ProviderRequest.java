@@ -67,6 +67,7 @@ public final class ProviderRequest {
     private final Optional<LocalDate> from;
     private final Optional<LocalDate> through;
     private final Optional<NewsAuthority> newsAuthority;
+    private final Optional<Unit> historyUnit;
 
     private record NewsAuthority(ConstituentPlanner planner, ConstituentPlan.Request request,
             List<NewsInstrument> instruments) {
@@ -90,7 +91,7 @@ public final class ProviderRequest {
     }
 
     private ProviderRequest(Product product, String suffix, List<String> keys, int page, int pageSize,
-            Optional<LocalDate> from, Optional<LocalDate> through, Optional<NewsAuthority> newsAuthority) {
+            Optional<LocalDate> from, Optional<LocalDate> through, Optional<NewsAuthority> newsAuthority, Optional<Unit> historyUnit) {
         this.product = product;
         this.uri = URI.create(product.endpoint + suffix);
         this.keys = List.copyOf(keys);
@@ -99,6 +100,7 @@ public final class ProviderRequest {
         this.from = from;
         this.through = through;
         this.newsAuthority = newsAuthority;
+        this.historyUnit = historyUnit;
     }
 
     public static ProviderRequest quotes(List<String> keys) {
@@ -108,7 +110,7 @@ public final class ProviderRequest {
         }
         keys.forEach(ProviderRequest::checkGlobalKey);
         return new ProviderRequest(Product.UPSTOX_GLOBAL_QUOTE, "?instrument_key=" + encode(String.join(",", keys)),
-                keys, 0, 0, Optional.empty(), Optional.empty(), Optional.empty());
+                keys, 0, 0, Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty());
     }
 
     public static ProviderRequest history(String key, Unit unit, LocalDate from, LocalDate through) {
@@ -122,7 +124,7 @@ public final class ProviderRequest {
         }
         return new ProviderRequest(Product.UPSTOX_GLOBAL_HISTORY, "/" + encode(key) + "/"
                 + unit.name().toLowerCase(java.util.Locale.ROOT) + "/1/" + through + "/" + from,
-                List.of(key), 0, 0, Optional.of(from), Optional.of(through), Optional.empty());
+                List.of(key), 0, 0, Optional.of(from), Optional.of(through), Optional.empty(), Optional.of(unit));
     }
 
     public static Optional<ProviderRequest> constituentNews(ConstituentPlanner planner, Cut cut,
@@ -140,7 +142,7 @@ public final class ProviderRequest {
         if (!authorized(planner, plan, instruments)) return Optional.empty();
         return Optional.of(new ProviderRequest(Product.UPSTOX_INSTRUMENT_NEWS, "?category=instrument_keys&instrument_keys="
                 + encode(String.join(",", keys)) + "&page_number=" + page + "&page_size=" + pageSize,
-                keys, page, pageSize, Optional.empty(), Optional.empty(), Optional.of(new NewsAuthority(planner, plan, instruments))));
+                keys, page, pageSize, Optional.empty(), Optional.empty(), Optional.of(new NewsAuthority(planner, plan, instruments)), Optional.empty()));
     }
 
     private static boolean authorized(ConstituentPlanner planner, ConstituentPlan.Request request, List<NewsInstrument> instruments) {
@@ -160,7 +162,7 @@ public final class ProviderRequest {
 
     public static ProviderRequest feed(Product product) {
         if (!product.rss()) throw new IllegalArgumentException("Not a publication feed");
-        return new ProviderRequest(product, "", List.of(), 0, 0, Optional.empty(), Optional.empty(), Optional.empty());
+        return new ProviderRequest(product, "", List.of(), 0, 0, Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty());
     }
 
     public Product product() { return product; }
@@ -170,6 +172,12 @@ public final class ProviderRequest {
     int pageSize() { return pageSize; }
     Optional<LocalDate> from() { return from; }
     Optional<LocalDate> through() { return through; }
+    Optional<Unit> historyUnit() { return historyUnit; }
+    boolean routesNewsFor(String instrumentTag, ConstituentAuthority.CompanyId company) {
+        return newsAuthority.filter(authority -> authority.instruments().stream()
+                .anyMatch(instrument -> instrument.key().equals(instrumentTag) && instrument.company().equals(company))).isPresent();
+    }
+
     boolean permitsAcquisitionAt(Instant now) {
         return newsAuthority.map(authority -> authority.permitsAcquisitionAt(now)).orElse(true);
     }

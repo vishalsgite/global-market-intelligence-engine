@@ -39,11 +39,11 @@ public final class FixtureQuoteNormalization {
         var normalized = result.items().stream().filter(ProviderPayloads.Quote.class::isInstance)
                 .map(ProviderPayloads.Quote.class::cast).filter(item -> item.instrument().equals(binding.upstreamKey())).findFirst()
                 .flatMap(quote -> quote.lastTrade().filter(ignored -> runtime.canNormalize(plan))
-                        .flatMap(observed -> map(plan.dataset(), mapper, binding, quote, observed, runtime.fixtureTime())));
+                        .flatMap(observed -> map(plan.dataset(), mapper, binding, quote, observed, runtime.fixtureTime()).normalized()));
         return new Result(result.diagnostics(), normalized);
     }
 
-    private static Optional<Normalized> map(SourceCatalog.DatasetId dataset, GlobalMarketOfflineMapper mapper, Binding binding,
+    static GlobalMarketOfflineMapper.Result map(SourceCatalog.DatasetId dataset, GlobalMarketOfflineMapper mapper, Binding binding,
             ProviderPayloads.Quote quote, Instant observed, Instant qualified) {
         var instrument = binding.instrument();
         var source = stamp(observed, "wire-observation");
@@ -56,7 +56,7 @@ public final class FixtureQuoteNormalization {
                 instrument.unit(), instrument.currency(), Category.QUOTE, binding.role(), "quote-" + observed.toEpochMilli(),
                 new Edition("first", Observation.Change.ORIGINAL, Optional.empty()), Optional.of(quote.value()),
                 Observation.Coverage.OBSERVED, binding.session().id(), binding.session().sessionDate(), Optional.empty(),
-                Optional.empty(), clocks)).normalized();
+                Optional.empty(), clocks));
     }
 
     private static Stamp stamp(Instant value, String witness) { return Stamp.exact(value, Origin.SYNTHETIC, witness); }

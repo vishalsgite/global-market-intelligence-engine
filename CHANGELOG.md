@@ -2,6 +2,8 @@
 
 ## 0.1.0-SNAPSHOT
 
+- Added fixture-only operational ingestion, scheduled payload handoff, journal-backed quote progress and an internal intelligence assessment boundary. Provider routes, production storage and publication remain disabled.
+
 - Closed the acquisition lifecycle and constituent-scope review findings. Result acceptance and coverage now share the cancellation fence. Recent Upstox news rechecks effective membership and NSE listings at the actual acquisition cutoff. Real providers remain disabled.
 
 - Added the default-closed provider acquisition runtime, documented Upstox quote/history/news adapters, official RSS discovery and legacy MoSPI schema preparation. Provider calls were exercised only through invented fixtures. The isolated v2 journal and context path retains its existing rights and publication fences.

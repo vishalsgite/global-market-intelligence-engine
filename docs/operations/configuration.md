@@ -98,6 +98,8 @@ An immutable caller-supplied policy specifies up to eight synthetic routes with 
 
 `gmie.acquisition.connection-timeout` defaults to 3 seconds. The provider map is keyed by approved family, and each entry defines `budgets` (requests and window), `concurrency`, `failure-threshold` and `cooldown`. The route map is keyed by a closed product enum with an exact `dataset` identity from `gmie.foundation.datasets`, `schema`, explicit native `instruments` for global market data, route `budgets`, `response-timeout`, optional `poll-interval`, `max-response-bytes`, `max-items`, `max-attempts`, `retry-base`, `max-retry-delay` and `enabled`. Historical requests cannot set a poll interval. One dataset per configured product within a family keeps quota and coverage accounting independent. Hosts and paths come from the closed route contracts. There is no property for an arbitrary endpoint, body, credential or alternate provider.
 
+The [operational ingestion fixture](../architecture/lld/operational-ingestion.md) uses explicit synthetic runtime, dataset, instrument, calendar and journal configuration supplied by the test owner. Polling and historical requests have separate plans. One fixture acquisition owner controls the local budgets and checkpoint. No new live route properties or automatic scheduler registration are required.
+
 This placeholder-only example binds a route descriptor. The real provider list is empty and the route must remain disabled under every Spring profile. No scheduler registration or credential resolution occurs from configuration. Future account names and secure-supplier integration are independent approval items. Documented provider limits and actual account quotas must be confirmed before selecting operator budgets.
 
 ```yaml

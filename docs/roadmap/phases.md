@@ -10,6 +10,10 @@ The [local foundation closure](../status/phase-4.0a-r.1.md) and [source qualific
 
 Review 4.0B gates, approved provider scope and upstream authority. Phase 4.0C provides proposed [HLD](../architecture/hld/design.md), [LLD](../architecture/lld/design.md), [contracts](../contracts/integration.md) and [research protocol](../financial-research/methodology.md) for external design review. The [phase report](../status/phase-4.0c.md) records current review status. The later 4.1A design approval and current implementation review gate are recorded below.
 
+## Phase 4.1E operational ingestion gate
+
+[Phase 4.1E](../status/phase-4.1e.md) follows independent acceptance of 4.1B.1 + 4.1C.1-R.1. It integrates the accepted acquisition, normalization, isolated journal and intelligence contracts through bounded scheduled and explicit fixture lanes. Independent review covers scoped payload disposition, durable progress, rights, cancellation and historical replay. Live access, real retained populations, production ingestion, publication and empirical studies retain their separate gates.
+
 ## Dependency-ordered implementation prompts
 
 | Phase | Dependencies and preconditions | Scope, deliverable and evidence | Independent acceptance and explicit exclusions |
