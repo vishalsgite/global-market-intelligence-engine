@@ -14,6 +14,7 @@ import com.zerored.gmie.context.MarketContextEngine;
 import com.zerored.gmie.evidence.Observation;
 import com.zerored.gmie.evidence.Observation.Change;
 import com.zerored.gmie.evidence.Observation.RevisionRef;
+import com.zerored.gmie.event.EventEngine;
 import com.zerored.gmie.event.EventEvidence;
 import com.zerored.gmie.event.EventModel;
 import com.zerored.gmie.event.EventTaxonomy;
@@ -44,6 +45,7 @@ import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 
 /** All named entities, text, publications, policies and sessions are invented. */
 class NewsEngineTest {
@@ -403,6 +405,196 @@ class NewsEngineTest {
         assertTrue(f.assess(65, null, List.of(replacement, story)).events().isEmpty());
     }
 
+    @Test
+    void reviewP101WithdrawnOriginCannotSurviveThroughSyndication() {
+        var f = new Fixture();
+        var original = f.story("Aurora reported higher profit.", A_WATCH, Geography.DOMESTIC);
+        var syndicated = f.copy(original, "review-syndication", Reporting.SYNDICATED, 40);
+        var withdrawal = f.change(original, Change.WITHDRAWAL, "", 70);
+        var current = f.assess(75, 55L, List.of(original, syndicated, withdrawal));
+        assertAll(() -> assertTrue(current.events().stream().anyMatch(event -> event.state() == State.WITHDRAWN),
+                        () -> "event states " + current.events().stream().map(Event::state).toList()),
+                () -> assertFalse(current.events().stream().anyMatch(event -> event.sentiment() == Sentiment.POSITIVE)),
+                () -> assertFalse(current.aggregates().stream().anyMatch(aggregate -> aggregate.evidence().contains(Sentiment.POSITIVE))));
+    }
+
+    @Test
+    void reviewP102AttributedReprintSharesTheCanonicalOriginEvent() {
+        var f = new Fixture();
+        var original = f.canonical("wire-one", "original", "Aurora reported higher profit.", Authority.INDEPENDENT_REPORT, 30);
+        var reprint = f.add(new StoryId("wire-two", "reprint"), Change.ORIGINAL, null, Geography.DOMESTIC, A_WATCH,
+                "Aurora reported higher profit than last year.", Optional.empty(), "en", Authority.INDEPENDENT_REPORT,
+                new Attribution(Reporting.REPRINT, original.edition().story(), "fixture-editorial-link"), null, 20, 40);
+        var current = f.assess(65, 35L, List.of(original, reprint));
+        assertAll(() -> assertEquals(1, current.events().size(),
+                        () -> "event sentiments " + current.events().stream().map(Event::sentiment).toList()),
+                () -> assertEquals(1, current.aggregates().getFirst().events().size()),
+                () -> assertEquals(Set.of(original.edition().pointer().revision(), reprint.edition().pointer().revision()),
+                        current.events().getFirst().contributors()));
+    }
+
+    @Test
+    void reviewP103SupersededReceiptContradictsACompleteZeroDeliveryClaim() {
+        var f = new Fixture();
+        var original = f.story("Aurora reported higher profit.", A_WATCH, Geography.DOMESTIC);
+        var correction = f.change(original, Change.CORRECTION, "Aurora reported lower profit.", 54);
+        var zero = f.monitor(original.scope(), MonitorState.COMPLETE, 0, 56, 61);
+        assertEquals(Coverage.CONFLICTED, f.coverage(original.scope(), List.of(zero), List.of(original, correction)).state());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = Reporting.class, names = {"SYNDICATED", "TRANSLATED", "REPRINT"})
+    void everyAttributedCopyFollowsTheVerifiedOriginWithdrawal(Reporting reporting) {
+        var f = new Fixture();
+        var original = f.story("Aurora reported higher profit.", A_WATCH, Geography.DOMESTIC);
+        var copy = f.copy(original, "fixture-copy", reporting, 40);
+        var before = f.assess(55, null, List.of(original, copy));
+        var withdrawal = f.change(original, Change.WITHDRAWAL, "", 70);
+        var inputs = List.of(original, copy, withdrawal);
+        var after = f.assess(75, 55L, inputs);
+        assertEquals(before.events().getFirst().id(), f.assess(55, null, inputs).events().getFirst().id());
+        assertEquals(Sentiment.POSITIVE, before.events().getFirst().sentiment());
+        assertEquals(State.WITHDRAWN, after.events().getFirst().state());
+        assertEquals(Set.of(withdrawal.edition().pointer().revision()), after.events().getFirst().contributors());
+        assertEquals(State.ORIGIN_WITHDRAWN, after.sources().stream()
+                .filter(status -> status.edition().equals(copy.edition().pointer().revision())).findFirst().orElseThrow().state());
+        assertTrue(after.aggregates().getFirst().evidence().isEmpty());
+    }
+
+    @Test
+    void independentCanonicalReportingSurvivesWithdrawalOfAnotherOrigin() {
+        var f = new Fixture();
+        var original = f.canonical("wire-one", "origin", "Aurora reported higher profit.", Authority.INDEPENDENT_REPORT, 30);
+        var copy = f.copy(original, "fixture-copy", Reporting.TRANSLATED, 40);
+        var independent = f.canonical("wire-two", "independent", "Aurora reported higher profit than last year.",
+                Authority.INDEPENDENT_REPORT, 41);
+        var withdrawal = f.change(original, Change.WITHDRAWAL, "", 70);
+        var result = f.assess(75, 55L, List.of(original, copy, independent, withdrawal));
+        var event = result.events().getFirst();
+        assertEquals(1, result.events().size());
+        assertEquals(State.QUALIFIED, event.state());
+        assertEquals(Sentiment.POSITIVE, event.sentiment());
+        assertEquals(Set.of(independent.edition().pointer().revision()), event.contributors());
+        assertFalse(event.relationships().contains(EventModel.Relation.CORROBORATES));
+    }
+
+    @Test
+    void anOlderCopyCannotDisplaceAChangedOrUninterpretableOrigin() {
+        var f = new Fixture();
+        var original = f.story("Aurora reported higher profit.", A_WATCH, Geography.DOMESTIC);
+        var copy = f.copy(original, "fixture-copy", Reporting.REPRINT, 40);
+        var correction = f.change(original, Change.CORRECTION, "Aurora reported lower profit.", 54);
+        var uninterpretable = f.change(correction, Change.CORRECTION, "Aurora issued a complex corrected disclosure.", 70);
+        var inputs = List.of(original, copy, correction, uninterpretable);
+        var afterCorrection = f.assess(65, 45L, inputs);
+        assertEquals(Sentiment.NEGATIVE, afterCorrection.events().getFirst().sentiment());
+        assertEquals(EventModel.Novelty.CORRECTION, afterCorrection.events().getFirst().novelty());
+        assertTrue(afterCorrection.events().getFirst().findings().stream().allMatch(
+                finding -> finding.support().revision().equals(correction.edition().pointer().revision())));
+        var blocked = f.assess(75, 65L, inputs);
+        assertTrue(blocked.events().isEmpty());
+        assertTrue(blocked.aggregates().getFirst().evidence().isEmpty());
+        assertTrue(blocked.sources().stream().anyMatch(status -> status.edition().equals(copy.edition().pointer().revision())
+                && status.state() == State.ORIGIN_UNRESOLVED));
+        assertEquals(Sentiment.POSITIVE, f.assess(45, null, inputs).events().getFirst().sentiment());
+        assertTrue(f.assess(75, null, List.of(original, copy)).events().isEmpty(),
+                "A supplied superseded origin cannot qualify a copy when the successor's payload is omitted");
+    }
+
+    @Test
+    void provenanceAndCanonicalProofAreQualifiedAtEachCut() {
+        var f = new Fixture();
+        var origin = f.add(new StoryId("wire-one", "origin"), Change.ORIGINAL, null, Geography.DOMESTIC, A_WATCH,
+                "Aurora reported higher profit.", Optional.empty(), "en", Authority.INDEPENDENT_REPORT, null, eventProof("release-one", 50), 20, 30);
+        var copy = f.copy(origin, "fixture-copy", Reporting.REPRINT, 40);
+        var before = f.assess(45, null, List.of(origin, copy)).events().getFirst();
+        assertEquals(origin.edition().story().key(), before.id());
+        var after = f.assess(60, 45L, List.of(origin, copy)).events().getFirst();
+        assertEquals(EventEngine.eventId(eventProof("release-one", 50).coordinates()), after.id());
+        assertEquals(EventModel.Novelty.UNCHANGED, after.novelty());
+        assertEquals(before, f.assess(45, null, List.of(origin, copy)).events().getFirst());
+
+        var different = f.add(new StoryId("wire-two", "distinct"), Change.ORIGINAL, null, Geography.DOMESTIC, A_WATCH,
+                "Aurora reported higher profit.", Optional.empty(), "en", Authority.INDEPENDENT_REPORT, null, eventProof("release-two", 19), 20, 33);
+        var separate = f.assess(65, null, List.of(origin, different));
+        assertEquals(2, separate.events().size());
+        assertTrue(separate.events().stream().allMatch(event -> event.state() == State.QUALIFIED));
+
+        var conflict = f.add(new StoryId("wire-three", "conflicting-copy"), Change.ORIGINAL, null, Geography.DOMESTIC, A_WATCH,
+                "Aurora reported higher profit.", Optional.empty(), "en", Authority.INDEPENDENT_REPORT,
+                new Attribution(Reporting.TRANSLATED, origin.edition().story(), "fixture-attribution"),
+                eventProof("release-other", 52), 20, 54);
+        var unresolved = f.assess(65, null, List.of(origin, conflict));
+        assertEquals(1, unresolved.events().size());
+        assertEquals(State.CONFLICTED, unresolved.events().getFirst().state());
+        assertEquals(Set.of(Sentiment.UNCERTAIN), unresolved.aggregates().getFirst().evidence());
+    }
+
+    @Test
+    void unverifiableIdenticalCopyDoesNotDowngradeTheReconciledCanonicalGroup() {
+        var f = new Fixture();
+        var origin = f.canonical("wire-one", "origin", "Aurora reported higher profit.", Authority.INDEPENDENT_REPORT, 30);
+        var paraphrase = "Aurora reported higher profit than last year.";
+        var linked = f.add(new StoryId("wire-two", "linked"), Change.ORIGINAL, null, Geography.DOMESTIC, A_WATCH,
+                paraphrase, Optional.empty(), "en", Authority.INDEPENDENT_REPORT,
+                new Attribution(Reporting.REPRINT, origin.edition().story(), "fixture-attribution"), null, 20, 40);
+        var unrelated = f.add(new StoryId("wire-three", "unverified"), Change.ORIGINAL, null, Geography.DOMESTIC, A_WATCH,
+                paraphrase, Optional.empty(), "en", Authority.INDEPENDENT_REPORT, null, null, 20, 42);
+        var assessed = f.assess(65, 35L, List.of(origin, linked, unrelated));
+        assertEquals(2, assessed.events().size());
+        var canonical = assessed.events().stream().filter(event -> event.state() == State.QUALIFIED).findFirst().orElseThrow();
+        assertEquals(Set.of(origin.edition().pointer().revision(), linked.edition().pointer().revision()), canonical.contributors());
+        var unresolved = assessed.events().stream().filter(event -> event.state() == State.AMBIGUOUS_EVENT).findFirst().orElseThrow();
+        assertEquals(Set.of(unrelated.edition().pointer().revision()), unresolved.contributors());
+        assertTrue(unresolved.relationships().contains(EventModel.Relation.POSSIBLE_DUPLICATE));
+    }
+
+    @Test
+    void laterAttributionCorrectionDoesNotMergeTheEarlierView() {
+        var f = new Fixture();
+        var origin = f.canonical("wire-one", "origin", "Aurora reported higher profit.", Authority.INDEPENDENT_REPORT, 30);
+        var unrelated = f.add(new StoryId("wire-two", "report"), Change.ORIGINAL, null, Geography.DOMESTIC, A_WATCH,
+                "Aurora reported higher profit than last year.", Optional.empty(), "en", Authority.INDEPENDENT_REPORT,
+                null, null, 20, 37);
+        var confirmed = f.add(unrelated.edition().story(), Change.CORRECTION, unrelated.edition().pointer().revision(),
+                Geography.DOMESTIC, A_WATCH, "Aurora reported higher profit than last year.", Optional.empty(), "en",
+                Authority.INDEPENDENT_REPORT, new Attribution(Reporting.REPRINT, origin.edition().story(), "fixture-later-attribution"),
+                null, 20, 50);
+        var history = List.of(origin, unrelated, confirmed);
+        assertEquals(2, f.assess(45, null, history).events().size());
+        var assessed = f.assess(65, 45L, history);
+        assertEquals(1, assessed.events().size());
+        assertEquals(1, assessed.aggregates().getFirst().events().size());
+        assertEquals(Set.of(origin.edition().pointer().revision(), confirmed.edition().pointer().revision()),
+                assessed.events().getFirst().contributors());
+    }
+
+    @Test
+    void receiptCountingUsesExactEditionsAndHalfOpenMonitoringBoundaries() {
+        var f = new Fixture();
+        var atStart = f.add(new StoryId("wire", "first"), Change.ORIGINAL, null, Geography.DOMESTIC, A_WATCH,
+                "Aurora reported higher profit.", Optional.empty(), "en", Authority.INDEPENDENT_REPORT, null, null, 7, 12);
+        var beforeEnd = f.change(atStart, Change.CORRECTION, "Aurora reported lower profit.", 48);
+        var atEnd = f.change(beforeEnd, Change.CORRECTION, "Aurora reported improved results.", 52);
+        var withdrawal = f.change(atEnd, Change.WITHDRAWAL, "", 55);
+        var one = f.monitor(atStart.scope(), MonitorState.COMPLETE, 1, 56, 61);
+        var two = f.monitor(atStart.scope(), MonitorState.COMPLETE, 2, 56, 61);
+        var inputs = List.of(atStart, atStart, beforeEnd, atEnd, withdrawal);
+        assertEquals(Coverage.CONFLICTED, f.coverage(atStart.scope(), List.of(one), inputs).state());
+        assertEquals(Coverage.FOUND_WITHHELD, f.coverage(atStart.scope(), List.of(two), inputs).state());
+
+        var missing = f.story("Aurora reported higher profit.", A_WATCH, Geography.DOMESTIC);
+        f.clock(missing, Field.RECEIPT, null);
+        var zero = f.monitor(missing.scope(), MonitorState.COMPLETE, 0, 56, 61);
+        assertEquals(Coverage.PARTIAL, f.coverage(missing.scope(), List.of(zero), List.of(missing)).state());
+    }
+
+    private static EventModel.IdentityProof eventProof(String release, long known) {
+        var coordinates = new EventModel.Coordinates("fixture-issuer", "IN", A.value(), EventTaxonomy.Kind.CORPORATE_DISCLOSURE,
+                release, "invented-scope", Optional.empty());
+        return new EventModel.IdentityProof(coordinates, "fixture-event-link", stamp(at(known)));
+    }
+
     private static Dataset dataset(String name, String schema) {
         return new Dataset(new DatasetId(PROVIDER, name), Route.IN_MEMORY, CAPABILITIES, Set.of(Category.PUBLICATION),
                 Qualification.QUALIFIED, schema, AGREEMENT);
@@ -536,10 +728,14 @@ class NewsEngineTest {
         }
 
         Monitor monitor(Scope scope, MonitorState state, int count) {
+            return monitor(scope, state, count, 50, 55);
+        }
+
+        Monitor monitor(Scope scope, MonitorState state, int count, long checked, long known) {
             var ref = SyntheticFixtures.ref(NEWS.id(), "monitor-" + number++, "one");
-            var proof = new Monitor(scope, pointer(ref), state, new Window(at(10), at(50)), at(50), count, "route-v1");
+            var proof = new Monitor(scope, pointer(ref), state, new Window(at(10), at(50)), at(checked), count, "route-v1");
             news.add(fact(NEWS, ref, Change.ORIGINAL, null, Optional.of(new Observation.PublicationReference(proof.reference())),
-                    "fixture-monitor", 55));
+                    "fixture-monitor", known));
             return proof;
         }
 

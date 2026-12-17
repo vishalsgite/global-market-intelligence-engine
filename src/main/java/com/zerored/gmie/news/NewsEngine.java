@@ -105,7 +105,7 @@ public final class NewsEngine {
         SourceStatus status() { return new SourceStatus(delivery.scope(), delivery.edition().pointer().revision(), state, authority); }
     }
     private record Group(Target target, String event) { }
-    private record Snapshot(List<Read> reads, Map<Group, List<Interpreted>> groups) { }
+    private record Snapshot(List<Read> reads, Map<Group, List<Interpreted>> groups, Set<Group> identityConflicts) { }
 
     private Assessment evaluate(NewsModel.Request request) {
         var domestic = context.map(engine -> engine.evaluate(new ContextModel.Request("news-assessment", request.cut(),
@@ -114,7 +114,8 @@ public final class NewsEngine {
         var before = request.comparison().map(cut -> snapshot(request, cut, Optional.empty()));
         var possibleDuplicates = possibleDuplicates(current);
         var events = current.groups().entrySet().stream()
-                .map(group -> event(request, group.getKey(), group.getValue(), before, possibleDuplicates.contains(group.getKey())))
+                .map(group -> event(request, group.getKey(), group.getValue(), before, possibleDuplicates.contains(group.getKey()),
+                        current.identityConflicts().contains(group.getKey())))
                 .collect(Collectors.toCollection(ArrayList::new));
         before.ifPresent(prior -> withdrawals(request, prior, current, events));
         events.sort(Comparator.comparing((Event event) -> targetKey(event.target())).thenComparing(Event::id));
@@ -132,7 +133,7 @@ public final class NewsEngine {
                 Collectors.mapping(Delivery::edition, Collectors.toSet())));
         var overBudget = inputs.stream().collect(Collectors.groupingBy(value -> value.scope().dataset(),
                 Collectors.mapping(value -> value.edition().pointer().revision(), Collectors.toSet())));
-        var reads = inputs.stream().map(input -> {
+        var rawReads = inputs.stream().map(input -> {
             var route = routes.get(input.scope().dataset());
             if (variants.get(input.edition().pointer().revision()).size() > 1) return blocked(input, State.CONFLICTED);
             if (route != null && overBudget.get(input.scope().dataset()).size() > route.maximumStories()) {
@@ -140,13 +141,54 @@ public final class NewsEngine {
             }
             return read(input, cut, domestic);
         }).toList();
-        var groups = new LinkedHashMap<Group, List<Interpreted>>();
-        for (var item : reads) {
-            item.interpretation().ifPresent(value ->
-                    groups.computeIfAbsent(new Group(value.delivery().scope().watch().target(), value.event()), key -> new ArrayList<>())
-                            .add(value));
+        return resolveOrigins(rawReads);
+    }
+
+    private record Origin(Target target, StoryId story) { }
+
+    private static Snapshot resolveOrigins(List<Read> rawReads) {
+        var stories = rawReads.stream().collect(Collectors.groupingBy(read -> read.delivery().edition().story()));
+        var reads = rawReads.stream().map(read -> applyOriginLifecycle(read, stories)).toList();
+        var origins = new LinkedHashMap<Origin, List<Interpreted>>();
+        for (var read : reads) {
+            read.interpretation().ifPresent(value -> {
+                var origin = new Origin(value.delivery().scope().watch().target(), article(value).attribution().origin());
+                origins.computeIfAbsent(origin, ignored -> new ArrayList<>()).add(value);
+            });
         }
-        return new Snapshot(reads, groups);
+
+        var groups = new LinkedHashMap<Group, List<Interpreted>>();
+        var identityConflicts = new LinkedHashSet<Group>();
+        for (var entry : origins.entrySet()) {
+            var origin = entry.getKey();
+            var items = entry.getValue();
+            var canonical = items.stream().filter(Interpreted::canonical).map(Interpreted::event).distinct().toList();
+            var group = new Group(origin.target(), canonical.size() == 1 ? canonical.getFirst() : origin.story().key());
+            if (canonical.size() > 1) identityConflicts.add(group);
+            groups.computeIfAbsent(group, ignored -> new ArrayList<>()).addAll(items);
+        }
+        return new Snapshot(reads, groups, Set.copyOf(identityConflicts));
+    }
+
+    private static Read applyOriginLifecycle(Read read, Map<StoryId, List<Read>> stories) {
+        if (read.interpretation().isEmpty()) return read;
+        var value = read.interpretation().orElseThrow();
+        var attribution = article(value).attribution();
+        var origin = stories.getOrDefault(attribution.origin(), List.of());
+        if (origin.stream().anyMatch(candidate -> candidate.state() == State.WITHDRAWN)) {
+            var state = attribution.reporting() == Reporting.ORIGINAL ? State.ORIGIN_UNRESOLVED : State.ORIGIN_WITHDRAWN;
+            return rejected(read.delivery(), state, read.evidence().orElseThrow());
+        }
+        if (attribution.reporting() != Reporting.ORIGINAL && !origin.isEmpty()
+                && origin.stream().anyMatch(candidate -> candidate.state() != State.LATER)) {
+            var live = origin.stream().anyMatch(candidate -> candidate.interpretation().filter(item ->
+                    article(item).attribution().reporting() == Reporting.ORIGINAL
+                            && item.delivery().scope().watch().target().equals(value.delivery().scope().watch().target())).isPresent());
+            var undetermined = origin.stream().anyMatch(candidate ->
+                    !Set.of(State.LATER, State.SUPERSEDED, State.QUALIFIED, State.OUT_OF_SCOPE).contains(candidate.state()));
+            if (!live || undetermined) return rejected(read.delivery(), State.ORIGIN_UNRESOLVED, read.evidence().orElseThrow());
+        }
+        return read;
     }
 
     private Read read(Delivery delivery, Cut cut, Optional<ContextModel.Target> domestic) {
@@ -351,25 +393,28 @@ public final class NewsEngine {
 
     private static Set<Group> possibleDuplicates(Snapshot snapshot) {
         var candidates = new LinkedHashMap<TextMatch, Map<Group, Boolean>>();
-        snapshot.groups().forEach((group, items) -> items.forEach(item ->
-                candidates.computeIfAbsent(new TextMatch(group.target(), item.textDigest()), ignored -> new LinkedHashMap<>())
-                        .merge(group, item.canonical(), Boolean::logicalOr)));
+        snapshot.groups().forEach((group, items) -> {
+            boolean proved = items.stream().anyMatch(item -> item.canonical() && item.event().equals(group.event()));
+            items.forEach(item -> candidates.computeIfAbsent(new TextMatch(group.target(), item.textDigest()), ignored -> new LinkedHashMap<>())
+                    .put(group, proved));
+        });
         return candidates.values().stream().filter(groups -> groups.size() > 1 && groups.containsValue(false))
                 .flatMap(groups -> groups.entrySet().stream().filter(entry -> !entry.getValue())
                         .map(Map.Entry::getKey)).collect(Collectors.toUnmodifiableSet());
     }
 
     private Event event(NewsModel.Request request, Group group, List<Interpreted> items, Optional<Snapshot> before,
-            boolean possibleDuplicate) {
+            boolean possibleDuplicate, boolean identityConflict) {
         var reconciliation = reconcile(items);
         var findings = reconciliation.findings();
         var previous = before.map(snapshot -> relatedGroups(snapshot, group, items)).orElseGet(List::of);
         var earlier = previous.isEmpty() ? Optional.<Reconciliation>empty() : Optional.of(reconcile(previous));
-        var novelty = possibleDuplicate && before.isPresent() ? Novelty.COMPARISON_UNAVAILABLE
+        var novelty = (possibleDuplicate || identityConflict) && before.isPresent() ? Novelty.COMPARISON_UNAVAILABLE
                 : novelty(group, items, before, earlier, reconciliation);
         var relations = EnumSet.noneOf(Relation.class);
         relations.addAll(reconciliation.relations());
         if (possibleDuplicate) relations.add(Relation.POSSIBLE_DUPLICATE);
+        if (identityConflict) relations.add(Relation.CONTRADICTS);
         if (novelty == Novelty.CORRECTION) relations.add(Relation.AUTHORITATIVE_CORRECTION);
         if (novelty == Novelty.ADDITIONAL_COMPONENT) relations.add(Relation.ADDITIONAL_COMPONENT);
         if (request.deliveries().stream().filter(input -> sameEventDelivery(input, items)).count() > items.stream()
@@ -378,10 +423,11 @@ public final class NewsEngine {
             relations.add(Relation.EXACT_REDELIVERY);
         }
         var refs = new LinkedHashSet<>(reconciliation.refs());
-        var state = reconciliation.conflict() ? State.CONFLICTED : possibleDuplicate ? State.AMBIGUOUS_EVENT : State.QUALIFIED;
+        var state = reconciliation.conflict() || identityConflict ? State.CONFLICTED
+                : possibleDuplicate ? State.AMBIGUOUS_EVENT : State.QUALIFIED;
         var original = originalPublication(items).or(() -> originalPublication(previous));
         return new Event(group.event(), assessmentId(request, group, state, novelty, relations, findings, refs, original), group.target(),
-                state, summary(findings, reconciliation.conflict() || possibleDuplicate), novelty, original, findings, relations, refs);
+                state, summary(findings, state != State.QUALIFIED), novelty, original, findings, relations, refs);
     }
 
     private static Optional<Bounds> originalPublication(List<Interpreted> items) {
@@ -500,9 +546,11 @@ public final class NewsEngine {
 
     private static List<Interpreted> relatedGroups(Snapshot snapshot, Group current, List<Interpreted> items) {
         var origins = items.stream().map(item -> article(item).attribution().origin()).collect(Collectors.toUnmodifiableSet());
+        var proved = items.stream().anyMatch(Interpreted::canonical);
         return snapshot.groups().entrySet().stream().filter(entry -> entry.getKey().target().equals(current.target()))
                 .filter(entry -> entry.getKey().event().equals(current.event())
-                        || entry.getValue().stream().anyMatch(item -> origins.contains(article(item).attribution().origin())))
+                        || (!proved || entry.getValue().stream().noneMatch(Interpreted::canonical))
+                            && entry.getValue().stream().anyMatch(item -> origins.contains(article(item).attribution().origin())))
                 .flatMap(entry -> entry.getValue().stream()).distinct().toList();
     }
 
@@ -541,11 +589,16 @@ public final class NewsEngine {
         for (var entry : prior.groups().entrySet()) {
             var group = entry.getKey();
             if (!relatedGroups(current, group, entry.getValue()).isEmpty()) continue;
-            var origins = entry.getValue().stream().map(item -> item.delivery().edition().story()).collect(Collectors.toUnmodifiableSet());
-            var withdrawn = current.reads().stream().filter(read -> read.state() == State.WITHDRAWN
-                    && read.delivery().scope().watch().target().equals(group.target()))
-                    .filter(read -> origins.contains(read.delivery().edition().story())).toList();
-            if (!withdrawn.stream().map(read -> read.delivery().edition().story()).collect(Collectors.toSet()).containsAll(origins)) continue;
+            var stories = new LinkedHashSet<StoryId>();
+            entry.getValue().forEach(item -> {
+                stories.add(item.delivery().edition().story());
+                stories.add(article(item).attribution().origin());
+            });
+            var withdrawn = current.reads().stream().filter(read -> read.state() == State.WITHDRAWN)
+                    .filter(read -> stories.contains(read.delivery().edition().story())).toList();
+            var withdrawnStories = withdrawn.stream().map(read -> read.delivery().edition().story()).collect(Collectors.toUnmodifiableSet());
+            if (entry.getValue().stream().anyMatch(item -> !withdrawnStories.contains(item.delivery().edition().story())
+                    && !withdrawnStories.contains(article(item).attribution().origin()))) continue;
             var revisions = withdrawn.stream().map(read -> read.delivery().edition().pointer().revision()).collect(Collectors.toSet());
             var original = originalPublication(entry.getValue());
             events.add(new Event(group.event(), assessmentId(request, group, State.WITHDRAWN, Novelty.WITHDRAWAL, Set.of(),
@@ -682,11 +735,9 @@ public final class NewsEngine {
                 unresolved = true;
                 continue;
             }
-            var evidence = source.readAt(read.delivery().edition().pointer(), atCheck);
-            if (evidence.knownLater() || evidence.status() == EventEvidence.Status.SUPERSEDED
-                    || evidence.status() == EventEvidence.Status.OTHER_EDITION) continue;
-            var receipt = evidence.observation().flatMap(fact -> Optional.ofNullable(fact.temporal().clocks().get(Field.RECEIPT)))
-                    .flatMap(Stamp::bounds);
+            var evidence = source.newsReceiptAt(read.delivery().edition().pointer(), atCheck);
+            if (evidence.knownLater()) continue;
+            var receipt = evidence.witness().map(com.zerored.gmie.evidence.DeliveryReceipt::received);
             if (receipt.isEmpty()) {
                 unresolved = true;
                 continue;
@@ -701,7 +752,8 @@ public final class NewsEngine {
         long deliveries = arrivals.stream().map(read -> read.delivery().edition().pointer().revision()).distinct().count();
         if (deliveries > monitor.delivered()) return Coverage.CONFLICTED;
         if (unresolved || deliveries < monitor.delivered()) return Coverage.PARTIAL;
-        if (monitor.delivered() == 0) return Coverage.NO_QUALIFYING_NEWS;
+        if (monitor.delivered() == 0) return source.newsReceiptHistoryRetained(atCheck, monitor.interval().from())
+                ? Coverage.NO_QUALIFYING_NEWS : Coverage.PARTIAL;
         return arrivals.stream().anyMatch(read -> read.state() == State.QUALIFIED) ? Coverage.OBSERVED : Coverage.FOUND_WITHHELD;
     }
 

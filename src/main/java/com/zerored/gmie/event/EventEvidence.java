@@ -1,5 +1,6 @@
 package com.zerored.gmie.event;
 
+import com.zerored.gmie.evidence.DeliveryReceipt;
 import com.zerored.gmie.evidence.Eligibility;
 import com.zerored.gmie.evidence.EvidenceValidator;
 import com.zerored.gmie.evidence.EvidenceValidator.QualifiedRevision;
@@ -121,6 +122,36 @@ public abstract sealed class EventEvidence permits EventEvidence.Memory, EventEv
         };
     }
 
+    /** Read only the exact authorized edition's receipt at a synthetic news monitor's cutoff. */
+    public final DeliveryReceipt.Lookup newsReceiptAt(Pointer pointer, Cut cut) {
+        if (!key().equals(pointer.key()) || pointer.role().isPresent() || !newsReceiptScope(cut)) {
+            return DeliveryReceipt.Lookup.unresolved();
+        }
+        return switch (this) {
+            case Journal journal -> journal.journal.newsReceiptAsOf(journal.policy, pointer.revision(), cut);
+            case Memory memory -> {
+                var read = memory.read(pointer, cut, true, true);
+                yield read.observation().map(fact -> DeliveryReceipt.from(fact, Optional.empty()))
+                        .orElseGet(() -> new DeliveryReceipt.Lookup(Optional.empty(), read.knownLater()));
+            }
+        };
+    }
+
+    public final boolean newsReceiptHistoryRetained(Cut cut, Instant intervalStart) {
+        if (!newsReceiptScope(cut) || intervalStart.isAfter(cut.decisionAt())) return false;
+        return switch (this) {
+            case Journal journal -> journal.journal.newsReceiptHistoryRetained(journal.policy, cut, intervalStart);
+            case Memory ignored -> true;
+        };
+    }
+
+    private boolean newsReceiptScope(Cut cut) {
+        return category == Category.PUBLICATION && SourceCatalog.NEWS_FIXTURE_SCHEMA.equals(dataset.definitionVersion())
+                && cut.mode() == TemporalEvidence.Mode.SYNTHETIC && cut.use() == TemporalEvidence.Use.KNOWN_CONTEXT
+                && permitted(scope(Operation.FINGERPRINT), cut) && permitted(scope(Operation.RESEARCH), cut)
+                && permitted(scope(Operation.DERIVE), cut);
+    }
+
     abstract Read read(Pointer pointer, Cut cut);
 
     final Entitlement.Scope scope(Operation operation) {
@@ -193,6 +224,10 @@ public abstract sealed class EventEvidence permits EventEvidence.Memory, EventEv
         }
 
         private Read read(Pointer pointer, Cut cut, boolean exactEdition) {
+            return read(pointer, cut, exactEdition, false);
+        }
+
+        private Read read(Pointer pointer, Cut cut, boolean exactEdition, boolean receiptRead) {
             if (!permitted(scope(Operation.RESEARCH), cut) || !permitted(scope(Operation.DERIVE), cut)) {
                 return Read.blocked(Status.UNAUTHORIZED);
             }
@@ -234,7 +269,7 @@ public abstract sealed class EventEvidence permits EventEvidence.Memory, EventEv
                 evaluated = true;
                 onlyKnownLater &= decision.reason() == Eligibility.Reason.TEMPORAL && decision.temporal()
                         .filter(clock -> fact.temporal().knownUnavailable(clock, cut)).isPresent();
-                if (decision.eligible() || verifiedWithdrawal(fact, decision)) {
+                if (receiptRead ? DeliveryReceipt.qualified(decision) : decision.eligible() || verifiedWithdrawal(fact, decision)) {
                     var projected = fact.role() == role ? fact : MarketContext.view(fact, role);
                     if (accepted != null && !accepted.claim().revision().equals(projected.claim().revision())) {
                         return Read.blocked(Status.UNRESOLVED);
@@ -257,7 +292,10 @@ public abstract sealed class EventEvidence permits EventEvidence.Memory, EventEv
             if (ambiguousDelivery) {
                 return Read.blocked(Status.UNRESOLVED);
             }
-            if (accepted != null) return supported(accepted, cut, lineage, Optional.empty());
+            if (accepted != null) {
+                if (receiptRead) return new Read(Status.AVAILABLE, Optional.of(accepted), List.of(), List.of(), false, Optional.empty());
+                return supported(accepted, cut, lineage, Optional.empty());
+            }
             return rejection == null ? Read.blocked(rejected, evaluated && onlyKnownLater)
                     : Read.rejected(rejected, evaluated && onlyKnownLater, rejection);
         }

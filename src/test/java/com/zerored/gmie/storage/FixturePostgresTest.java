@@ -1554,6 +1554,124 @@ class FixturePostgresTest {
         assertEquals(current, news.engine(reopened, null).assess(request));
     }
 
+    @Test
+    void newsReviewAttributedCopiesFollowTheCanonicalOriginAndItsLifecycleAfterReopening() {
+        var news = new NewsFixture("review-origin");
+        var fixture = news.fixture;
+        var start = fixture.created;
+        var origin = new NewsEvidence.Attribution(NewsEvidence.Reporting.ORIGINAL, news.story, "invented-origin");
+        var identity = new EventModel.IdentityProof(new EventModel.Coordinates("invented-event-issuer", "IN", news.company.value(),
+                EventTaxonomy.Kind.CORPORATE_DISCLOSURE, "invented-announcement", "invented-scope", Optional.empty()),
+                "invented-event-proof", Stamp.exact(start.plusSeconds(8), Origin.SYNTHETIC, "invented-proof-clock"));
+        var original = news.edition(news.story, origin, Optional.of(identity), "original", Observation.Change.ORIGINAL, null,
+                "Aurora reported higher profit.", 14);
+        var copy = news.edition(new NewsEvidence.StoryId("invented-other-wire", "copy"),
+                new NewsEvidence.Attribution(NewsEvidence.Reporting.REPRINT, news.story, "invented-editorial-link"),
+                Optional.empty(), "copy", Observation.Change.ORIGINAL, null, "Aurora reported higher profit than last year.", 29);
+        var correction = news.edition("corrected", Observation.Change.CORRECTION, original, "Aurora issued a complex disclosure.", 47);
+        var withdrawal = news.edition("withdrawal", Observation.Change.WITHDRAWAL, correction, "", 67);
+        fixture.clock.move(start.plusSeconds(18));
+        assertEquals(QUALIFIED, fixture.journal.append(news.policy, original.marker()).outcome());
+        fixture.clock.move(start.plusSeconds(35));
+        assertEquals(QUALIFIED, fixture.journal.append(news.policy, copy.marker()).outcome());
+        fixture.clock.move(start.plusSeconds(52));
+        assertEquals(CORRECTION, fixture.journal.append(news.policy, correction.marker()).outcome());
+        fixture.clock.move(start.plusSeconds(70));
+        assertEquals(WITHDRAWAL, fixture.journal.append(news.policy, withdrawal.marker()).outcome());
+        fixture.clock.move(start.plusSeconds(85));
+        var initial = news.request(45, null, original, copy, correction, withdrawal);
+        var amended = news.request(60, 45L, original, copy, correction, withdrawal);
+        var after = news.request(75, 45L, original, copy, correction, withdrawal);
+        var engine = news.engine(fixture.journal, null);
+        var before = engine.assess(initial);
+        var event = before.events().getFirst();
+        assertEquals(1, before.events().size());
+        assertEquals(EventEngine.eventId(identity.coordinates()), event.id());
+        assertEquals(Set.of(original.marker().claim().revision(), copy.marker().claim().revision()), event.contributors());
+        assertEquals(FinancialTextInterpreter.Sentiment.POSITIVE, event.sentiment());
+        var unresolved = engine.assess(amended);
+        assertTrue(unresolved.events().isEmpty());
+        assertTrue(unresolved.sources().stream().anyMatch(status -> status.edition().equals(copy.marker().claim().revision())
+                && status.state() == NewsModel.State.ORIGIN_UNRESOLVED));
+        var withdrawn = engine.assess(after);
+        assertEquals(NewsModel.State.WITHDRAWN, withdrawn.events().getFirst().state());
+        assertTrue(withdrawn.aggregates().getFirst().evidence().isEmpty());
+        var reopened = news.engine(new FixtureJournal(FixtureDatabase.activate(configuration), fixture.clock), null);
+        assertEquals(before, reopened.assess(initial));
+        assertEquals(unresolved, reopened.assess(amended));
+        assertEquals(withdrawn, reopened.assess(after));
+    }
+
+    @Test
+    void newsReviewMonitoringCountsSupersededReceiptsAndHonorsTheCommitBoundary() {
+        var news = new NewsFixture("review-monitor");
+        var fixture = news.fixture;
+        var start = fixture.created;
+        var original = news.edition("original", Observation.Change.ORIGINAL, null, "Aurora reported higher profit.", 28);
+        var correction = news.edition("corrected", Observation.Change.CORRECTION, original, "Aurora reported lower profit.", 52);
+        var lateStory = new NewsEvidence.StoryId("invented-other-wire", "backdated");
+        var late = news.edition(lateStory, new NewsEvidence.Attribution(NewsEvidence.Reporting.ORIGINAL, lateStory, "invented-origin"),
+                Optional.empty(), "late", Observation.Change.ORIGINAL, null, "Aurora reported improved results.", 25);
+        var scope = original.delivery().scope();
+        fixture.clock.move(start.plusSeconds(31));
+        assertEquals(QUALIFIED, fixture.journal.append(news.policy, original.marker()).outcome());
+        fixture.clock.move(start.plusSeconds(54));
+        assertEquals(CORRECTION, fixture.journal.append(news.policy, correction.marker()).outcome());
+        fixture.clock.move(start.plusSeconds(60));
+        assertEquals(QUALIFIED, fixture.journal.append(news.policy, late.marker()).outcome());
+        var zero = news.monitor("zero", scope, 10, 56, 61, 62, 0);
+        var one = news.monitor("one", scope, 10, 56, 61, 62, 1);
+        fixture.clock.move(start.plusSeconds(70));
+        var request = new NewsModel.Request(news.cut(65), Optional.empty(), new EventModel.Forecast(1),
+                List.of(original.delivery(), original.delivery(), correction.delivery(), late.delivery()), Set.of(scope), List.of(zero));
+        var before = news.engine(fixture.journal, null).assess(request);
+        assertEquals(NewsModel.Coverage.CONFLICTED, before.coverage().get(scope).state());
+        var reopened = new FixtureJournal(FixtureDatabase.activate(configuration), fixture.clock);
+        assertEquals(before, news.engine(reopened, null).assess(request));
+        var exact = new EventEvidence.Journal(reopened, news.policy);
+        assertEquals(EventEvidence.Status.SUPERSEDED, exact.readAt(original.delivery().edition().pointer(), news.cut(56)).status());
+        var witness = exact.newsReceiptAt(original.delivery().edition().pointer(), news.cut(56)).witness().orElseThrow();
+        assertEquals(original.marker().claim().revision(), witness.edition());
+        assertEquals(start.plusSeconds(28), witness.received().latest());
+        assertEquals(Optional.of(start.plusSeconds(31)), witness.journalVisibleAt());
+        assertTrue(exact.newsReceiptAt(late.delivery().edition().pointer(), news.cut(56)).knownLater());
+        var accurate = new NewsModel.Request(request.cut(), request.comparison(), request.horizon(), request.deliveries(),
+                request.coverageScopes(), List.of(one));
+        assertEquals(NewsModel.Coverage.FOUND_WITHHELD, news.engine(reopened, null).assess(accurate).coverage().get(scope).state());
+    }
+
+    @Test
+    void newsReviewExpiredAndPurgedReceiptsCannotProveAnEmptyMonitoringInterval() throws Exception {
+        var news = new NewsFixture("review-receipt-expiry");
+        var fixture = news.fixture;
+        var start = fixture.created;
+        var original = news.edition("original", Observation.Change.ORIGINAL, null, "Aurora reported higher profit.", -5);
+        var scope = original.delivery().scope();
+        fixture.clock.move(start.plusSeconds(10));
+        assertEquals(QUALIFIED, fixture.journal.append(news.policy, original.marker()).outcome());
+        var zero = news.monitor("empty", scope, -20, 26, 30, 32, 0);
+        fixture.clock.move(start.plusSeconds(40));
+        var present = new NewsModel.Request(news.cut(35), Optional.empty(), new EventModel.Forecast(1),
+                List.of(original.delivery()), Set.of(scope), List.of(zero));
+        assertEquals(NewsModel.Coverage.CONFLICTED, news.engine(fixture.journal, null).assess(present).coverage().get(scope).state());
+        try (var owner = DriverManager.getConnection("jdbc:postgresql://127.0.0.1:" + configuration.port() + "/gmie_fixture",
+                FixtureDatabase.MIGRATOR, configuration.migrationPassword());
+             var statement = owner.prepareStatement("UPDATE gmie_fixture.evidence SET expires_ns=0 WHERE dataset=? AND logical_id=?")) {
+            statement.setString(1, fixture.dataset.name());
+            statement.setString(2, original.marker().claim().revision().logicalId().key());
+            assertEquals(1, statement.executeUpdate());
+        }
+        assertEquals(NewsModel.Coverage.PARTIAL, news.engine(fixture.journal, null).assess(present).coverage().get(scope).state());
+        assertEquals(1, fixture.journal.purgeExpired(256));
+        assertEquals(WITHHELD, fixture.journal.append(news.policy, original.marker()).outcome());
+        var omitted = new NewsModel.Request(present.cut(), present.comparison(), present.horizon(),
+                List.of(), present.coverageScopes(), present.monitors());
+        var reopened = new FixtureJournal(FixtureDatabase.activate(configuration), fixture.clock);
+        var coverage = news.engine(reopened, null).assess(omitted).coverage().get(scope);
+        assertEquals(NewsModel.Coverage.PARTIAL, coverage.state());
+        assertEquals(Optional.of(zero.pointer().revision()), coverage.monitoringEdition());
+    }
+
     private record NewsEdition(NewsModel.Delivery delivery, Observation marker) { }
 
     private static final class NewsFixture {
@@ -1596,6 +1714,12 @@ class FixturePostgresTest {
         }
 
         NewsEdition edition(String id, Observation.Change change, NewsEdition prior, String headline, long declared) {
+            return edition(story, new NewsEvidence.Attribution(NewsEvidence.Reporting.ORIGINAL, story, "invented-origin"),
+                    Optional.empty(), id, change, prior, headline, declared);
+        }
+
+        NewsEdition edition(NewsEvidence.StoryId story, NewsEvidence.Attribution attribution, Optional<EventModel.IdentityProof> identity,
+                String id, Observation.Change change, NewsEdition prior, String headline, long declared) {
             var revision = fixture.ref(story.key(), id);
             var start = fixture.created;
             var scope = new NewsPlanning.Scope(fixture.dataset, NewsEvidence.Geography.DOMESTIC, watch);
@@ -1603,8 +1727,7 @@ class FixturePostgresTest {
             var event = new ConstituentPlan.EventSpan(occurrence, occurrence);
             var article = change == Observation.Change.WITHDRAWAL ? Optional.<NewsEvidence.Article>empty() : Optional.of(
                     new NewsEvidence.Article(scope.geography(), "en", headline, Optional.empty(), "invented-news-document", event,
-                            new NewsEvidence.Attribution(NewsEvidence.Reporting.ORIGINAL, story, "invented-origin"),
-                            NewsEvidence.Authority.INDEPENDENT_REPORT, Optional.empty()));
+                            attribution, NewsEvidence.Authority.INDEPENDENT_REPORT, identity));
             var edition = new NewsEvidence.Edition(story, new EventEvidence.Pointer(revision, Category.PUBLICATION, Optional.empty()), article);
             var processing = start.plusSeconds(declared);
             var clocks = new EnumMap<Field, Stamp>(Field.class);
@@ -1623,6 +1746,29 @@ class FixturePostgresTest {
             return new NewsEdition(new NewsModel.Delivery(edition, scope), marker);
         }
 
+        NewsModel.Monitor monitor(String id, NewsPlanning.Scope scope, long from, long checked, long known, long committed, int count) {
+            var start = fixture.created;
+            var ref = fixture.ref(id, "one");
+            var pointer = new EventEvidence.Pointer(ref, Category.PUBLICATION, Optional.empty());
+            var monitor = new NewsModel.Monitor(scope, pointer, NewsModel.MonitorState.COMPLETE,
+                    new Window(start.plusSeconds(from), start.plusSeconds(from + 40)), start.plusSeconds(checked), count, "invented-news-route");
+            var clocks = new EnumMap<Field, Stamp>(Field.class);
+            for (var field : List.of(Field.FIRST_OBSERVED, Field.SOURCE_PUBLICATION, Field.RECEIPT, Field.FIRST_KNOWN,
+                    Field.AVAILABILITY, Field.QUALIFICATION)) {
+                clocks.put(field, Stamp.exact(start.plusSeconds(known), Origin.SYNTHETIC, "invented-monitor-clock"));
+            }
+            var marker = new Observation(new Observation.Claim(ref, Observation.Change.ORIGINAL, Optional.empty(), "invented"),
+                    Category.PUBLICATION, Observation.Role.PUBLICATION_REFERENCE,
+                    Optional.of(new Observation.PublicationReference(monitor.reference())),
+                    new TemporalEvidence(clocks, Optional.empty(), Optional.empty()),
+                    Optional.of(new Observation.Provenance(Route.IN_MEMORY, Optional.of("invented-monitor"),
+                            com.zerored.gmie.source.SourceCatalog.NEWS_FIXTURE_SCHEMA, "invented", Optional.empty())),
+                    new Observation.Quality(Set.of()), Observation.Coverage.OBSERVED);
+            fixture.clock.move(start.plusSeconds(committed));
+            assertEquals(QUALIFIED, fixture.journal.append(policy, marker).outcome());
+            return monitor;
+        }
+
         Cut cut(long seconds) {
             var time = fixture.created.plusSeconds(seconds);
             return new Cut(time, time, Mode.SYNTHETIC, Use.KNOWN_CONTEXT, Optional.empty());
@@ -1636,7 +1782,7 @@ class FixturePostgresTest {
         NewsEngine engine(FixtureJournal journal, String deniedField) {
             var route = new NewsPlanning.RoutePolicy(policy.dataset(), "invented-news-route", Set.of(NewsPlanning.ScopeKind.COMPANY),
                     Set.of(NewsEvidence.Geography.DOMESTIC), Set.of("en"), Set.of(NewsEvidence.TextField.HEADLINE), 2, 16,
-                    Duration.ofSeconds(40), Duration.ofMinutes(3), Set.of(), Set.of());
+                    Duration.ofSeconds(40), Duration.ofMinutes(3), Set.of("invented-event-issuer"), Set.of());
             return new NewsEngine(eventSettings(), new NewsModel.Policy("invented-news-policy",
                     Stamp.exact(fixture.created.minusSeconds(20), Origin.SYNTHETIC, "invented-model"), 16), planner, List.of(route),
                     List.of(new EventEvidence.Journal(journal, policy)), permissions(deniedField),

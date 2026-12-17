@@ -2,6 +2,7 @@ package com.zerored.gmie.storage;
 
 import static com.zerored.gmie.storage.FixtureDatabase.epochNanos;
 
+import com.zerored.gmie.evidence.DeliveryReceipt;
 import com.zerored.gmie.evidence.Eligibility;
 import com.zerored.gmie.evidence.EvidenceValidator;
 import com.zerored.gmie.evidence.EvidenceValidator.QualifiedRevision;
@@ -335,6 +336,41 @@ public final class FixtureJournal {
                 Optional.empty(), Optional.of(reference));
     }
 
+    /** News monitoring can read a retained exact receipt without obtaining an obsolete interpretation. */
+    public DeliveryReceipt.Lookup newsReceiptAsOf(Policy policy, Observation.RevisionRef reference, TemporalEvidence.Cut cut) {
+        if (!newsReceiptScope(policy, cut) || !reference.scope().dataset().equals(policy.dataset().id())) {
+            return DeliveryReceipt.Lookup.unresolved();
+        }
+        return database.read(connection -> {
+            var grant = permit(policy, Operation.DERIVE, Destination.IN_MEMORY);
+            if (!grant.allowed() || cut.decisionAt().isAfter(grant.evaluatedAt())) return DeliveryReceipt.Lookup.unresolved();
+            var query = new AsOf(reference.logicalId(), cut);
+            var selected = select(connection, policy, query, Optional.of(Observation.Role.PUBLICATION_REFERENCE), true,
+                    Optional.of(reference), true);
+            if (selected.stored() == null) return new DeliveryReceipt.Lookup(Optional.empty(), selected.knownLater());
+            var stored = selected.stored();
+            if (!permit(policy, Operation.DERIVE, Destination.IN_MEMORY).allowed()) return DeliveryReceipt.Lookup.unresolved();
+            return DeliveryReceipt.from(stored.revision().observation(), stored.journalVisibleAt());
+        });
+    }
+
+    /** A scoped purge can erase deliveries within a monitored interval even if its proof survives. */
+    public boolean newsReceiptHistoryRetained(Policy policy, TemporalEvidence.Cut cut, Instant intervalStart) {
+        if (!newsReceiptScope(policy, cut) || intervalStart.isAfter(cut.decisionAt())) return false;
+        return database.read(connection -> {
+            var grant = permit(policy, Operation.DERIVE, Destination.IN_MEMORY);
+            if (!grant.allowed() || cut.decisionAt().isAfter(grant.evaluatedAt()) || !canRead(policy)
+                    || !retentionActive(connection, policy)) return false;
+            var floor = replayFloor(connection, policy, null);
+            return floor == null || floor.isBefore(intervalStart);
+        });
+    }
+
+    private static boolean newsReceiptScope(Policy policy, TemporalEvidence.Cut cut) {
+        return policy.category() == Category.PUBLICATION && SourceCatalog.NEWS_FIXTURE_SCHEMA.equals(policy.dataset().definitionVersion())
+                && cut.mode() == TemporalEvidence.Mode.SYNTHETIC && cut.use() == TemporalEvidence.Use.KNOWN_CONTEXT;
+    }
+
     /** Missing historical market evidence after a scoped purge cannot support an absence conclusion. */
     public ResearchView coverageEvidenceAsOf(Policy policy, AsOf query, Instant intervalStart) {
         if (policy.category() != Category.MARKET || !policy.dataset().definitionVersion().equals(MarketContext.NATIVE_SCHEMA)
@@ -392,6 +428,11 @@ public final class FixtureJournal {
 
     private Selection select(Connection connection, Policy policy, AsOf query, Optional<Observation.Role> role,
             boolean includeWithdrawal, Optional<Observation.RevisionRef> reference) throws SQLException {
+        return select(connection, policy, query, role, includeWithdrawal, reference, false);
+    }
+
+    private Selection select(Connection connection, Policy policy, AsOf query, Optional<Observation.Role> role,
+            boolean includeWithdrawal, Optional<Observation.RevisionRef> reference, boolean receiptRead) throws SQLException {
         if (!canRead(policy) || !retentionActive(connection, policy)) {
             return new Selection(QueryStatus.UNAUTHORIZED, null, null);
         }
@@ -444,7 +485,7 @@ public final class FixtureJournal {
                     && candidate.revision().observation().claim().change() == Observation.Change.WITHDRAWAL
                     && decision.reason() == Eligibility.Reason.REVISION
                     && decision.revision().filter(status -> status == RevisionRules.Status.WITHDRAWN).isPresent();
-            if (decision.eligible() || withdrawal) {
+            if (receiptRead ? exact && DeliveryReceipt.qualified(decision) : decision.eligible() || withdrawal) {
                 if (accepted != null) {
                     return new Selection(QueryStatus.WITHHELD, null, null);
                 }
