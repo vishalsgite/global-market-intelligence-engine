@@ -34,3 +34,5 @@
 - Implemented Phase 4.2C synthetic point-in-time context cells and cutoff manifests, explicit source and domestic sessions, role-specific age and coverage, and isolated journal verification. NIFTY and India VIX scope is preserved. Phase 4.2C awaits independent review.
 
 - Remediated Phase 4.2C domestic instrument authority and contradictory negative coverage under `GMIE-4.2C-IR-001`. Added versioned independently qualified reference binding, check-time observation reconciliation and a mandatory NIFTY 50 constituent intelligence roadmap. No constituent stages or real acquisition were implemented.
+
+- Implemented Phase 4.2C.1 synthetic constituent membership, stable entity and listing identity, qualified aliases, sector assignments and bounded relationship context. Added dual-time tracking and assessment gates, PostgreSQL reconstruction tests and a fixture outbox fence.

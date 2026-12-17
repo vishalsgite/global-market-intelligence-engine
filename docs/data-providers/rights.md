@@ -57,3 +57,7 @@ MoSPI's official revised GSDD 2026 FAQ identifies aggregate CPI as Category A wi
 ## Phase 4.2B expectation evidence gate
 
 Current approval covers invented fixture records only. An actual expectation source requires a separate rights decision for its exact dataset, collection method, archival/revision coverage, automated processing, retention and research uses. No forecast, survey, consensus or provider credentials were requested and no existing license block changed.
+
+## Phase 4.2C.1 constituent-reference restriction
+
+Authorization covers invented fixture authority publications and the existing synthetic retention/research scopes. Constituent references are barred from fixture outbox preparation. Actual membership, aliases, company and sector news, related-entity evidence and any derived uses still require a qualified source and purpose-specific access, transport, retention, automation and training rights. No provider route or account is activated. [Constituent input and authority requirements](../architecture/lld/constituent-authority.md#required-phase-42c2-inputs).

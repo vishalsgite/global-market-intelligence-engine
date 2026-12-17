@@ -153,8 +153,9 @@ public final class FixtureOutbox {
     }
 
     private boolean canPrepare(Connection connection, Policy policy) throws SQLException {
-        // The existing outbox contract has no native global projection grant slot.
+        // Native market projections and constituent authority fixtures are internal research only.
         return !policy.dataset().definitionVersion().equals(MarketContext.NATIVE_SCHEMA)
+                && !policy.dataset().definitionVersion().equals(com.zerored.gmie.source.SourceCatalog.CONSTITUENT_FIXTURE_SCHEMA)
                 && journal.canRead(policy) && journal.retentionActive(connection, policy)
                 && journal.permit(policy, Operation.INTERNAL_PUBLISH, Destination.FIXTURE_STORAGE).allowed();
     }

@@ -33,3 +33,7 @@ Service 1 owns domestic market and instrument evidence, Service 2 quantitative m
 ## Phase 4.2B numerical interpretation boundary
 
 The [separate surprise evaluator](surprise.md) reads qualified event snapshots and exact source editions at explicit cuts. It does not replace the canonical event, event novelty, or qualitative relevance contracts. Economic difference identity stays stable when the same source evidence is represented at a different horizon or under a later canonical identity.
+
+## Phase 4.2C.1 constituent eligibility boundary
+
+The [constituent authority and planning contract](constituent-authority.md) qualifies stable company subjects, historical membership and one-hop context for structured synthetic inputs. Existing exposure proofs retain their qualitative event-relevance purpose. They confer no independent company monitoring or assessment authority. A mention or group alias alone does not establish a direct constituent target.

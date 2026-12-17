@@ -81,3 +81,7 @@ Entry acceptance **GMIE-4.2B-R.1-IR-001** applies to `93629e8bc3e3296a0758044f00
 ## Phase 4.2C-R.1 and the constituent intelligence gate
 
 The remediation under **GMIE-4.2C-IR-001** is subject to independent re-review. Phases 4.2C.1, 4.2C.2, 4.2C.3 and 4.2C.4 are mandatory planned work after that acceptance and separate owner authorization. The historical constituent feature population precedes empirical evaluation. The unfinished company engine is not a dependency for isolated GMIE synthetic implementation. Actual acquisition, retention, automated processing, ML use and downstream delivery still require independently qualified rights and scope. [Remediation and verification](../status/phase-4.2c-r.1.md).
+
+## Phase 4.2C.1 synthetic implementation review gate
+
+Entry acceptance **GMIE-4.2C-R.1-IR-001** applies to `192e95be851e5d87f8597dff617dcdcd1649a825`. Phase 4.2C.1 implements reference qualification, exact aliases, sector/relationship association and the independent target gate in fixtures. [Execution ledger](../status/phase-4.2c.1.md). Phase 4.2C.2 requires independent acceptance and separate owner authorization. This implementation supplies neither a production membership feed nor actual news coverage.

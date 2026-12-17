@@ -86,3 +86,7 @@ Entry reference **GMIE-4.2B-R.1-IR-001** applies to `93629e8bc3e3296a0758044f003
 ## Phase 4.2C-R.1 context authority and coverage integrity
 
 All three **GMIE-4.2C-IR-001** assertions failed against unchanged reviewed production code and passed after the remediation. The final focused suite passed 99 cases. Full verification passed 296 cases, including 43 actual PostgreSQL integrations, with zero failures, errors or skips. All 284 baseline cases executed. The [35-scenario ledger](../status/phase-4.2c-r.1.md) records domestic authority, coverage and cutoff cases, failed test compilation and correction, isolated fixture cleanup and the future constituent roadmap.
+
+## Phase 4.2C.1 constituent coverage and entity authority
+
+The focused suite passed 117 tests. Full isolated PostgreSQL verification passed 316 tests, including 45 PostgreSQL cases, with zero failures, errors or skips. All 296 baseline cases ran. The [executed 38-scenario ledger](../status/phase-4.2c.1.md) records membership, aliases, sectors, directed relationship context, historical visibility, retention, publication fencing and fixture-specific cleanup.

@@ -95,3 +95,7 @@ The [alignment contract](../architecture/lld/context-alignment.md) holds each qu
 ## Phase 4.2C-R.1 authority and negative coverage
 
 Domestic authority is effective-dated and independently read as known at the decision cutoff. The native observation bounds and requested valid time must be inside the effective definition. A covered interval uses its declared source-observation or receipt clock. The successful check provides a distinct strict knowledge boundary, including committed visibility. A candidate's later receipt, correction or committed arrival cannot be used to refute a previously qualified view unless it was independently known by the check. At a replay floor, an erased historical candidate cannot support an absence claim. Independently eligible facts are separate from failed or conflicting monitoring evidence. [Context contract](../architecture/lld/context-alignment.md).
+
+## Phase 4.2C.1 constituent cut
+
+Membership publications qualify as of decision knowledge, including independent committed visibility and current rights. The qualified version is then queried at both the decision instant and the occurrence bounds. Half-open authority windows make additions and removals exact. An occurrence spanning a membership transition cannot authorize an independent event assessment. Earlier qualified decisions remain reconstructable while retained evidence is available. Alias, sector and directed relationship windows are checked independently. [Constituent temporal rules](../architecture/lld/constituent-authority.md#bitemporal-membership-and-scope).

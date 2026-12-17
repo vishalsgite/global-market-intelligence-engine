@@ -11,6 +11,9 @@ import com.zerored.gmie.evidence.Observation;
 import com.zerored.gmie.evidence.ObservationIdentity;
 import com.zerored.gmie.evidence.RevisionRules;
 import com.zerored.gmie.config.GmieProperties;
+import com.zerored.gmie.constituent.ConstituentAuthority;
+import com.zerored.gmie.constituent.ConstituentPlan;
+import com.zerored.gmie.constituent.ConstituentPlanner;
 import com.zerored.gmie.context.ContextModel;
 import com.zerored.gmie.context.DomesticAuthority;
 import com.zerored.gmie.event.EventEngine;
@@ -1214,6 +1217,147 @@ class FixturePostgresTest {
                 assertEquals(1, fixture.countEvidence());
             }
         }
+    }
+
+    @Test
+    void constituentAuthorityUsesCommittedVisibilityAndReopensHistoricalCorrections() throws Exception {
+        var fixture = new Fixture("constituent-history");
+        var start = fixture.clock.instant();
+        var policy = constituentPolicy(fixture, null);
+        var company = new ConstituentAuthority.CompanyId("synthetic-nifty-member");
+        var covered = new Window(start.minusSeconds(5), start.plusSeconds(120));
+        var legal = new ConstituentAuthority.Entity(company, ConstituentAuthority.EntityKind.LEGAL_COMPANY, covered, List.of());
+        var original = new ConstituentAuthority.Membership("synthetic-v1", covered,
+                ConstituentAuthority.Completeness.COMPLETE_DECLARED_FIXTURE_COHORT, Set.of(company),
+                List.of(new ConstituentAuthority.MembershipRow(company, Optional.empty(), true, covered)));
+        var corrected = new ConstituentAuthority.Membership("synthetic-v2", covered,
+                ConstituentAuthority.Completeness.COMPLETE_DECLARED_FIXTURE_COHORT, Set.of(company), List.of(
+                        new ConstituentAuthority.MembershipRow(company, Optional.empty(), true,
+                                new Window(covered.from(), start.plusSeconds(9))),
+                        new ConstituentAuthority.MembershipRow(company, Optional.empty(), false,
+                                new Window(start.plusSeconds(9), covered.until()))));
+        // The payload clocks intentionally precede the transaction visibility boundary.
+        var legalFact = constituentFact(fixture, legal, "first", null, start);
+        var root = constituentFact(fixture, original, "first", null, start);
+        fixture.clock.move(start.plusSeconds(3));
+        assertEquals(QUALIFIED, fixture.journal.append(policy, legalFact).outcome());
+        assertEquals(QUALIFIED, fixture.journal.append(policy, root).outcome());
+        assertEquals(DUPLICATE, fixture.journal.append(policy, root).outcome());
+        var amended = constituentFact(fixture, corrected, "corrected", root.claim().revision(), start.plusSeconds(11));
+        fixture.clock.move(start.plusSeconds(20));
+        assertEquals(CORRECTION, fixture.journal.append(policy, amended).outcome());
+
+        var registry = new ConstituentAuthority.Registry("fixture-authority", fixture.dataset, List.of(
+                new ConstituentAuthority.Stream(ConstituentAuthority.Kind.ENTITY, legal.subject(),
+                        List.of(constituentEdition(legalFact, legal))),
+                new ConstituentAuthority.Stream(ConstituentAuthority.Kind.MEMBERSHIP, original.subject(),
+                        List.of(constituentEdition(root, original), constituentEdition(amended, corrected)))));
+        fixture.clock.move(start.plusSeconds(25));
+        var early = constituentPlan(fixture.journal, policy, registry, company, start, start.plusSeconds(1));
+        assertEquals(ConstituentPlan.State.HISTORICALLY_UNAVAILABLE, early.universe().state());
+        assertTrue(early.independentTargets().isEmpty());
+        var beforeCut = start.plusSeconds(16);
+        var before = constituentPlan(fixture.journal, policy, registry, company, start.plusSeconds(10), beforeCut);
+        assertEquals(List.of(company), before.independentTargets());
+        assertEquals(root.claim().revision(), before.universe().proof().orElseThrow().publication().claim().revision());
+        assertTrue(before.universe().proof().orElseThrow().journalVisibleAt().orElseThrow().isAfter(start.plusSeconds(1)));
+        var after = constituentPlan(fixture.journal, policy, registry, company, start.plusSeconds(10), start.plusSeconds(25));
+        assertTrue(after.monitoringTargets().isEmpty());
+        assertEquals(ConstituentAuthority.MembershipStatus.NON_MEMBER, after.decisions().getFirst().atOccurrence());
+        assertEquals(List.of(root.claim().revision(), amended.claim().revision()),
+                after.universe().proof().orElseThrow().lineage().stream().map(Eligibility.Edition::reference).toList());
+
+        var restarted = new FixtureJournal(FixtureDatabase.activate(configuration), fixture.clock);
+        assertEquals(early, constituentPlan(restarted, policy, registry, company, start, start.plusSeconds(1)));
+        assertEquals(before, constituentPlan(restarted, policy, registry, company, start.plusSeconds(10), beforeCut));
+        assertEquals(after, constituentPlan(restarted, policy, registry, company, start.plusSeconds(10), start.plusSeconds(25)));
+        assertTrue(restarted.outbox().prepare(policy, fixture.query(root, beforeCut), UUID.randomUUID()).isEmpty());
+        assertEquals(3, fixture.countEvidence());
+        assertEquals(0, fixture.countOutputs());
+    }
+
+    @Test
+    void constituentAuthorityRechecksAuthorizationExpiryAndPurgeBeforeAnyNewPlan() throws Exception {
+        var fixture = new Fixture("constituent-retention");
+        var start = fixture.clock.instant();
+        var policy = constituentPolicy(fixture, null);
+        var company = new ConstituentAuthority.CompanyId("retained-fixture-company");
+        var covered = new Window(start.minusSeconds(5), start.plusSeconds(120));
+        var legal = new ConstituentAuthority.Entity(company, ConstituentAuthority.EntityKind.LEGAL_COMPANY, covered, List.of());
+        var definition = new ConstituentAuthority.Membership("retained-fixture-cohort", covered,
+                ConstituentAuthority.Completeness.COMPLETE_DECLARED_FIXTURE_COHORT, Set.of(company),
+                List.of(new ConstituentAuthority.MembershipRow(company, Optional.empty(), true, covered)));
+        var legalFact = constituentFact(fixture, legal, "first", null, start);
+        var membership = constituentFact(fixture, definition, "first", null, start);
+        fixture.clock.move(start.plusSeconds(3));
+        assertEquals(QUALIFIED, fixture.journal.append(policy, legalFact).outcome());
+        assertEquals(QUALIFIED, fixture.journal.append(policy, membership).outcome());
+        var registry = new ConstituentAuthority.Registry("fixture-authority", fixture.dataset, List.of(
+                new ConstituentAuthority.Stream(ConstituentAuthority.Kind.ENTITY, legal.subject(),
+                        List.of(constituentEdition(legalFact, legal))),
+                new ConstituentAuthority.Stream(ConstituentAuthority.Kind.MEMBERSHIP, definition.subject(),
+                        List.of(constituentEdition(membership, definition)))));
+        var cut = start.plusSeconds(10);
+        fixture.clock.move(cut);
+        assertEquals(List.of(company), constituentPlan(fixture.journal, policy, registry, company, start, cut).independentTargets());
+        var denied = constituentPlan(fixture.journal, constituentPolicy(fixture, Operation.DERIVE), registry, company, start, cut);
+        assertEquals(ConstituentPlan.State.UNAUTHORIZED, denied.universe().state());
+        assertTrue(denied.independentTargets().isEmpty());
+        reviewExpire("evidence", fixture.dataset.name(), "0");
+        var restarted = new FixtureJournal(FixtureDatabase.activate(configuration), fixture.clock);
+        var expired = constituentPlan(restarted, policy, registry, company, start, cut);
+        assertEquals(ConstituentPlan.State.EXPIRED, expired.universe().state());
+        assertTrue(expired.universe().proof().isEmpty());
+        assertTrue(expired.independentTargets().isEmpty());
+        assertEquals(2, restarted.purgeExpired(256));
+        assertEquals(WITHHELD, restarted.append(policy, membership).outcome());
+        assertEquals(WITHHELD, restarted.append(policy, legalFact).outcome());
+        assertTrue(constituentPlan(restarted, policy, registry, company, start, cut).monitoringTargets().isEmpty());
+        assertEquals(0, fixture.countEvidence());
+        assertEquals(0, fixture.countOutputs());
+    }
+
+    private static Policy constituentPolicy(Fixture fixture, Operation omitted) {
+        var base = fixture.policy(fixture.clock, omitted, Category.PUBLICATION);
+        var source = base.dataset();
+        var dataset = new Dataset(source.id(), source.route(), source.capabilities(), source.categories(),
+                source.qualification(), com.zerored.gmie.source.SourceCatalog.CONSTITUENT_FIXTURE_SCHEMA, source.entitlementReference());
+        return new Policy(dataset, Category.PUBLICATION, base.rights(),
+                Map.of(Observation.Role.PUBLICATION_REFERENCE, new Eligibility.RolePolicy(Duration.ZERO, Optional.empty())));
+    }
+
+    private static Observation constituentFact(Fixture fixture, ConstituentAuthority.Definition definition, String edition,
+            Observation.RevisionRef predecessor, Instant declared) {
+        var ref = fixture.ref(ConstituentAuthority.sourceSubject(definition.kind(), definition.subject()), edition);
+        var stamps = new EnumMap<Field, Stamp>(Field.class);
+        for (var field : List.of(Field.FIRST_OBSERVED, Field.RECEIPT, Field.FIRST_KNOWN, Field.AVAILABILITY, Field.QUALIFICATION,
+                Field.CONSUMER_DURABLE)) {
+            stamps.put(field, Stamp.exact(declared, Origin.SYNTHETIC, "fixture-declared"));
+        }
+        stamps.put(Field.SOURCE_PUBLICATION, Stamp.exact(declared.minusSeconds(1), Origin.SYNTHETIC, "fixture-source"));
+        if (predecessor != null) {
+            stamps.put(Field.SOURCE_REVISION, Stamp.exact(declared.minusSeconds(1), Origin.SYNTHETIC, "fixture-revision"));
+        }
+        return new Observation(new Observation.Claim(ref, predecessor == null ? Observation.Change.ORIGINAL : Observation.Change.CORRECTION,
+                Optional.ofNullable(predecessor), "invented"), Category.PUBLICATION, Observation.Role.PUBLICATION_REFERENCE,
+                Optional.of(new Observation.PublicationReference(definition.reference())),
+                new TemporalEvidence(stamps, Optional.empty(), Optional.empty()),
+                Optional.of(new Observation.Provenance(Route.IN_MEMORY, Optional.of("fixture-constituent-document"),
+                        com.zerored.gmie.source.SourceCatalog.CONSTITUENT_FIXTURE_SCHEMA, "invented", Optional.empty())),
+                new Observation.Quality(Set.of()), Observation.Coverage.OBSERVED);
+    }
+
+    private static ConstituentAuthority.Edition constituentEdition(Observation fact, ConstituentAuthority.Definition definition) {
+        return new ConstituentAuthority.Edition(eventPointer(fact), Optional.of(definition));
+    }
+
+    private static ConstituentPlan.Result constituentPlan(FixtureJournal journal, Policy policy, ConstituentAuthority.Registry registry,
+            ConstituentAuthority.CompanyId company, Instant occurrence, Instant cutoff) {
+        var cut = new Cut(cutoff, cutoff, Mode.SYNTHETIC, Use.KNOWN_CONTEXT, Optional.empty());
+        return new ConstituentPlanner(eventSettings(), registry, Optional.of(new EventEvidence.Journal(journal, policy)))
+                .plan(new ConstituentPlan.Request(ConstituentAuthority.INDEX, cut, new ConstituentPlan.EventSpan(occurrence, occurrence),
+                        List.of(new ConstituentPlan.Mention(new ConstituentPlan.Company(company),
+                                ConstituentPlan.MentionRole.DIRECT_SUBJECT, Optional.empty()))));
     }
 
     private static Policy contextPublicationPolicy(Fixture fixture) {

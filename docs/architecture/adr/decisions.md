@@ -98,3 +98,7 @@ Under entry acceptance **GMIE-4.2B-R.1-IR-001**, ADR-007 and ADR-008 apply to ea
 ## Phase 4.2C-R.1 context authority and bounded negative coverage
 
 Under **GMIE-4.2C-IR-001**, ADR-007 and ADR-011 now require a separately qualified domestic instrument-role authority publication with exact dataset, native definition and calendar evidence before admitting S1 market context or instrument-scoped synthetic S2 output. ADR-008 and ADR-009 distinguish monitored observation or receipt time from the strict successful-check knowledge cutoff and existing committed visibility. Scoped no-update checks fail closed for contradictory qualified observations and erased candidate history. [Remediation contract](../lld/context-alignment.md#phase-42c-r1-domestic-reference-authority-and-coverage-reconciliation).
+
+## Phase 4.2C.1 synthetic constituent authority
+
+Entry **GMIE-4.2C-R.1-IR-001** permits a bounded, read-only publication catalogue and in-process planner. ADR-007 and ADR-008 apply current entitlement, exact publication identity and separate membership occurrence, decision and knowledge times. ADR-009 supplies committed visibility, renewal, expiry and replay protection. The new constituent fixture schema is ineligible for outbox preparation. ADR-011 preserves ownership of actual membership and weights in the proposed Constituent Intelligence Engine. GMIE has no independent production membership authority. [Constituent authority design](../lld/constituent-authority.md).

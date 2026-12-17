@@ -9,6 +9,8 @@ import java.util.Set;
 
 /** Immutable discovery metadata. Registration confers no permission or operational status. */
 public final class SourceCatalog {
+    public static final String CONSTITUENT_FIXTURE_SCHEMA = "fixture-constituent-reference-v1";
+
     public enum Family { UPSTOX, FRED, RBI, SEBI, NSE, NSDL, PIB, MOSPI, SYNTHETIC }
     public enum Capability { SNAPSHOT, HISTORY, SCHEDULE, STREAM, PUBLICATION, HEALTH }
     public enum Category { MARKET, ECONOMIC, PUBLICATION, SCHEDULE, DELAYED_REPORT }
