@@ -69,3 +69,7 @@ The [FRED and ALFRED dossier](fred.md#phase-41c0-restrictions-and-candidate-role
 ## Phase 4.2B expectations coverage
 
 The synthetic evaluator consumes no real expectation dataset. Existing release calendars and official actuals do not supply qualified pre-announcement consensus. Forecasts from individual authors, true survey aggregates, market-implied inputs and research proxies require independent coverage, provenance, scope and rights verification before they can become real inputs. Approved provider scope and the FRED/ALFRED and NSE restrictions are preserved. [Interpretation boundary](../architecture/lld/surprise.md).
+
+## Phase 4.2C.2 and 4.2C.3 company and sector route readiness
+
+The [official-source and retail readiness matrix](../status/phase-4.2c.2-4.2c.3.md#official-source-route-readiness) covers all eight candidate families. Upstox documents instrument news retrieval. No qualified overseas company and sector news wire, replayable news archive or article-processing rights were established for GMIE. The synthetic planning interface confers no authentication, provider activation, automation, retention or training authorization.

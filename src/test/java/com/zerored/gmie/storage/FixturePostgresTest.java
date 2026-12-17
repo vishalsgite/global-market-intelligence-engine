@@ -23,6 +23,11 @@ import com.zerored.gmie.event.EventTaxonomy;
 import com.zerored.gmie.event.ReleaseSeries;
 import com.zerored.gmie.event.SurpriseEngine;
 import com.zerored.gmie.event.SurpriseModel;
+import com.zerored.gmie.news.FinancialTextInterpreter;
+import com.zerored.gmie.news.NewsEngine;
+import com.zerored.gmie.news.NewsEvidence;
+import com.zerored.gmie.news.NewsModel;
+import com.zerored.gmie.news.NewsPlanning;
 import com.zerored.gmie.policy.Entitlement;
 import com.zerored.gmie.policy.Entitlement.Destination;
 import com.zerored.gmie.policy.Entitlement.Operation;
@@ -1421,6 +1426,238 @@ class FixturePostgresTest {
                         new ConstituentPlan.EventSpan(start.plusSeconds(20), start.plusSeconds(20)),
                         List.of(new ConstituentPlan.Mention(new ConstituentPlan.AliasText("SAME", Optional.empty(), Optional.empty()),
                                 ConstituentPlan.MentionRole.DIRECT_SUBJECT, Optional.empty()))));
+    }
+
+    @Test
+    void newsJournalCommittedVisibilityRevisionAndWithdrawalReopenAtExactCuts() throws Exception {
+        var news = new NewsFixture("chronology");
+        var fixture = news.fixture;
+        var start = fixture.created;
+        var first = news.edition("original", Observation.Change.ORIGINAL, null, "Aurora reported higher profit.", 12);
+        var correction = news.edition("corrected", Observation.Change.CORRECTION, first, "Aurora reported lower profit.", 21);
+        var withdrawn = news.edition("withdrawn", Observation.Change.WITHDRAWAL, correction, "", 46);
+        fixture.clock.move(start.plusSeconds(18));
+        assertEquals(QUALIFIED, fixture.journal.append(news.policy, first.marker()).outcome());
+        assertEquals(DUPLICATE, fixture.journal.append(news.policy, first.marker()).outcome());
+        fixture.clock.move(start.plusSeconds(40));
+        assertEquals(CORRECTION, fixture.journal.append(news.policy, correction.marker()).outcome());
+        fixture.clock.move(start.plusSeconds(55));
+        assertEquals(WITHDRAWAL, fixture.journal.append(news.policy, withdrawn.marker()).outcome());
+        fixture.clock.move(start.plusSeconds(85));
+        var history = news.request(30, null, first, correction, withdrawn);
+        var corrected = news.request(50, 30L, first, correction, withdrawn);
+        var after = news.request(68, 50L, first, correction, withdrawn);
+        var before = news.engine(fixture.journal, null).assess(history);
+        assertEquals(1, before.events().size(), () -> before.sources().toString());
+        assertEquals(FinancialTextInterpreter.Sentiment.POSITIVE, before.events().getFirst().sentiment());
+        assertTrue(before.sources().stream().anyMatch(source -> source.edition().equals(correction.marker().claim().revision())
+                && source.state() == NewsModel.State.LATER));
+        var restarted = new FixtureJournal(FixtureDatabase.activate(configuration), fixture.clock);
+        var reopened = news.engine(restarted, null);
+        assertEquals(before, reopened.assess(history));
+        var amended = reopened.assess(corrected).events().getFirst();
+        assertEquals(EventModel.Novelty.CORRECTION, amended.novelty());
+        assertEquals(FinancialTextInterpreter.Sentiment.NEGATIVE, amended.sentiment());
+        var support = amended.findings().getFirst().support();
+        assertEquals(correction.marker().claim().revision(), support.revision());
+        assertEquals(start.plusSeconds(40), support.journalVisibleAt().orElseThrow());
+        assertEquals(start.plusSeconds(40), support.timing().availability().latest());
+        assertEquals(NewsModel.State.WITHDRAWN, reopened.assess(after).events().getFirst().state());
+        assertTrue(restarted.outbox().prepare(news.policy, fixture.query(first.marker(), start.plusSeconds(30)), UUID.randomUUID()).isEmpty());
+        assertTrue(restarted.outbox().prepare(news.policy, fixture.query(correction.marker(), start.plusSeconds(50)), UUID.randomUUID()).isEmpty());
+        assertEquals(3, fixture.countEvidence());
+        assertEquals(0, fixture.countOutputs());
+        try (var connection = database();
+                var statement = connection.prepareStatement("SELECT source_evidence::text FROM gmie_fixture.evidence WHERE dataset=?")) {
+            statement.setString(1, fixture.dataset.name());
+            try (var rows = statement.executeQuery()) {
+                int count = 0;
+                while (rows.next()) {
+                    assertFalse(rows.getString(1).contains("Aurora reported"));
+                    count++;
+                }
+                assertEquals(3, count);
+            }
+        }
+    }
+
+    @Test
+    void newsJournalRechecksExpiredTextRightsAndRetentionAndBlocksReplayAfterPurge() throws Exception {
+        var news = new NewsFixture("retention");
+        var fixture = news.fixture;
+        var start = fixture.created;
+        // This assertion predates actual PostgreSQL purge time, independently of the application cutoff.
+        var first = news.edition("original", Observation.Change.ORIGINAL, null, "Aurora reported improved results.", -5);
+        fixture.clock.move(start.plusSeconds(20));
+        assertEquals(QUALIFIED, fixture.journal.append(news.policy, first.marker()).outcome());
+        fixture.clock.move(start.plusSeconds(35));
+        var request = news.request(25, null, first);
+        var qualified = news.engine(fixture.journal, null).assess(request);
+        assertEquals(1, qualified.events().size(), () -> qualified.sources().toString());
+        assertEquals(FinancialTextInterpreter.Sentiment.POSITIVE, qualified.events().getFirst().sentiment());
+        var denied = news.engine(fixture.journal, "news-headline").assess(request);
+        assertEquals(NewsModel.State.UNAUTHORIZED, denied.sources().getFirst().state());
+        assertTrue(denied.events().isEmpty());
+
+        // The separately scoped headline grant expires at T+60 while the journal and other grants stay available.
+        fixture.clock.move(start.plusSeconds(65));
+        var expiredText = news.engine(fixture.journal, null).assess(request);
+        assertEquals(NewsModel.State.UNAUTHORIZED, expiredText.sources().getFirst().state());
+        assertTrue(expiredText.events().isEmpty());
+        fixture.clock.move(start.plusSeconds(35));
+        reviewExpire("evidence", fixture.dataset.name(), "0");
+        var restarted = new FixtureJournal(FixtureDatabase.activate(configuration), fixture.clock);
+        var expiredFixture = news.engine(restarted, null).assess(request);
+        assertEquals(NewsModel.State.EXPIRED, expiredFixture.sources().getFirst().state());
+        assertTrue(expiredFixture.events().isEmpty());
+        assertEquals(1, restarted.purgeExpired(256));
+        assertEquals(WITHHELD, restarted.append(news.policy, first.marker()).outcome());
+        assertTrue(news.engine(restarted, null).assess(request).events().isEmpty());
+        assertEquals(0, fixture.countEvidence());
+        assertEquals(0, fixture.countOutputs());
+    }
+
+    @Test
+    void newsJournalMonitoringUsesReceiptAndTheActualCommitWitnessAtCheckTime() {
+        var news = new NewsFixture("coverage");
+        var fixture = news.fixture;
+        var start = fixture.created;
+        var story = news.edition("original", Observation.Change.ORIGINAL, null, "Aurora reported improved results.", 12);
+        var scope = story.delivery().scope();
+        var ref = fixture.ref("invented-news-monitor", "one");
+        var proof = new NewsModel.Monitor(scope, new EventEvidence.Pointer(ref, Category.PUBLICATION, Optional.empty()),
+                NewsModel.MonitorState.COMPLETE, new Window(start.minusSeconds(10), start.plusSeconds(30)), start.plusSeconds(30), 0,
+                "invented-news-route");
+        var clocks = new EnumMap<Field, Stamp>(Field.class);
+        for (var field : List.of(Field.FIRST_OBSERVED, Field.SOURCE_PUBLICATION, Field.RECEIPT, Field.FIRST_KNOWN,
+                Field.AVAILABILITY, Field.QUALIFICATION)) {
+            clocks.put(field, Stamp.exact(start.plusSeconds(31), Origin.SYNTHETIC, "invented-monitor-clock"));
+        }
+        var marker = new Observation(new Observation.Claim(ref, Observation.Change.ORIGINAL, Optional.empty(), "invented"),
+                Category.PUBLICATION, Observation.Role.PUBLICATION_REFERENCE, Optional.of(new Observation.PublicationReference(proof.reference())),
+                new TemporalEvidence(clocks, Optional.empty(), Optional.empty()),
+                Optional.of(new Observation.Provenance(Route.IN_MEMORY, Optional.of("invented-monitor"),
+                        com.zerored.gmie.source.SourceCatalog.NEWS_FIXTURE_SCHEMA, "invented", Optional.empty())),
+                new Observation.Quality(Set.of()), Observation.Coverage.OBSERVED);
+        fixture.clock.move(start.plusSeconds(35));
+        assertEquals(QUALIFIED, fixture.journal.append(news.policy, marker).outcome());
+        fixture.clock.move(start.plusSeconds(40));
+        assertEquals(QUALIFIED, fixture.journal.append(news.policy, story.marker()).outcome());
+        fixture.clock.move(start.plusSeconds(65));
+        var request = new NewsModel.Request(news.cut(60), Optional.empty(), new EventModel.Forecast(1),
+                List.of(story.delivery()), Set.of(scope), List.of(proof));
+        var current = news.engine(fixture.journal, null).assess(request);
+        assertEquals(NewsModel.Coverage.NO_QUALIFYING_NEWS, current.coverage().get(scope).state());
+        assertEquals(FinancialTextInterpreter.Sentiment.POSITIVE, current.events().getFirst().sentiment());
+        assertEquals(start.plusSeconds(40), current.events().getFirst().findings().getFirst().support().timing().availability().latest());
+        var reopened = new FixtureJournal(FixtureDatabase.activate(configuration), fixture.clock);
+        assertEquals(current, news.engine(reopened, null).assess(request));
+    }
+
+    private record NewsEdition(NewsModel.Delivery delivery, Observation marker) { }
+
+    private static final class NewsFixture {
+        final Fixture fixture;
+        final Policy policy;
+        final ConstituentAuthority.CompanyId company = new ConstituentAuthority.CompanyId("invented-aurora");
+        final NewsPlanning.CompanyWatch watch = new NewsPlanning.CompanyWatch(new NewsPlanning.CompanyTarget(company), Optional.empty());
+        final NewsEvidence.StoryId story = new NewsEvidence.StoryId("invented-wire", "invented-story");
+        final ConstituentPlanner planner;
+        final boolean expireText;
+
+        NewsFixture(String name) {
+            fixture = new Fixture("news-fixture-" + name);
+            expireText = name.equals("retention");
+            var base = fixture.policy(fixture.clock, null, Category.PUBLICATION);
+            var definition = base.dataset();
+            var source = new Dataset(definition.id(), definition.route(), definition.capabilities(), definition.categories(), definition.qualification(),
+                    com.zerored.gmie.source.SourceCatalog.NEWS_FIXTURE_SCHEMA, definition.entitlementReference());
+            policy = new Policy(source, Category.PUBLICATION, base.rights(),
+                    Map.of(Observation.Role.PUBLICATION_REFERENCE, new Eligibility.RolePolicy(Duration.ZERO, Optional.empty())));
+            var start = fixture.created;
+            var authority = new Fixture("news-pg-authority-" + name);
+            authority.clock.move(start.minusSeconds(4));
+            var authorityPolicy = constituentPolicy(authority, null);
+            var window = new Window(start.minusSeconds(60), start.plusSeconds(180));
+            var legal = new ConstituentAuthority.Entity(company, ConstituentAuthority.EntityKind.LEGAL_COMPANY, window, List.of());
+            var alias = new ConstituentAuthority.Alias("aurora", company, ConstituentAuthority.AliasKind.OFFICIAL_NAME, "Aurora", Optional.empty(), window);
+            var manifest = new ConstituentAuthority.Membership("invented-membership", window,
+                    ConstituentAuthority.Completeness.COMPLETE_DECLARED_FIXTURE_COHORT, Set.of(company),
+                    List.of(new ConstituentAuthority.MembershipRow(company, Optional.empty(), true, window)));
+            var streams = new ArrayList<ConstituentAuthority.Stream>();
+            for (var item : List.<ConstituentAuthority.Definition>of(legal, alias, manifest)) {
+                var marker = constituentFact(authority, item, "original", null, start.minusSeconds(9));
+                assertEquals(QUALIFIED, authority.journal.append(authorityPolicy, marker).outcome());
+                streams.add(new ConstituentAuthority.Stream(item.kind(), item.subject(), List.of(constituentEdition(marker, item))));
+            }
+            authority.clock.move(start.plusSeconds(100));
+            planner = new ConstituentPlanner(eventSettings(), new ConstituentAuthority.Registry("invented-news-authority", authority.dataset, streams),
+                    Optional.of(new EventEvidence.Journal(authority.journal, authorityPolicy)));
+        }
+
+        NewsEdition edition(String id, Observation.Change change, NewsEdition prior, String headline, long declared) {
+            var revision = fixture.ref(story.key(), id);
+            var start = fixture.created;
+            var scope = new NewsPlanning.Scope(fixture.dataset, NewsEvidence.Geography.DOMESTIC, watch);
+            var occurrence = start.plusSeconds(Math.min(7, declared - 4));
+            var event = new ConstituentPlan.EventSpan(occurrence, occurrence);
+            var article = change == Observation.Change.WITHDRAWAL ? Optional.<NewsEvidence.Article>empty() : Optional.of(
+                    new NewsEvidence.Article(scope.geography(), "en", headline, Optional.empty(), "invented-news-document", event,
+                            new NewsEvidence.Attribution(NewsEvidence.Reporting.ORIGINAL, story, "invented-origin"),
+                            NewsEvidence.Authority.INDEPENDENT_REPORT, Optional.empty()));
+            var edition = new NewsEvidence.Edition(story, new EventEvidence.Pointer(revision, Category.PUBLICATION, Optional.empty()), article);
+            var processing = start.plusSeconds(declared);
+            var clocks = new EnumMap<Field, Stamp>(Field.class);
+            clocks.put(Field.SOURCE_PUBLICATION, Stamp.exact(processing.minusSeconds(3), Origin.SYNTHETIC, "invented-news-publisher-clock"));
+            for (var field : List.of(Field.FIRST_OBSERVED, Field.RECEIPT, Field.FIRST_KNOWN, Field.AVAILABILITY, Field.QUALIFICATION)) {
+                clocks.put(field, Stamp.exact(processing, Origin.SYNTHETIC, "invented-news-processing-clock"));
+            }
+            if (prior != null) clocks.put(Field.SOURCE_REVISION, clocks.get(Field.SOURCE_PUBLICATION));
+            var marker = new Observation(new Observation.Claim(revision, change, Optional.ofNullable(prior).map(value -> value.marker().claim().revision()),
+                    "invented"), Category.PUBLICATION, Observation.Role.PUBLICATION_REFERENCE,
+                    edition.marker(policy.dataset(), permissions(null), cut(0)).map(Observation.Value.class::cast),
+                    new TemporalEvidence(clocks, Optional.empty(), Optional.empty()),
+                    Optional.of(new Observation.Provenance(Route.IN_MEMORY, Optional.of("invented-news-document"),
+                            com.zerored.gmie.source.SourceCatalog.NEWS_FIXTURE_SCHEMA, "invented", Optional.empty())),
+                    new Observation.Quality(Set.of()), Observation.Coverage.OBSERVED);
+            return new NewsEdition(new NewsModel.Delivery(edition, scope), marker);
+        }
+
+        Cut cut(long seconds) {
+            var time = fixture.created.plusSeconds(seconds);
+            return new Cut(time, time, Mode.SYNTHETIC, Use.KNOWN_CONTEXT, Optional.empty());
+        }
+
+        NewsModel.Request request(long seconds, Long before, NewsEdition... editions) {
+            return new NewsModel.Request(cut(seconds), Optional.ofNullable(before).map(this::cut), new EventModel.Forecast(1),
+                    java.util.Arrays.stream(editions).map(NewsEdition::delivery).toList(), Set.of(), List.of());
+        }
+
+        NewsEngine engine(FixtureJournal journal, String deniedField) {
+            var route = new NewsPlanning.RoutePolicy(policy.dataset(), "invented-news-route", Set.of(NewsPlanning.ScopeKind.COMPANY),
+                    Set.of(NewsEvidence.Geography.DOMESTIC), Set.of("en"), Set.of(NewsEvidence.TextField.HEADLINE), 2, 16,
+                    Duration.ofSeconds(40), Duration.ofMinutes(3), Set.of(), Set.of());
+            return new NewsEngine(eventSettings(), new NewsModel.Policy("invented-news-policy",
+                    Stamp.exact(fixture.created.minusSeconds(20), Origin.SYNTHETIC, "invented-model"), 16), planner, List.of(route),
+                    List.of(new EventEvidence.Journal(journal, policy)), permissions(deniedField),
+                    new FinancialTextInterpreter.FixtureEnglish(Set.of(FinancialTextInterpreter.Component.values())), Optional.empty());
+        }
+
+        Entitlement permissions(String deniedField) {
+            var start = fixture.created;
+            var grants = new ArrayList<Entitlement.Grant>();
+            for (var field : List.of("news-headline", "news-metadata", "news-interpretation")) {
+                for (var operation : List.of(Operation.FINGERPRINT, Operation.DERIVE, Operation.RESEARCH)) {
+                    if (field.equals(deniedField) && operation == Operation.DERIVE) continue;
+                    var scope = new Entitlement.Scope(fixture.dataset, Route.IN_MEMORY, field, Entitlement.Environment.SYNTHETIC,
+                            Entitlement.Purpose.FIXTURE, Destination.IN_MEMORY, operation, policy.dataset().entitlementReference());
+                    var expires = start.plusSeconds(expireText && field.equals("news-headline") && operation == Operation.DERIVE ? 60 : 3600);
+                    grants.add(new Entitlement.Grant(field + "-" + operation, 1, scope, Entitlement.Effect.ALLOW,
+                            start.minusSeconds(60), start.minusSeconds(60), expires, TRUST, List.of()));
+                }
+            }
+            return new Entitlement(fixture.clock, Set.of(TRUST), grants);
+        }
     }
 
     private static Policy constituentPolicy(Fixture fixture, Operation omitted) {

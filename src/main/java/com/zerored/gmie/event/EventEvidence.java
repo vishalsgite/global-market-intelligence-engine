@@ -92,6 +92,8 @@ public abstract sealed class EventEvidence permits EventEvidence.Memory, EventEv
 
     public final Key key() { return new Key(dataset.id(), category); }
 
+    public final String schema() { return dataset.definitionVersion(); }
+
     /** Shared internal synthetic evidence gate for event, surprise and context readers. */
     public final Read readAt(Pointer pointer, Cut cut) {
         if (!key().equals(pointer.key()) || cut.mode() != TemporalEvidence.Mode.SYNTHETIC
@@ -279,14 +281,14 @@ public abstract sealed class EventEvidence permits EventEvidence.Memory, EventEv
             if (!permitted(scope(Operation.DERIVE), cut)) {
                 return Read.blocked(Status.UNAUTHORIZED);
             }
-            if (dataset.definitionVersion().equals(SourceCatalog.CONSTITUENT_FIXTURE_SCHEMA)) {
+            if (SourceCatalog.internalReferenceSchema(dataset.definitionVersion())) {
                 if (!researchAllowed(Role.PUBLICATION_REFERENCE, cut) || !permitted(scope(Operation.FINGERPRINT), cut)) {
                     return Read.blocked(Status.UNAUTHORIZED);
                 }
                 if (pointer.role().filter(role -> role != Role.PUBLICATION_REFERENCE).isPresent()) {
                     return Read.blocked(Status.INCOMPATIBLE);
                 }
-                return fromView(pointer, cut, journal.constituentReferenceAsOf(policy, pointer.revision(), cut), true);
+                return fromView(pointer, cut, journal.fixtureReferenceAsOf(policy, pointer.revision(), cut), true);
             }
             return fromView(pointer, cut, journal.researchEvidenceAsOf(policy,
                     new JournalRequest.AsOf(pointer.revision().logicalId(), cut), pointer.role()), true);

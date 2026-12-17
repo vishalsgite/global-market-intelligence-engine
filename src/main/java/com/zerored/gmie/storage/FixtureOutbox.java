@@ -153,9 +153,9 @@ public final class FixtureOutbox {
     }
 
     private boolean canPrepare(Connection connection, Policy policy) throws SQLException {
-        // Native market projections and constituent authority fixtures are internal research only.
+        // Native market projections and synthetic authority/news references are internal research only.
         return !policy.dataset().definitionVersion().equals(MarketContext.NATIVE_SCHEMA)
-                && !policy.dataset().definitionVersion().equals(com.zerored.gmie.source.SourceCatalog.CONSTITUENT_FIXTURE_SCHEMA)
+                && !com.zerored.gmie.source.SourceCatalog.internalReferenceSchema(policy.dataset().definitionVersion())
                 && journal.canRead(policy) && journal.retentionActive(connection, policy)
                 && journal.permit(policy, Operation.INTERNAL_PUBLISH, Destination.FIXTURE_STORAGE).allowed();
     }

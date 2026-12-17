@@ -34,6 +34,10 @@ Service 1 owns domestic market and instrument evidence, Service 2 quantitative m
 
 The [separate surprise evaluator](surprise.md) reads qualified event snapshots and exact source editions at explicit cuts. It does not replace the canonical event, event novelty, or qualitative relevance contracts. Economic difference identity stays stable when the same source evidence is represented at a different horizon or under a later canonical identity.
 
+## Combined Phase 4.2C.2 and 4.2C.3 news interpretation
+
+The [news evidence path](news-intelligence.md) reuses the canonical event key, novelty and relationship vocabulary, native revision qualification and exact constituent scope. News sentiment and materiality remain in-process qualitative evidence. The journal holds synthetic markers and the outbox blocks the news schema.
+
 ## Phase 4.2C.1 constituent eligibility boundary
 
 The [constituent authority and planning contract](constituent-authority.md) qualifies stable company subjects, historical membership and one-hop context for structured synthetic inputs. Existing exposure proofs retain their qualitative event-relevance purpose. They confer no independent company monitoring or assessment authority. A mention or group alias alone does not establish a direct constituent target.

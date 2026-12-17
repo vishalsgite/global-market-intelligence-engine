@@ -210,7 +210,7 @@ public final class EventEngine {
                 .filter(Objects::nonNull).filter(proof -> known(proof.known(), cut)).toList();
     }
 
-    private static String eventId(Coordinates value) {
+    public static String eventId(Coordinates value) {
         return ObservationIdentity.versionedSourceKey("event-v1", value.issuer(), value.jurisdiction(), value.subject(),
                 value.kind().name(), value.release(), value.decisionScope(), value.referencePeriod().map(Object::toString).orElse(""));
     }

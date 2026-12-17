@@ -315,13 +315,21 @@ public final class FixtureJournal {
         return researchEvidenceAsOf(policy, query, role, Optional.empty(), Optional.empty());
     }
 
-    /** Exact synthetic authority edition, with explicit proof when it could not yet be known. */
+    /** Exact synthetic constituent authority edition. */
     public ResearchView constituentReferenceAsOf(Policy policy, Observation.RevisionRef reference, TemporalEvidence.Cut cut) {
+        if (!SourceCatalog.CONSTITUENT_FIXTURE_SCHEMA.equals(policy.dataset().definitionVersion())) {
+            throw new IllegalArgumentException("Invalid constituent reference schema");
+        }
+        return fixtureReferenceAsOf(policy, reference, cut);
+    }
+
+    /** Exact internal fixture edition, with explicit proof when it could not yet be known. */
+    public ResearchView fixtureReferenceAsOf(Policy policy, Observation.RevisionRef reference, TemporalEvidence.Cut cut) {
         if (policy.category() != Category.PUBLICATION
-                || !policy.dataset().definitionVersion().equals(SourceCatalog.CONSTITUENT_FIXTURE_SCHEMA)
+                || !SourceCatalog.internalReferenceSchema(policy.dataset().definitionVersion())
                 || !reference.scope().dataset().equals(policy.dataset().id())
                 || cut.mode() != TemporalEvidence.Mode.SYNTHETIC || cut.use() != TemporalEvidence.Use.KNOWN_CONTEXT) {
-            throw new IllegalArgumentException("Invalid constituent reference query");
+            throw new IllegalArgumentException("Invalid internal fixture reference query");
         }
         return researchEvidenceAsOf(policy, new AsOf(reference.logicalId(), cut), Optional.of(Observation.Role.PUBLICATION_REFERENCE),
                 Optional.empty(), Optional.of(reference));

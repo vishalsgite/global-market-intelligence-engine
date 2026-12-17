@@ -94,3 +94,7 @@ The focused suite passed 117 tests. Full isolated PostgreSQL verification passed
 ## Phase 4.2C.1-R.1 constituent temporal ambiguity
 
 All four **GMIE-4.2C.1-IR-001** assertions failed on the reviewed production baseline and passed unchanged after remediation. The focused offline suite passed 125 cases. Full isolated verification passed 327 cases, including 48 PostgreSQL tests, with zero failures, errors or skips. The [remediation ledger](../status/phase-4.2c.1-r.1.md) records the exact commands, timing controls, journal reopening and recovery, migration parity, and fixture cleanup.
+
+## Combined Phase 4.2C.2 and 4.2C.3 news and sentiment
+
+The offline focused suite passed 157 tests. Full isolated verification passed 362 cases with zero failures, errors or skips, including 51 PostgreSQL tests and all 327 baseline cases. Added 32 offline cases and three actual PostgreSQL cases. The [45-scenario ledger](../status/phase-4.2c.2-4.2c.3.md#executed-scenario-ledger) records source-scope qualification, raw-text interpretation, revision and monitoring reconstruction, text-rights and retention denial, replay-floor and outbox restrictions, and fixture cleanup.
