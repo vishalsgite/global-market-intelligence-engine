@@ -1,6 +1,11 @@
 package com.zerored.gmie;
 
+import com.zerored.gmie.acquisition.ProviderAcquisition;
 import com.zerored.gmie.config.GmieProperties;
+import com.zerored.gmie.policy.Entitlement;
+import java.time.Clock;
+import java.util.List;
+import java.util.Set;
 import com.zerored.gmie.config.GmieProperties.Mode;
 import com.zerored.gmie.source.SourceCatalog;
 import org.springframework.beans.factory.config.BeanFactoryPostProcessor;
@@ -23,6 +28,13 @@ public class GmieApplication {
     @Lazy
     SourceCatalog sourceCatalog(GmieProperties properties) {
         return properties.foundation().catalog();
+    }
+
+    @Bean
+    @Lazy
+    ProviderAcquisition providerAcquisition(GmieProperties properties, SourceCatalog catalog) {
+        var clock = Clock.systemUTC();
+        return ProviderAcquisition.dormant(properties.acquisition(), catalog, new Entitlement(clock, Set.of(), List.of()), clock);
     }
 
     @Bean

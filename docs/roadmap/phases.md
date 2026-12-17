@@ -58,6 +58,10 @@ The bounded global slice follows the accepted 4.1B.0 baseline. [Phase record](..
 
 **GMIE-4.1C.0-IR-001** requires independent re-review of native identity, late correction visibility, versioned compatibility, and projected authorization. The [remediation ledger](../status/phase-4.1c.0-r.1.md) records execution evidence. Phase 4.2A, provider activation, native v1 import and any publication contract for native projections each require separate authorization.
 
+## Phase 4.1B.1 + 4.1C.1 provider readiness gate
+
+Entry accepted under **GMIE-4.3A-4.2D-R.1-IR-001**. The [runtime and adapter verification](../status/phase-4.1b.1-4.1c.1.md) covers offline readiness only. Next gates require independent review, route and use-specific entitlement, operator-scoped activation authorization, and actual response, timing, cost and retention verification. Historical population and empirical Phase 4.3B remain separate.
+
 ## Phase 4.2A implementation review gate
 
 The synthetic event slice entered under **GMIE-4.1C.0-R.1-IR-001**. See the [execution ledger](../status/phase-4.2a.md) and [implementation boundary](../architecture/lld/event-interpretation.md). Phase 4.2B, real-provider work, downstream publication and empirical interpretation remain separately gated.

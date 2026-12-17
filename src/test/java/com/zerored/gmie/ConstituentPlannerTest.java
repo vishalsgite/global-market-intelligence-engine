@@ -5,6 +5,9 @@ import static com.zerored.gmie.constituent.ConstituentAuthority.*;
 import static com.zerored.gmie.constituent.ConstituentPlan.*;
 import static org.junit.jupiter.api.Assertions.*;
 
+import com.zerored.gmie.acquisition.ProviderAcquisition;
+import com.zerored.gmie.acquisition.ProviderPayloads;
+import com.zerored.gmie.acquisition.ProviderRequest;
 import com.zerored.gmie.config.GmieProperties;
 import com.zerored.gmie.constituent.ConstituentAuthority;
 import com.zerored.gmie.constituent.ConstituentPlan;
@@ -542,6 +545,71 @@ class ConstituentPlannerTest {
         var f = new Fixture();
         f.original(manifest("both-members", Set.of(A, B), active(A), active(B)), 10);
         return f;
+    }
+
+    @Test
+    void upstoxRequestsUseEffectiveNseListingsAndKeepNewsCoverageAndRightsSeparate() {
+        var fixture = new Fixture();
+        var aIsin = "XY0000000011";
+        var bIsin = "XY0000000029";
+        var thirdIsin = "XY0000000037";
+        fixture.original(entity(A, security("a-shares", aIsin, "a-nse", "NSE")), 5);
+        fixture.original(entity(B, security("b-shares", bIsin, "b-nse", "NSE")), 5);
+        fixture.original(entity(SUPPLIER, security("supplier-shares", thirdIsin, "supplier-other", "OTHER")), 5);
+        fixture.original(manifest("news-roster", Set.of(A, B, SUPPLIER),
+                row(A, true, 0, 100), row(A, false, 100, 300),
+                row(B, false, 0, 60), row(B, true, 60, 300), row(SUPPLIER, false, 0, 300)), 10);
+        fixture.original(relation("overseas", SUPPLIER, A, A, RelationKind.SUPPLIER_TO, 0, 300), 10);
+        var a = new ProviderRequest.NewsInstrument(A, aIsin);
+        var b = new ProviderRequest.NewsInstrument(B, bIsin);
+        var supplier = new ProviderRequest.NewsInstrument(SUPPLIER, thirdIsin);
+        var planner = fixture.planner();
+        assertTrue(ProviderRequest.constituentNews(planner, cut(59), List.of(b), 1, 10).isEmpty());
+        assertTrue(ProviderRequest.constituentNews(planner, cut(60), List.of(b), 1, 10).isPresent());
+        assertTrue(ProviderRequest.constituentNews(planner, cut(100), List.of(a), 1, 10).isEmpty());
+        assertTrue(ProviderRequest.constituentNews(planner, cut(65), List.of(a, supplier), 1, 10).isEmpty());
+        assertTrue(ProviderRequest.constituentNews(planner, cut(65), List.of(new ProviderRequest.NewsInstrument(B, aIsin)), 1, 10).isEmpty());
+        var request = ProviderRequest.constituentNews(planner, cut(65), List.of(a), 1, 10).orElseThrow();
+        assertEquals("category=instrument_keys&instrument_keys=NSE_EQ%7C" + aIsin + "&page_number=1&page_size=10",
+                request.uri().getRawQuery());
+
+        var product = request.product();
+        var news = new Dataset(new DatasetId(PROVIDER, "invented-wire-news"), Route.IN_MEMORY, Set.of(Capability.SNAPSHOT),
+                Set.of(Category.PUBLICATION), Qualification.QUALIFIED, "invented-wire", AGREEMENT);
+        var catalog = new SourceCatalog(List.of(new ProviderDefinition(PROVIDER, Qualification.QUALIFIED, true, true)), List.of(news));
+        var clock = java.time.Clock.fixed(at(65), java.time.ZoneOffset.UTC);
+        var budget = new ProviderAcquisition.Budget(8, java.time.Duration.ofSeconds(1));
+        var policy = new ProviderAcquisition.RoutePolicy(news.id().name(), product.schema(), Set.of(), List.of(budget),
+                java.time.Duration.ofMillis(500), null, 8192, 20, 1, java.time.Duration.ofMillis(2), java.time.Duration.ofSeconds(1), true);
+        var settings = new ProviderAcquisition.Settings(null, Map.of(Family.UPSTOX, new ProviderAcquisition.ProviderPolicy(
+                List.of(budget), 1, 2, java.time.Duration.ofSeconds(1))), Map.of(product, policy));
+        var witness = new Entitlement.Evidence("fixture", "v1", "planned-news-only");
+        var grants = new ArrayList<Entitlement.Grant>();
+        for (var key : List.of("PUBLICATION", "wire-non-display", "news-headline")) {
+            var scope = new Entitlement.Scope(news.id(), Route.IN_MEMORY, key, Entitlement.Environment.SYNTHETIC, Entitlement.Purpose.FIXTURE,
+                    Entitlement.Destination.IN_MEMORY, key.equals("PUBLICATION") ? Operation.AUTO_ACQUIRE : Operation.DERIVE, AGREEMENT);
+            grants.add(new Entitlement.Grant(key, 1, scope, Entitlement.Effect.ALLOW, at(0), at(0), at(190), witness, List.of()));
+        }
+        var article = """
+                {"heading":"Invented headline","summary":"invented-restricted-summary",
+                "article_link":"https://example.invalid/invented-news","published_time":%d}
+                """.formatted(at(55).toEpochMilli());
+        var response = """
+                {"status":"success","data":{"NSE_EQ|%s":[%s,%s]},
+                "metadata":{"page":{"page_number":1,"page_size":10,"total_records":12,"total_pages":2}}}
+                """.formatted(aIsin, article, article);
+        try (var runtime = ProviderAcquisition.fixtures(settings, catalog, new Entitlement(clock, Set.of(witness), grants), clock,
+                (query, timeout, maximum) -> new ProviderAcquisition.WireResponse(200, "application/json", Optional.empty(),
+                        response.getBytes(java.nio.charset.StandardCharsets.UTF_8)))) {
+            var result = runtime.fetch(new ProviderAcquisition.Plan(news.id(), request, Entitlement.Environment.SYNTHETIC));
+            assertEquals(ProviderAcquisition.State.PARTIAL, result.diagnostics().state());
+            assertEquals(1, result.items().size());
+            var item = assertInstanceOf(ProviderPayloads.News.class, result.items().getFirst());
+            assertEquals(at(55), item.published());
+            assertEquals(Optional.of("Invented headline"), item.headline());
+            assertTrue(item.summary().isEmpty());
+            assertFalse(result.toString().contains("Invented headline"));
+        }
     }
 
     private static Fixture standard() {

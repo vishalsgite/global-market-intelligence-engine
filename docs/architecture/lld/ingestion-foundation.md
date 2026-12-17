@@ -1,5 +1,7 @@
 # Implemented Phase 4.1A ingestion foundation
 
+Phase 4.1B.1 + 4.1C.1 adds the separately gated [provider acquisition foundation](provider-acquisition.md). This page records the original synthetic boundary, which remains valid for SourceAdapter and the existing fixture coordinator.
+
 The implemented path is a Java domain library and an inactive Spring `SourceCatalog` bean. Test code creates all synthetic processing dependencies explicitly. Production profiles have no acquisition coordinator, adapter, grants or scheduler. [Phase evidence and review clearance](../../status/phase-4.1a.md)
 
 | Package | Responsibility and important boundaries |

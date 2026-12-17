@@ -6,6 +6,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import com.zerored.gmie.acquisition.AcquisitionCoordinator;
 import com.zerored.gmie.acquisition.InMemorySource;
+import com.zerored.gmie.acquisition.ProviderAcquisition;
+import com.zerored.gmie.acquisition.ProviderRequest;
 import com.zerored.gmie.acquisition.SourceAdapter;
 import com.zerored.gmie.config.FoundationSettings;
 import com.zerored.gmie.config.GmieProperties;
@@ -117,6 +119,28 @@ class FoundationConfigurationTest {
             app.setEnvironment(env);
             assertThrows(ConfigurationPropertiesBindException.class, app::run);
         }
+    }
+
+    @Test void stagedHttpRouteBindsButAConfigurationOverrideCannotEnableIt() {
+        var route = "--gmie.acquisition.routes.UPSTOX_GLOBAL_QUOTE.";
+        var provider = "--gmie.acquisition.providers.UPSTOX.";
+        var setup = List.of(provider + "budgets[0].requests=2", provider + "budgets[0].window=1s",
+                provider + "concurrency=1", provider + "failure-threshold=2", provider + "cooldown=30s",
+                route + "dataset=fixture-reference", route + "schema=upstox-full-quote-v3",
+                route + "instruments[0]=GLOBAL_INDEX|Invented 50", route + "budgets[0].requests=1",
+                route + "budgets[0].window=1s", route + "response-timeout=500ms", route + "poll-interval=5s",
+                route + "max-response-bytes=4096", route + "max-items=16", route + "max-attempts=2",
+                route + "retry-base=50ms", route + "max-retry-delay=200ms");
+        try (var context = configure(setup.toArray(String[]::new))) {
+            var settings = context.getBean(GmieProperties.class);
+            assertFalse(settings.acquisition().routes().get(ProviderRequest.Product.UPSTOX_GLOBAL_QUOTE).enabled());
+            var runtime = context.getBean(ProviderAcquisition.class);
+            var id = new DatasetId(new ProviderId(Family.UPSTOX, "UPSTOX"), "fixture-reference");
+            assertEquals(Resolution.PROVIDER_DISABLED, runtime.sourceStatus(id, Capability.SNAPSHOT));
+        }
+        var enabled = java.util.stream.Stream.concat(setup.stream(), java.util.stream.Stream.of(route + "enabled=true"))
+                .toArray(String[]::new);
+        assertThrows(ConfigurationPropertiesBindException.class, () -> configure(enabled));
     }
 
     @Test void coverageAndUnsupportedReasonRemainDistinctAndMetricsHaveBoundedTags() {

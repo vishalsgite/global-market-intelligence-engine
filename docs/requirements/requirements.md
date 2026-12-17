@@ -1,5 +1,7 @@
 # Requirements and traceability
 
+[Provider acquisition, authorization and fixture verification trace](../status/phase-4.1b.1-4.1c.1.md#executed-scenarios)
+
 GMIE exists to assess whether external developments add timely, financially meaningful information for NIFTY prices, volatility, liquidity, tail risk or forecast reliability. Use cases include an unexpected MPC decision, an exchange rule affecting liquidity, an overnight energy shock, an earnings release with meaningful index exposure, and a degraded source requiring safe fallback. An absence of eligible evidence is a legitimate outcome.
 
 Active prediction scope is NIFTY 50 spot, configured NIFTY futures and individual configured NIFTY calls and puts. India VIX is contextual. BANKNIFTY has no active dependency, signal, target or subscription. External global instruments are inputs. One shared codebase can accommodate a different underlying after explicit configuration and qualification. The established prediction windows are 1, 3, 5, 10, 15 and 25 minutes. The separately configured research range includes remaining session, overnight and next-open context up to one trading day under an explicit convention. Production horizons come from downstream contracts.

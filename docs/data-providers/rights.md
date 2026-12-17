@@ -1,5 +1,7 @@
 # Source entitlements, usage rights and owner decisions
 
+The Phase 4.1B.1 + 4.1C.1 owner authorization covers implementation and invented transport fixtures only. Actual acquisition and each additional intended use still need independent evidence and authorization. [Route checklist](adapter-readiness.md)
+
 Reviewed 2026-12-16. Scope is an individual Indian retail operator running private self-hosted NIFTY research. Decisions apply per dataset, delivery product, account, processing purpose and historical copy. Another dataset in the same family does not inherit these decisions. Evidence references go to the official source terms.
 
 Rights columns use **P** explicitly permitted, **C** permitted with conditions, **X** explicitly prohibited in the reviewed access path/use, **N** not documented, **Q** requires provider confirmation. All **N** or **Q** rights required by an intended use block that use. Account access here includes public personal access without an account where stated. A numeric cost, if shown, belongs only to the indicated product.

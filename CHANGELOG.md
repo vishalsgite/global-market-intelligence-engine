@@ -2,6 +2,8 @@
 
 ## 0.1.0-SNAPSHOT
 
+- Added the default-closed provider acquisition runtime, documented Upstox quote/history/news adapters, official RSS discovery and legacy MoSPI schema preparation. Provider calls were exercised only through invented fixtures. The isolated v2 journal and context path retains its existing rights and publication fences.
+
 - Remediated Phase 4.3A–4.2D-R.1. Descriptive responses are excluded from predictive evaluation. Predictive labels use exact stage-freeze vintages, and an independently qualified fixture publication binds each outcome series.
 
 - Added synthetic Phase 4.3A point-in-time reconstruction, pinned manifests and PostgreSQL replay checks, followed by the Phase 4.2D outcome-only horizon studies and chronological protocol scaffold. Real population and empirical gates remain open.

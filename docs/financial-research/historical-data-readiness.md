@@ -1,5 +1,7 @@
 # Real historical population readiness
 
+The [offline adapter foundation](../status/phase-4.1b.1-4.1c.1.md) adds a historical request lane and fixture schema verification. A lawful archive, committed availability at the original decision, revision coverage, retention and upstream authorities remain open.
+
 Phase 4.3A real population qualification is **blocked**. The matrix summarizes the accepted GMIE dossiers and current authorization boundary. This implementation used invented fixtures. Accounts, feeds, archives, effective rights and actual upstream delivery remain separate evidence gates.
 
 | Required historical dataset and role | Candidate and access status | Archive, timing and revisions | Rights, authority and dependency | Empirical readiness |

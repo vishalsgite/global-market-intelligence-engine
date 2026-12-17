@@ -1,5 +1,6 @@
 package com.zerored.gmie.config;
 
+import com.zerored.gmie.acquisition.ProviderAcquisition;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.NotEmpty;
@@ -11,6 +12,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.ConstructorBinding;
 import org.springframework.boot.context.properties.bind.DefaultValue;
 import org.springframework.validation.annotation.Validated;
 
@@ -23,10 +25,18 @@ public record GmieProperties(
         @NotEmpty List<Integer> forecastMinutes,
         @NotEmpty Set<ResearchWindow> researchWindows,
         @NotNull @Valid Infrastructure infrastructure,
-        @NotNull @Valid @DefaultValue FoundationSettings foundation) {
+        @NotNull @Valid @DefaultValue FoundationSettings foundation,
+        @NotNull @Valid @DefaultValue ProviderAcquisition.Settings acquisition) {
+
+    public GmieProperties(Underlying underlying, Set<Provider> enabledProviders, List<Integer> forecastMinutes,
+            Set<ResearchWindow> researchWindows, Infrastructure infrastructure, FoundationSettings foundation) {
+        this(underlying, enabledProviders, forecastMinutes, researchWindows, infrastructure, foundation,
+                new ProviderAcquisition.Settings(null, null, null));
+    }
 
     private static final List<Integer> SUPPORTED_FORECAST_MINUTES = List.of(1, 3, 5, 10, 15, 25);
 
+    @ConstructorBinding
     public GmieProperties {
         enabledProviders = enabledProviders == null ? null : Set.copyOf(enabledProviders);
         forecastMinutes = forecastMinutes == null ? null : List.copyOf(forecastMinutes);
@@ -39,6 +49,11 @@ public record GmieProperties(
                 .filter(forecastMinutes::contains)
                 .toList()
                 .equals(forecastMinutes);
+    }
+
+    @AssertTrue(message = "Provider route setup cannot enable network access in the current phase")
+    public boolean isAcquisitionSafelyDisabled() {
+        return acquisition == null || acquisition.routes().values().stream().noneMatch(ProviderAcquisition.RoutePolicy::enabled);
     }
 
     public enum Underlying { NIFTY }

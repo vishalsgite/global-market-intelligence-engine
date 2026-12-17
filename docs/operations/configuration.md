@@ -1,5 +1,7 @@
 # Configuration
 
+[Staged acquisition properties and disabled placeholder configuration](#phase-41b1--41c1-staged-acquisition)
+
 Spring Boot binds `gmie.*` with Bean Validation and rejects unknown settings under that prefix. Environment variables replace the explicit placeholders shown below. Use either the local profile, the integration profile or the baseline mode. GMIE rejects concurrent local and integration profiles and a mode override inconsistent with the selected profile.
 
 | Implemented setting | Default and validation |
@@ -91,3 +93,53 @@ The planner uses a pinned synthetic publication dataset and an in-process immuta
 ## Combined Phase 4.2C.2 and 4.2C.3 synthetic news policy
 
 An immutable caller-supplied policy specifies up to eight synthetic routes with independent scopes, geography, languages, permitted fields, query and story limits, monitoring interval, publication age and exact authority bindings. A request accepts at most 128 deliveries under its configured bound, 32 coverage scopes and 32 monitor markers. A planning call accepts at most 32 watches. The interpreter and its supported components carry a version and a synthetic earliest qualification witness. The existing NIFTY settings provide forecast and research horizons. GMIE acquires no credentials, adds no Spring properties and exposes no activation switch for real news. [News policy and evidence](../architecture/lld/news-intelligence.md).
+
+## Phase 4.1B.1 + 4.1C.1 staged acquisition
+
+`gmie.acquisition.connection-timeout` defaults to 3 seconds. The provider map is keyed by approved family, and each entry defines `budgets` (requests and window), `concurrency`, `failure-threshold` and `cooldown`. The route map is keyed by a closed product enum with an exact `dataset` identity from `gmie.foundation.datasets`, `schema`, explicit native `instruments` for global market data, route `budgets`, `response-timeout`, optional `poll-interval`, `max-response-bytes`, `max-items`, `max-attempts`, `retry-base`, `max-retry-delay` and `enabled`. Historical requests cannot set a poll interval. One dataset per configured product within a family keeps quota and coverage accounting independent. Hosts and paths come from the closed route contracts. There is no property for an arbitrary endpoint, body, credential or alternate provider.
+
+This placeholder-only example binds a route descriptor. The real provider list is empty and the route must remain disabled under every Spring profile. No scheduler registration or credential resolution occurs from configuration. Future account names and secure-supplier integration are independent approval items. Documented provider limits and actual account quotas must be confirmed before selecting operator budgets.
+
+```yaml
+gmie:
+  enabled-providers: []
+  foundation:
+    datasets:
+      - provider: UPSTOX
+        id: placeholder-global-quote
+        route: REST
+        capabilities: [SNAPSHOT]
+        categories: [MARKET]
+        qualification: CONDITIONAL
+        definition-version: upstox-full-quote-v3
+        entitlement-reference: placeholder-dataset-rights
+        purposes: [OPERATIONS]
+        destinations: [INTERNAL]
+  acquisition:
+    connection-timeout: 3s
+    providers:
+      UPSTOX:
+        budgets:
+          - {requests: 2, window: 1s}
+          - {requests: 10, window: 1m}
+        concurrency: 1
+        failure-threshold: 3
+        cooldown: 30s
+    routes:
+      UPSTOX_GLOBAL_QUOTE:
+        dataset: placeholder-global-quote
+        schema: upstox-full-quote-v3
+        instruments: ['GLOBAL_INDEX|Placeholder']
+        budgets:
+          - {requests: 1, window: 5s}
+        response-timeout: 2s
+        poll-interval: 5s
+        max-response-bytes: 16384
+        max-items: 16
+        max-attempts: 2
+        retry-base: 250ms
+        max-retry-delay: 2s
+        enabled: false
+```
+
+[Provider and dataset readiness checklist](../data-providers/adapter-readiness.md) · [Runtime gates and evidence bridge](../architecture/lld/provider-acquisition.md)

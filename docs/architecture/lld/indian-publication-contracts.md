@@ -1,5 +1,7 @@
 # Indian release contracts and offline mapper boundary
 
+[Staged transport and route blockers](provider-acquisition.md#evidence-bridge) covers the later RSS discovery and legacy MoSPI row parsing path. Neither discovery nor legacy rows establish a separate release projection.
+
 Phase 4.1B.0 scope under `GMIE-4.1D-R.1-IR-001`. The [RBI](../../data-providers/rbi.md#phase-41b0-mpc-qualification) and [MoSPI](../../data-providers/mospi.md#phase-41b0-headline-cpi-qualification) dossiers establish which fields have official publication evidence. The Java inputs represent invented, explicitly extracted fields. There is no specimen wire format, page parser, feed reader, spreadsheet reader or network client.
 
 ## Common release envelope

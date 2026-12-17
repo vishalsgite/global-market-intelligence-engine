@@ -114,3 +114,7 @@ Historical reconstruction passed its focused gate before implementation of the s
 ## Phase 4.3A–4.2D-R.1 research leakage and outcome authority
 
 All three **GMIE-4.3A-4.2D-IR-001** assertions failed on the reviewed production baseline `acdc39816e6fe28cd231a8ff9ba7bab058701b74` and passed unchanged after remediation. The focused isolated suite passed 143 cases. Full offline Maven verification passed 445 cases, including all 428 baseline cases and 64 actual PostgreSQL integrations, with zero failures, errors or skips. Added 13 offline cases and four PostgreSQL cases. The [remediation ledger](../status/phase-4.3a-4.2d-r.1.md) records stage freezes, native outcome authority, before-and-after commands, exact migration hashes and fixture cleanup.
+
+## Phase 4.1B.1 + 4.1C.1 provider acquisition foundation
+
+Entry **GMIE-4.3A-4.2D-R.1-IR-001** accepted `790d3149ed0472a3896f244e78c5e504481f07ae`. The focused isolated run passed 169 cases, including two real PostgreSQL fixture cases. Full offline Maven verification passed 470 cases, including all 445 baseline cases and 65 PostgreSQL cases, with zero failures, errors or skips. Added 24 offline cases and one PostgreSQL case. The [phase record](../status/phase-4.1b.1-4.1c.1.md) records route and rights limits, verified synthetic lifecycle behavior, migration comparison and exact fixture cleanup. No actual provider requests occurred.

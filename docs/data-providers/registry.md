@@ -1,6 +1,8 @@
 # Approved external source catalogue
 
-Research access on 2026-12-16. The phase covers eight source families; FRED and ALFRED share a family and preserve separate access/vintage semantics. Observe provider-specific scope and the [rights matrix](rights.md). All eight families remain disabled and no GMIE adapter exists. See [external requirements](../requirements/external-information.md), [feasibility](../financial-research/external-feasibility.md), [official evidence](evidence.md) and [phase report](../status/phase-4.0b.md).
+Phase 4.1B.1 + 4.1C.1 stages bounded Upstox REST and Indian RSS adapter code for offline verification. All eight real provider families remain disabled. [Current route and owner readiness checklist](adapter-readiness.md)
+
+Research access on 2026-12-16. The phase covers eight source families; FRED and ALFRED share a family and preserve separate access/vintage semantics. Observe provider-specific scope and the [rights matrix](rights.md). The original 4.0B research baseline had all eight families disabled and no GMIE adapter. See [external requirements](../requirements/external-information.md), [feasibility](../financial-research/external-feasibility.md), [official evidence](evidence.md) and [phase report](../status/phase-4.0b.md).
 
 | Evidence label | Interpretation |
 | --- | --- |
@@ -39,7 +41,7 @@ Research access on 2026-12-16. The phase covers eight source families; FRED and 
 | PIB archive/RSS | P Y Y | P U P P | U P U P | Y Y Y Y |
 | MoSPI publications/catalogue and legacy API | Y Y P | P U P P | U P U P | Y Y Y Y |
 
-No route has approval for production adapter development. For timing and suitability insufficiencies, see [external feasibility](../financial-research/external-feasibility.md). External research methodology and architecture assessment can proceed offline with separate authorization.
+At the 4.0B decision, route implementation had yet to be authorized. For timing and suitability insufficiencies, see [external feasibility](../financial-research/external-feasibility.md). External research methodology and architecture assessment can proceed offline with separate authorization.
 
 ## Common engineering qualification
 

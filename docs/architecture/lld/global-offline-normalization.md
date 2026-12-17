@@ -1,5 +1,7 @@
 # Global market offline normalization contract
 
+The [staged acquisition boundary](provider-acquisition.md#evidence-bridge) supplies invented quote fixtures to this v2 mapper while preserving its native identity, calendar, scope and outbox fences.
+
 **Phase 4.1C.0.** Scope and independent entry reference are recorded in the [verification ledger](../../status/phase-4.1c.0.md). This is deterministic normalization of invented structured evidence. Upstox transport, wire parsing, executable quotes and real data permissions remain outside the implementation.
 
 ## Offline inputs and result

@@ -5,6 +5,9 @@ import static com.zerored.gmie.storage.FixtureJournal.Progress.*;
 import static com.zerored.gmie.storage.JournalRequest.*;
 import static org.junit.jupiter.api.Assertions.*;
 
+import com.zerored.gmie.acquisition.FixtureQuoteNormalization;
+import com.zerored.gmie.acquisition.ProviderAcquisition;
+import com.zerored.gmie.acquisition.ProviderRequest;
 import com.zerored.gmie.evidence.Eligibility;
 import com.zerored.gmie.evidence.MarketContext;
 import com.zerored.gmie.evidence.Observation;
@@ -1041,6 +1044,96 @@ class FixturePostgresTest {
         assertEquals(legacy, restarted.asOf(policy, query).observation().orElseThrow());
         assertTrue(restarted.asOf(policy, query, Observation.Role.OVERNIGHT).observation().isEmpty());
         assertFalse(legacyRef.sameSubject(candidate.claim().revision()));
+    }
+
+    @Test
+    void offlineTransportToV2ContextPreservesDurableVisibilityAndIndependentRights() throws Exception {
+        var fixture = new Fixture("fixture-provider-quote-v2");
+        var start = fixture.created;
+        var auth = fixture.policy(fixture.clock, null, Category.MARKET);
+        var dataset = new Dataset(fixture.dataset, Route.IN_MEMORY, Set.of(Capability.SNAPSHOT), Set.of(Category.MARKET),
+                Qualification.QUALIFIED, GlobalMarketOfflineMapper.SCHEMA, auth.dataset().entitlementReference());
+        var catalog = new com.zerored.gmie.source.SourceCatalog(
+                List.of(new ProviderDefinition(PROVIDER, Qualification.QUALIFIED, true, true)), List.of(dataset));
+        var role = Observation.Role.CURRENT_MARKET;
+        var policy = new Policy(dataset, Category.MARKET, auth.rights(),
+                Map.of(role, new Eligibility.RolePolicy(Duration.ZERO, Optional.of(Duration.ofMinutes(2)))));
+        var instrument = new GlobalMarketOfflineMapper.Instrument("fixture-global-wire-index", "fixture-wire-venue", "fixture-wire-calendar",
+                GlobalMarketOfflineMapper.Basis.CASH_INDEX, Observation.Unit.INDEX_POINTS, Optional.empty(), "fixture-wire-basis");
+        var session = new GlobalSession("fixture-wire-session", instrument.venue(), instrument.calendarVersion(), ZoneOffset.UTC,
+                LocalDate.ofInstant(start, ZoneOffset.UTC), GlobalSession.Segment.REGULAR, Optional.of(new Window(start, start.plusSeconds(180))));
+        var mapper = new GlobalMarketOfflineMapper(dataset, Map.of(instrument.id(), instrument), Map.of(session.id(), session));
+        var wireKey = "GLOBAL_INDEX|Invented 42";
+        var binding = new FixtureQuoteNormalization.Binding(wireKey, instrument, session, GlobalMarketOfflineMapper.Use.CURRENT);
+        var request = ProviderRequest.quotes(List.of(wireKey));
+        var plan = new ProviderAcquisition.Plan(dataset.id(), request, Entitlement.Environment.SYNTHETIC);
+        var product = request.product();
+        var budget = new ProviderAcquisition.Budget(8, Duration.ofSeconds(1));
+        var routePolicy = new ProviderAcquisition.RoutePolicy(dataset.id().name(), product.schema(), Set.of(wireKey),
+                List.of(budget), Duration.ofMillis(500), null, 8192, 8, 1, Duration.ofMillis(2), Duration.ofSeconds(1), true);
+        var settings = new ProviderAcquisition.Settings(null, Map.of(Family.UPSTOX, new ProviderAcquisition.ProviderPolicy(
+                List.of(budget), 1, 2, Duration.ofSeconds(3))), Map.of(product, routePolicy));
+        var acquisition = new Entitlement.Scope(dataset.id(), Route.IN_MEMORY, "MARKET", Entitlement.Environment.SYNTHETIC,
+                Entitlement.Purpose.FIXTURE, Destination.IN_MEMORY, Operation.AUTO_ACQUIRE, dataset.entitlementReference());
+        var process = new Entitlement.Scope(dataset.id(), Route.IN_MEMORY, "wire-non-display", Entitlement.Environment.SYNTHETIC,
+                Entitlement.Purpose.FIXTURE, Destination.IN_MEMORY, Operation.DERIVE, dataset.entitlementReference());
+        var baseGrants = List.of(acquisition, process).stream().map(scope -> new Entitlement.Grant(scope.artifactOrField(), 1,
+                scope, Entitlement.Effect.ALLOW, start.minusSeconds(1), start.minusSeconds(1), start.plusSeconds(180), TRUST, List.of())).toList();
+        var normalizationGrants = new ArrayList<>(baseGrants);
+        normalizationGrants.add(new Entitlement.Grant("normalize", 1, acquisition.forOperation(Operation.DERIVE),
+                Entitlement.Effect.ALLOW, start.minusSeconds(1), start.minusSeconds(1), start.plusSeconds(180), TRUST, List.of()));
+        var body = """
+                {"status":"success","data":{"versioned-display-key":{"instrument_token":"%s",
+                "last_price":102.50,"last_trade_time":"%d","timestamp":"%s","prev_close_price":95}}}
+                """.formatted(wireKey, start.plusSeconds(10).toEpochMilli(), start.plusSeconds(15));
+        var responses = new java.util.concurrent.atomic.AtomicInteger();
+        var transport = (ProviderAcquisition.Transport) (call, timeout, limit) -> {
+            assertEquals(request.uri(), call.uri());
+            responses.incrementAndGet();
+            return new ProviderAcquisition.WireResponse(200, "application/json", Optional.empty(),
+                    body.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        };
+        fixture.clock.move(start.plusSeconds(20));
+        try (var withoutDerive = ProviderAcquisition.fixtures(settings, catalog,
+                new Entitlement(fixture.clock, Set.of(TRUST), baseGrants), fixture.clock, transport)) {
+            var result = FixtureQuoteNormalization.acquire(withoutDerive, plan, mapper, binding);
+            assertEquals(ProviderAcquisition.State.COMPLETE, result.diagnostics().state());
+            assertTrue(result.normalized().isEmpty());
+        }
+        try (var runtime = ProviderAcquisition.fixtures(settings, catalog,
+                new Entitlement(fixture.clock, Set.of(TRUST), normalizationGrants), fixture.clock, transport)) {
+            var result = FixtureQuoteNormalization.acquire(runtime, plan, mapper, binding).normalized().orElseThrow();
+            var observation = result.observation();
+            var retaining = fixture.policy(fixture.clock, Operation.NORMALIZED_RETENTION, Category.MARKET);
+            assertEquals(RETENTION_PROHIBITED, fixture.journal.append(
+                    new Policy(dataset, Category.MARKET, retaining.rights(), policy.temporalPolicies()), observation).outcome());
+            fixture.clock.move(start.plusSeconds(40));
+            assertEquals(QUALIFIED, fixture.journal.append(policy, observation).outcome());
+            fixture.clock.move(start.plusSeconds(50));
+            var repeated = FixtureQuoteNormalization.acquire(runtime, plan, mapper, binding).normalized().orElseThrow().observation();
+            assertEquals(observation.claim().revision(), repeated.claim().revision());
+            assertEquals(DUPLICATE, fixture.journal.append(policy, repeated).outcome());
+            var calendar = new ContextModel.Calendar("foreign", session.window().orElseThrow(), List.of(session), fixtureCalendarPointer("wire-source"));
+            var recipe = new ContextModel.Recipe("wire-quote", role, new ContextModel.Market(result.binding(), "foreign",
+                    ContextModel.MarketOrigin.EXTERNAL), List.of(eventPointer(observation)), Optional.empty());
+            var cfg = new ContextModel.Policy("wire-context", "domestic", List.of(calendar), List.of(recipe), policy.temporalPolicies());
+            var calendars = List.of(fixtureCalendarReader(calendar, start, false));
+            var earlier = contextManifest(fixture.journal, policy, cfg, calendars, start.plusSeconds(30));
+            assertTrue(earlier.cells().getFirst().evidence().isEmpty());
+            var later = contextManifest(fixture.journal, policy, cfg, calendars, start.plusSeconds(45));
+            var cell = later.cells().getFirst();
+            assertEquals(observation.claim().revision(), cell.evidence().orElseThrow().fact().claim().revision());
+            assertEquals(Duration.between(Instant.ofEpochMilli(start.plusSeconds(10).toEpochMilli()), start.plusSeconds(45)),
+                    cell.age().orElseThrow().sourceAge());
+            assertEquals(Optional.of(start.plusSeconds(40)), cell.evidence().orElseThrow().journalVisibleAt());
+            var reopened = new FixtureJournal(FixtureDatabase.activate(configuration), fixture.clock);
+            assertEquals(earlier, contextManifest(reopened, policy, cfg, calendars, start.plusSeconds(30)));
+            assertEquals(later, contextManifest(reopened, policy, cfg, calendars, start.plusSeconds(45)));
+            assertEquals(1, fixture.countEvidence());
+            assertEquals(0, fixture.countOutputs());
+            assertTrue(reopened.outbox().prepare(policy, fixture.query(observation, start.plusSeconds(45)), UUID.randomUUID()).isEmpty());
+            assertEquals(3, responses.get());
+        }
     }
 
     @Test
