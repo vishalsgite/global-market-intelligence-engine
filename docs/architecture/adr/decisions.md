@@ -78,3 +78,7 @@ ADR-007, ADR-008 and ADR-009 now have a fixture-only implementation under owner 
 ## Phase 4.2A deterministic synthetic event slice
 
 **GMIE-4.1C.0-R.1-IR-001** accepted the entry baseline at `a8b63471e4a3a9a3808d43d3ad198fa43a53e295`. ADR-007 supplies independent RESEARCH and DERIVE rights. ADR-008 supplies immutable evidence identity and conservative knowledge visibility. ADR-009 remains the evidence journal boundary. ADR-010 is implemented only for qualitative fixture evidence, and ADR-012 uses curated deterministic structured claims. The new event slice has no durable graph, external interpreter or publication contract. [Implemented design](../lld/event-interpretation.md).
+
+## Phase 4.2A-R.1 verified ancestry and comparison identity
+
+**GMIE-4.2A-IR-001** reproduced three findings at `8cd681cd8d42fc06bc1cbaeeb22fc13587a6b979`. ADR-007 and ADR-009 retain the existing authorized journal retention boundary. ADR-008 uses an authorized chain summary for canonical identity across multiple editions and links prior fallback views by verified native subjects. ADR-010 keeps adjudication and persistent lifecycle conditions distinct from new economic information. Event evidence revision v2 and framed assessment IDs carry separate meanings. [Remediation evidence](../../status/phase-4.2a-r.1.md).

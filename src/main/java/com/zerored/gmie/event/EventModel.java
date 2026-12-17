@@ -3,6 +3,7 @@ package com.zerored.gmie.event;
 import static com.zerored.gmie.source.SourceCatalog.identifier;
 
 import com.zerored.gmie.config.GmieProperties.ResearchWindow;
+import com.zerored.gmie.evidence.Eligibility.Edition;
 import com.zerored.gmie.evidence.Observation;
 import com.zerored.gmie.evidence.Observation.RevisionRef;
 import com.zerored.gmie.evidence.ObservationIdentity.Id;
@@ -38,8 +39,11 @@ public final class EventModel {
     }
 
     public enum Novelty {
-        FIRST_IN_VIEW, UNCHANGED, REPEATED, SUPPORT_ADDED, ADDITIONAL_COMPONENT, CORRECTION, WITHDRAWAL, CONFLICT
+        FIRST_IN_VIEW, UNCHANGED, REPEATED, AGREEMENT_ADDED, SUPPORT_ADDED, DISAGREEMENT_ADDED, ADDITIONAL_COMPONENT,
+        CORRECTION, WITHDRAWAL, CONFLICT, CONFLICT_RESOLVED, COMPARISON_NOT_REQUESTED, COMPARISON_UNAVAILABLE
     }
+
+    public enum ComparisonState { NOT_REQUESTED, COMPLETE, UNAVAILABLE }
 
     public enum ComponentState { AGREED, AUTHORITY_WITH_DISSENT, CONFLICTED, WITHDRAWN }
     public enum Disposition { CONFIRMED_SCOPE, PLAUSIBLE, OUTSIDE, EXPOSURE_UNRESOLVED, INSUFFICIENT, CONFLICTED, WITHDRAWN }
@@ -213,7 +217,8 @@ public final class EventModel {
     }
 
     public record Contributor(Observation evidence, Optional<Id> document, Definition classification, boolean authoritative,
-            Optional<String> identityProof, List<EventEvidence.GrantWitness> permissionEvidence) {
+            Optional<String> identityProof, List<EventEvidence.GrantWitness> permissionEvidence,
+            List<Edition> verifiedLineage) {
         public RevisionRef revision() { return evidence.claim().revision(); }
     }
 
@@ -231,12 +236,32 @@ public final class EventModel {
             Set<String> subjects, Set<String> sectors, Exposure exposure, List<RevisionRef> exposureEvidence,
             Set<Observation.Coverage> coverage, Set<Novelty> novelty, boolean hasAuthority, EvidenceState evidence) { }
 
-    public record Event(String id, String revision, Optional<String> comparedRevision, Coordinates coordinates,
+    /** An earlier view is retained as a reference, with the native subjects that prove continuity. */
+    public record PriorEvent(String id, String revision, List<Id> sharedSubjects) {
+        public PriorEvent { sharedSubjects = List.copyOf(sharedSubjects); }
+    }
+
+    public record Comparison(ComparisonState state, List<PriorEvent> earlier, List<EvidenceGap> gaps) {
+        public Comparison {
+            earlier = List.copyOf(earlier);
+            gaps = List.copyOf(gaps);
+        }
+    }
+
+    public record Event(String id, String revision, Comparison comparison, Coordinates coordinates,
             Lifecycle lifecycle, List<Component> components, Relevance relevance, List<Hypothesis> hypotheses) {
+        public Optional<String> comparedRevision() {
+            return comparison.earlier().size() == 1
+                    ? Optional.of(comparison.earlier().getFirst().revision()).filter(previous -> !previous.equals(revision))
+                    : Optional.empty();
+        }
+        public List<PriorEvent> identityAdjudications() {
+            return comparison.earlier().stream().filter(previous -> !previous.id().equals(id)).toList();
+        }
         public Expectation expectation() { return Expectation.UNAVAILABLE; }
         public EmpiricalAssessment impact() { return EmpiricalAssessment.UNAVAILABLE; }
     }
 
-    public record Assessment(String taxonomy, String policy, Cut cut, Horizon horizon, List<Event> events,
+    public record Assessment(String id, String taxonomy, String policy, Cut cut, Optional<Cut> comparison, Horizon horizon, List<Event> events,
             List<Edge> relationships, List<EvidenceGap> withheld) { }
 }

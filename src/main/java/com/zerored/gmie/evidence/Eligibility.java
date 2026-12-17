@@ -14,6 +14,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -35,8 +36,20 @@ public final class Eligibility {
         }
     }
 
+    /** Authorized references only, ordered from the original edition to the evaluated head. */
+    public record Edition(RevisionRef reference, String assertionFingerprint) { }
+
     public record Decision(Reason reason, Entitlement.Decision entitlement,
-            Optional<TemporalEvidence.Decision> temporal, Optional<RevisionRules.Status> revision) {
+            Optional<TemporalEvidence.Decision> temporal, Optional<RevisionRules.Status> revision, List<Edition> lineage) {
+        public Decision {
+            lineage = List.copyOf(lineage);
+        }
+
+        public Decision(Reason reason, Entitlement.Decision entitlement,
+                Optional<TemporalEvidence.Decision> temporal, Optional<RevisionRules.Status> revision) {
+            this(reason, entitlement, temporal, revision, List.of());
+        }
+
         public boolean eligible() {
             return reason == Reason.ELIGIBLE;
         }
@@ -171,8 +184,11 @@ public final class Eligibility {
             }
         }
         var revision = RevisionRules.evaluate(candidate, visible, unavailable);
+        boolean verified = revision == RevisionRules.Status.CURRENT || revision == RevisionRules.Status.WITHDRAWN
+                && observation.claim().change() == Observation.Change.WITHDRAWAL;
         return new Decision(revision == RevisionRules.Status.CURRENT ? Reason.ELIGIBLE : Reason.REVISION,
-                grant, Optional.of(temporal), Optional.of(revision));
+                grant, Optional.of(temporal), Optional.of(revision),
+                verified ? RevisionRules.lineage(candidate, visible) : List.of());
     }
 
     public static boolean matches(Entitlement.Scope scope, Observation observation, Dataset dataset) {

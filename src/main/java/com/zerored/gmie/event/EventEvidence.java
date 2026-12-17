@@ -30,7 +30,8 @@ import java.util.Optional;
 /** Only controlled fixture inputs and live reads of the isolated fixture journal can supply event evidence. */
 public abstract sealed class EventEvidence permits EventEvidence.Memory, EventEvidence.Journal {
     public enum Status {
-        AVAILABLE, WITHDRAWAL, MISSING, UNAUTHORIZED, TEMPORAL, STALE, SUPERSEDED, OTHER_EDITION, UNRESOLVED, INCOMPATIBLE
+        AVAILABLE, WITHDRAWAL, MISSING, UNAUTHORIZED, TEMPORAL, STALE, SUPERSEDED, OTHER_EDITION, UNRESOLVED, INCOMPATIBLE,
+        IDENTITY_CONFLICT
     }
 
     public record Key(DatasetId dataset, Category category) { }
@@ -50,8 +51,12 @@ public abstract sealed class EventEvidence permits EventEvidence.Memory, EventEv
 
     public record GrantWitness(Operation operation, String artifact, String grant, int revision, java.time.Instant expiresAt) { }
 
-    record Read(Status status, Optional<Observation> observation, List<GrantWitness> grants) {
-        static Read blocked(Status status) { return new Read(status, Optional.empty(), List.of()); }
+    record Read(Status status, Optional<Observation> observation, List<GrantWitness> grants,
+            List<Eligibility.Edition> lineage, boolean knownLater) {
+        static Read blocked(Status status) { return blocked(status, false); }
+        static Read blocked(Status status, boolean knownLater) {
+            return new Read(status, Optional.empty(), List.of(), List.of(), knownLater);
+        }
     }
 
     final Dataset dataset;
@@ -94,7 +99,10 @@ public abstract sealed class EventEvidence permits EventEvidence.Memory, EventEv
                 || permitted(MarketContext.scope(scope, role), cut));
     }
 
-    final Read supported(Observation fact, Cut cut) {
+    final Read supported(Observation fact, Cut cut, List<Eligibility.Edition> lineage) {
+        if (lineage.isEmpty() || !lineage.getLast().reference().equals(fact.claim().revision())) {
+            return Read.blocked(Status.UNRESOLVED);
+        }
         var checks = new ArrayList<Entitlement.Scope>();
         for (var operation : List.of(Operation.FINGERPRINT, Operation.RESEARCH, Operation.DERIVE)) {
             var scope = scope(operation);
@@ -114,7 +122,7 @@ public abstract sealed class EventEvidence permits EventEvidence.Memory, EventEv
             }
         }
         var status = fact.claim().change() == Observation.Change.WITHDRAWAL ? Status.WITHDRAWAL : Status.AVAILABLE;
-        return new Read(status, Optional.of(fact), List.copyOf(witnesses));
+        return new Read(status, Optional.of(fact), List.copyOf(witnesses), lineage, false);
     }
 
     public static final class Memory extends EventEvidence {
@@ -155,7 +163,10 @@ public abstract sealed class EventEvidence permits EventEvidence.Memory, EventEv
                 history.add(qualified.revision().orElseThrow());
             }
             Observation accepted = null;
+            List<Eligibility.Edition> lineage = List.of();
             boolean ambiguousDelivery = false;
+            boolean evaluated = false;
+            boolean onlyKnownLater = true;
             Status rejected = Status.MISSING;
             for (var candidate : history) {
                 var fact = candidate.observation();
@@ -169,10 +180,14 @@ public abstract sealed class EventEvidence permits EventEvidence.Memory, EventEv
                 var peers = history.stream().filter(other -> !candidate.sameAssertion(other)).toList();
                 var decision = eligibility.evaluate(candidate, dataset, cut,
                         Entitlement.Request.withoutRetention(scope(Operation.DERIVE)), peers, role);
+                evaluated = true;
+                onlyKnownLater &= decision.reason() == Eligibility.Reason.TEMPORAL && decision.temporal()
+                        .filter(clock -> fact.temporal().knownUnavailable(clock, cut)).isPresent();
                 if (decision.eligible() || verifiedWithdrawal(fact, decision)) {
                     var projected = fact.role() == role ? fact : MarketContext.view(fact, role);
                     if (accepted == null || availability(projected).isBefore(availability(accepted))) {
                         accepted = projected;
+                        lineage = decision.lineage();
                         ambiguousDelivery = false;
                     } else if (availability(projected).equals(availability(accepted)) && !projected.equals(accepted)) {
                         ambiguousDelivery = true;
@@ -185,7 +200,7 @@ public abstract sealed class EventEvidence permits EventEvidence.Memory, EventEv
             if (ambiguousDelivery) {
                 return Read.blocked(Status.UNRESOLVED);
             }
-            return accepted == null ? Read.blocked(rejected) : supported(accepted, cut);
+            return accepted == null ? Read.blocked(rejected, evaluated && onlyKnownLater) : supported(accepted, cut, lineage);
         }
 
         private static java.time.Instant availability(Observation fact) {
@@ -221,7 +236,7 @@ public abstract sealed class EventEvidence permits EventEvidence.Memory, EventEv
                 return Read.blocked(fact.claim().predecessor().filter(pointer.revision()::equals).isPresent()
                         ? Status.SUPERSEDED : Status.OTHER_EDITION);
             }
-            return supported(fact, cut);
+            return supported(fact, cut, view.decision().orElseThrow().lineage());
         }
     }
 

@@ -4,10 +4,13 @@ import com.zerored.gmie.evidence.EvidenceValidator.QualifiedRevision;
 import com.zerored.gmie.evidence.Observation.Change;
 import com.zerored.gmie.evidence.Observation.Claim;
 import com.zerored.gmie.evidence.Observation.RevisionRef;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
@@ -93,6 +96,19 @@ public final class RevisionRules {
                     ? Status.WITHDRAWN : Status.SUPERSEDED;
         }
         return stored == null ? Status.CURRENT : Status.DUPLICATE_DELIVERY;
+    }
+
+    /** Called only for a verified current edition or terminal withdrawal, using the same visible history. */
+    static List<Eligibility.Edition> lineage(QualifiedRevision head, Collection<QualifiedRevision> visible) {
+        var history = new HashMap<RevisionRef, QualifiedRevision>();
+        visible.forEach(edition -> history.put(edition.observation().claim().revision(), edition));
+        var editions = new ArrayList<Eligibility.Edition>();
+        for (var current = head; current != null;) {
+            var claim = current.observation().claim();
+            editions.add(new Eligibility.Edition(claim.revision(), current.assertionFingerprint()));
+            current = claim.predecessor().map(parent -> Objects.requireNonNull(history.get(parent))).orElse(null);
+        }
+        return List.copyOf(editions.reversed());
     }
 
     private static boolean relationshipValid(Claim claim) {

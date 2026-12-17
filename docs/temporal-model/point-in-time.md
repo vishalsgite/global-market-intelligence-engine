@@ -75,3 +75,7 @@ For versioned native global evidence the stored window describes the source sess
 ## Phase 4.2A canonical event cuts
 
 The [internal event read](../architecture/lld/event-interpretation.md) evaluates current authorization independently of the requested synthetic decision and valid time. Native source visibility, source session validity, corporate exposure, match adjudication, announcement, schedule and legal effect keep distinct clocks. A correction, withdrawal or newly qualified identity binding changes a later view while earlier eligible editions remain reproducible. Novelty can compare separately qualified cuts. Prior-session carry keeps the native source age and identity.
+
+## Phase 4.2A-R.1 comparison and identity adjudication
+
+An event can have a native fallback identity at one cutoff and a confirmed canonical identity at a later cutoff. Each cutoff is independently qualified under current rights, retention, source order and the adjudication proof's own availability. A prior fallback view remains immutable. A later comparison can associate it with the canonical view by verified native subjects. An unknown or expired prior view yields an unavailable comparison. Lifecycle, unresolved dispute state and an information transition are independent. [Event interpretation contract](../architecture/lld/event-interpretation.md#identity-lifecycle-and-reconciliation).

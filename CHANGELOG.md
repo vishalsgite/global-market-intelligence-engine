@@ -24,3 +24,5 @@
 - Remediated Phase 4.1C.0 review P1-01. Versioned native global assertions retain the same identity across analytical roles, allowing post-close correction lineage with separate role eligibility. Added isolated PostgreSQL restart, expiry and legacy compatibility regressions without a Flyway change.
 
 - Implemented Phase 4.2A synthetic event classification, native and canonical identity, cutoff-aware lifecycle, evidence reconciliation, novelty, qualitative NIFTY relevance and channel hypotheses. Verified the isolated journal boundary without schema or provider activation changes.
+
+- Remediated independent Phase 4.2A findings on canonical identity across verified native ancestry, late identity confirmation and persistent withdrawal or conflict novelty. Added explicit comparison coverage, separate assessment IDs and isolated PostgreSQL restart/expiry tests.

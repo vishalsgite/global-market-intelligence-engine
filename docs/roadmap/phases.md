@@ -57,3 +57,7 @@ The bounded global slice follows the accepted 4.1B.0 baseline. [Phase record](..
 ## Phase 4.2A implementation review gate
 
 The synthetic event slice entered under **GMIE-4.1C.0-R.1-IR-001**. See the [execution ledger](../status/phase-4.2a.md) and [implementation boundary](../architecture/lld/event-interpretation.md). Phase 4.2B, real-provider work, downstream publication and empirical interpretation remain separately gated.
+
+## Phase 4.2A-R.1 independent re-review gate
+
+The [remediation ledger](../status/phase-4.2a-r.1.md) records canonical continuity, cutoff-controlled identity adjudication, transition novelty and unchanged storage boundaries. Independent re-review under **GMIE-4.2A-IR-001** and separate owner authorization remain prerequisites for Phase 4.2B.

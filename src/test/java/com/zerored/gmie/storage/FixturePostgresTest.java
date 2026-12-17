@@ -1152,6 +1152,121 @@ class FixturePostgresTest {
         assertTrue(newJournal.outbox().prepare(policy, fixture.query(original, after), UUID.randomUUID()).isEmpty());
     }
 
+    @Test
+    void canonicalEventRootProofSurvivesDurableOutOfOrderChainAndWithdrawal() {
+        var fixture = new Fixture("event-durable-ancestry");
+        var policy = fixture.policy();
+        var root = fixture.original("official-release");
+        assertEquals(QUALIFIED, fixture.journal.append(policy, root).outcome());
+        var firstAt = fixture.advance();
+        var second = fixture.revision(root, "second", Observation.Change.CORRECTION, root.claim().revision());
+        assertEquals(CORRECTION, fixture.journal.append(policy, second).outcome());
+        var secondAt = fixture.advance();
+        var third = fixture.revision(second, "third", Observation.Change.CORRECTION, second.claim().revision());
+        fixture.advance();
+        var fourth = fixture.revision(third, "fourth", Observation.Change.CORRECTION, third.claim().revision());
+        assertEquals(WITHHELD, fixture.journal.append(policy, fourth).outcome());
+        var orphanAt = fixture.advance();
+        assertEquals(CORRECTION, fixture.journal.append(policy, third).outcome());
+        var completeAt = fixture.advance();
+        var withdrawal = fixture.revision(fourth, "withdrawal", Observation.Change.WITHDRAWAL, fourth.claim().revision());
+        assertEquals(WITHDRAWAL, fixture.journal.append(policy, withdrawal).outcome());
+        var withdrawalAt = fixture.advance();
+        var repeatedAt = fixture.advance();
+
+        var revisions = List.of(root, second, third, fourth, withdrawal);
+        var definition = journalEventDefinition(root);
+        var definitions = new java.util.HashMap<Observation.RevisionRef, EventModel.Definition>();
+        revisions.forEach(fact -> definitions.put(fact.claim().revision(), definition));
+        var proof = new EventModel.IdentityProof(definition.coordinates(), "root-issuer-record",
+                Stamp.exact(firstAt.minusSeconds(1), Origin.SYNTHETIC, "invented-proof-clock"));
+        var settings = new EventModel.Policy("ancestry-r1", 8, definitions, Map.of(root.claim().revision(), proof),
+                Set.of(journalEventAuthority(root, definition)), Set.of(), List.of(), List.of());
+        var restarted = new FixtureJournal(FixtureDatabase.activate(configuration), fixture.clock);
+        var engine = new EventEngine(eventSettings(), settings, List.of(new EventEvidence.Journal(restarted, policy)));
+        var refs = revisions.stream().map(FixturePostgresTest::eventPointer).toList();
+
+        var first = engine.evaluate(eventRequest(fixture, root, firstAt, refs)).events().getFirst();
+        var prior = engine.evaluate(eventRequest(fixture, root, secondAt, refs)).events().getFirst();
+        assertEquals(first.id(), prior.id());
+        assertTrue(engine.evaluate(eventRequest(fixture, root, orphanAt, refs)).events().isEmpty());
+        var reconstructed = engine.evaluate(eventCompare(fixture, root, completeAt, secondAt, refs)).events().getFirst();
+        assertEquals(first.id(), reconstructed.id());
+        assertEquals(Optional.of(prior.revision()), reconstructed.comparedRevision());
+        assertEquals(4, reconstructed.components().getFirst().preferred().orElseThrow().verifiedLineage().size());
+        var marked = engine.evaluate(eventCompare(fixture, root, withdrawalAt, completeAt, refs)).events().getFirst();
+        var unchanged = engine.evaluate(eventCompare(fixture, root, repeatedAt, withdrawalAt, refs)).events().getFirst();
+        assertEquals(first.id(), marked.id());
+        assertEquals(Set.of(EventModel.Novelty.WITHDRAWAL), marked.relevance().novelty());
+        assertEquals(EventModel.EvidenceState.WITHDRAWN, unchanged.lifecycle().evidence());
+        assertEquals(Set.of(EventModel.Novelty.UNCHANGED), unchanged.relevance().novelty());
+        assertEquals(marked.revision(), unchanged.revision());
+    }
+
+    @Test
+    void persistedLateIdentityMergerRetainsPriorViewsUntilComparisonEvidenceExpires() throws Exception {
+        var first = new Fixture("event-identity-expiring");
+        var second = new Fixture("event-identity-retained");
+        var a = first.original("one-publisher");
+        var b = second.original("second-publisher");
+        assertEquals(QUALIFIED, first.journal.append(first.policy(), a).outcome());
+        assertEquals(QUALIFIED, second.journal.append(second.policy(), b).outcome());
+        var early = first.advance();
+        var timely = first.advance();
+        second.clock.move(first.clock.instant());
+        var definition = journalEventDefinition(a);
+        var proof = new EventModel.IdentityProof(definition.coordinates(), "late-release-reconciliation",
+                Stamp.exact(early.plusSeconds(1), Origin.SYNTHETIC, "identity-proof"));
+        var config = new EventModel.Policy("compare-r1", 8, Map.of(a.claim().revision(), definition, b.claim().revision(), definition),
+                Map.of(a.claim().revision(), proof, b.claim().revision(), proof), Set.of(), Set.of(), List.of(), List.of());
+        var restarted = new FixtureJournal(FixtureDatabase.activate(configuration), first.clock);
+        var engine = new EventEngine(eventSettings(), config, List.of(new EventEvidence.Journal(restarted, first.policy()),
+                new EventEvidence.Journal(restarted, second.policy())));
+        var refs = List.of(eventPointer(a), eventPointer(b));
+        var initial = engine.evaluate(eventRequest(first, a, early, refs));
+        assertEquals(2, initial.events().size());
+        var joined = engine.evaluate(eventCompare(first, a, timely, early, refs)).events().getFirst();
+        assertEquals(Set.of(EventModel.Novelty.UNCHANGED), joined.relevance().novelty());
+        assertEquals(2, joined.identityAdjudications().size());
+        assertEquals(initial, engine.evaluate(eventRequest(first, a, early, refs)));
+
+        reviewExpire("evidence", first.dataset.name(), "0");
+        var restricted = engine.evaluate(eventCompare(first, a, timely, early, refs)).events().getFirst();
+        assertEquals(EventModel.ComparisonState.UNAVAILABLE, restricted.comparison().state());
+        assertEquals(Set.of(EventModel.Novelty.COMPARISON_UNAVAILABLE), restricted.relevance().novelty());
+        assertEquals(EventModel.EvidenceState.QUALIFIED, restricted.lifecycle().evidence());
+        assertEquals(1, restarted.purgeExpired(256));
+        assertEquals(WITHHELD, restarted.append(first.policy(), a).outcome());
+        assertEquals(EventModel.ComparisonState.UNAVAILABLE,
+                engine.evaluate(eventCompare(first, a, timely, early, refs)).events().getFirst().comparison().state());
+    }
+
+    private static EventEvidence.Pointer eventPointer(Observation observation) {
+        return new EventEvidence.Pointer(observation.claim().revision(), observation.category(), Optional.empty());
+    }
+
+    private static EventModel.Request eventCompare(Fixture fixture, Observation observation, Instant cutoff, Instant before,
+            List<EventEvidence.Pointer> refs) {
+        return new EventModel.Request(fixture.query(observation, cutoff).cut(), Optional.of(fixture.query(observation, before).cut()),
+                new EventModel.Forecast(1), refs);
+    }
+
+    private static EventModel.Definition journalEventDefinition(Observation observation) {
+        var coordinates = new EventModel.Coordinates("invented-issuer", "fixture-region", "output",
+                EventTaxonomy.Kind.OTHER_INDIAN_RELEASE, "release", "default", Optional.empty());
+        var value = (Observation.EconomicValue) observation.value().orElseThrow();
+        var measure = new EventModel.Measurement(value.series(), Optional.of(value.period()), "fixture-region", "fixture-series",
+                Optional.empty(), value.unit());
+        return new EventModel.Definition(coordinates, EventTaxonomy.Field.OUTPUT, "production", EventTaxonomy.Stage.CONFIRMED,
+                Optional.of(measure), Optional.empty(), EventModel.Scope.INDIA_WIDE, Optional.empty(), List.of());
+    }
+
+    private static EventModel.Authority journalEventAuthority(Observation observation, EventModel.Definition definition) {
+        var coordinates = definition.coordinates();
+        return new EventModel.Authority(observation.claim().revision().scope().dataset(), coordinates.issuer(), coordinates.jurisdiction(),
+                coordinates.kind(), definition.field(), definition.measurement().map(EventModel.Measurement::series));
+    }
+
     private static GmieProperties eventSettings() {
         return new GmieProperties(GmieProperties.Underlying.NIFTY, Set.of(), List.of(1), Set.of(), null, null);
     }

@@ -303,6 +303,241 @@ class EventEngineTest {
     }
 
     @Test
+    void reviewP101SecondCorrectionPreservesRootCanonicalProof() {
+        var f = new Fixture();
+        var definition = def(key(Kind.MARKET_OPERATION, "revision-root"), Field.CLOSURE, "closure",
+                Stage.NOTIFIED, Scope.NIFTY_EXPLICIT);
+        var root = pub("revision-root", 12);
+        var second = revised(root, "second", Observation.Change.CORRECTION, root.claim().revision(), START.plusSeconds(24));
+        var third = revised(second, "third", Observation.Change.CORRECTION, second.claim().revision(), START.plusSeconds(36));
+        var a = f.add(root, definition, true, true);
+        var b = f.add(second, definition, false, true);
+        var c = f.add(third, definition, false, true);
+        var firstView = f.at(20, null, a, b, c).events().getFirst();
+        var secondView = f.at(28, 20L, a, b, c).events().getFirst();
+        var thirdView = f.at(40, 28L, a, b, c).events().getFirst();
+        assertEquals(firstView.id(), secondView.id());
+        assertAll(() -> assertEquals(secondView.id(), thirdView.id()),
+                () -> assertEquals(Optional.of(secondView.revision()), thirdView.comparedRevision()));
+    }
+
+    @Test
+    void reviewP102LateIdentityProofPreservesComparisonWithoutCreatingAnEvent() {
+        var f = new Fixture();
+        var key = key(Kind.REGULATORY_RULE, "identity-late");
+        var fact = pub("identity-late", 12);
+        var a = f.add(fact, def(key, Field.CIRCULAR, "rule", Stage.NOTIFIED, Scope.UNRESOLVED), false, true);
+        f.identities.put(a.revision(), new IdentityProof(key, "later-adjudication", stamp(START.plusSeconds(24))));
+        var earlier = f.at(20, null, a).events().getFirst();
+        var later = f.at(32, 20L, a).events().getFirst();
+        assertNotEquals(earlier.id(), later.id());
+        assertAll(() -> assertFalse(later.relevance().novelty().contains(Novelty.FIRST_IN_VIEW),
+                        () -> later.relevance().novelty().toString()),
+                () -> assertEquals(Optional.of(earlier.revision()), later.comparedRevision()));
+    }
+
+    @Test
+    void reviewP103PersistentWithdrawalIsUnchanged() {
+        var f = new Fixture();
+        var definition = def(key(Kind.MARKET_OPERATION, "persistent-withdrawal"), Field.CLOSURE, "closure",
+                Stage.NOTIFIED, Scope.NIFTY_EXPLICIT);
+        var root = pub("persistent-withdrawal", 12);
+        var withdrawal = revised(root, "withdrawn", Observation.Change.WITHDRAWAL, root.claim().revision(), START.plusSeconds(24));
+        var a = f.add(root, definition, true, true);
+        var b = f.add(withdrawal, definition, false, true);
+        var initial = f.at(30, 20L, a, b).events().getFirst();
+        var repeated = f.at(40, 30L, a, b).events().getFirst();
+        assertEquals(Set.of(Novelty.WITHDRAWAL), initial.relevance().novelty());
+        assertEquals(initial.revision(), repeated.revision());
+        assertEquals(EvidenceState.WITHDRAWN, repeated.lifecycle().evidence());
+        assertEquals(Set.of(Novelty.UNCHANGED), repeated.relevance().novelty());
+    }
+
+    @Test
+    void multipleCorrectionsAndWithdrawalKeepVerifiedRootAndNewInformationOnlyOnce() {
+        var f = new Fixture();
+        var definition = def(key(Kind.MARKET_OPERATION, "multi-correction"), Field.CLOSURE, "closure", Stage.NOTIFIED, Scope.NIFTY_EXPLICIT);
+        var first = pub("multi-correction", 12);
+        var second = revised(first, "second", Observation.Change.CORRECTION, first.claim().revision(), START.plusSeconds(24));
+        var third = revised(second, "third", Observation.Change.CORRECTION, second.claim().revision(), START.plusSeconds(36));
+        var fourth = revised(third, "fourth", Observation.Change.CORRECTION, third.claim().revision(), START.plusSeconds(48));
+        var fifth = revised(fourth, "fifth", Observation.Change.WITHDRAWAL, fourth.claim().revision(), START.plusSeconds(60));
+        var a = f.add(first, definition, true, true);
+        var b = f.add(second, clause(definition, "amended-two"), false, true);
+        var c = f.add(third, clause(definition, "amended-three"), false, true);
+        var d = f.add(fourth, clause(definition, "amended-four"), false, true);
+        var e = f.add(fifth, definition, false, true);
+        var cuts = List.of(20L, 30L, 42L, 54L, 66L);
+        var events = cuts.stream().map(at -> f.at(at, null, e, d, c, b, a).events().getFirst()).toList();
+        assertEquals(1, events.stream().map(Event::id).distinct().count());
+        assertEquals(5, events.stream().map(Event::revision).distinct().count());
+        assertEquals(5, events.getLast().components().getFirst().claims().getFirst().verifiedLineage().size());
+        assertEquals(List.of(a.revision(), b.revision(), c.revision(), d.revision(), e.revision()),
+                events.getLast().components().getFirst().claims().getFirst().verifiedLineage().stream()
+                        .map(com.zerored.gmie.evidence.Eligibility.Edition::reference).toList());
+        assertEquals(Set.of(Novelty.CORRECTION), f.at(54, 42L, e, d, c, b, a).events().getFirst().relevance().novelty());
+        assertEquals(Set.of(Novelty.UNCHANGED), f.at(56, 54L, e, d, c, b, a).events().getFirst().relevance().novelty());
+        assertEquals(Set.of(Novelty.WITHDRAWAL), f.at(66, 54L, e, d, c, b, a).events().getFirst().relevance().novelty());
+    }
+
+    @Test
+    void ancestryWithMissingLateOrCyclicIntermediateFailsClosed() {
+        var def = def(key(Kind.MARKET_OPERATION, "incomplete"), Field.CLOSURE, "closure", Stage.NOTIFIED, Scope.UNRESOLVED);
+        var root = pub("incomplete", 12);
+        var lateMiddle = revised(root, "middle", Observation.Change.CORRECTION, root.claim().revision(), START.plusSeconds(45));
+        var leaf = revised(lateMiddle, "leaf", Observation.Change.CORRECTION, lateMiddle.claim().revision(), START.plusSeconds(32));
+        var f = new Fixture();
+        var a = f.add(root, def, true, true);
+        var c = f.add(leaf, def, false, true);
+        assertTrue(f.at(55, null, a, c).events().isEmpty());
+        assertTrue(f.at(55, null, c).withheld().contains(new EvidenceGap(c, EventEvidence.Status.UNRESOLVED)));
+        var b = f.add(lateMiddle, def, false, true);
+        assertTrue(f.at(38, null, a, b, c).withheld().contains(new EvidenceGap(c, EventEvidence.Status.UNRESOLVED)));
+        assertEquals(c.revision(), f.at(56, null, c).events().getFirst().components().getFirst().preferred().orElseThrow().revision());
+
+        var cycle = new Fixture();
+        var left = revised(root, "left", Observation.Change.CORRECTION,
+                ref(root.claim().revision().scope().dataset(), root.claim().revision().sourceObservation(), "right"), START.plusSeconds(30));
+        var right = revised(root, "right", Observation.Change.CORRECTION, left.claim().revision(), START.plusSeconds(40));
+        var p = cycle.add(left, def, true, true);
+        var q = cycle.add(right, def, false, true);
+        assertTrue(cycle.at(55, null, p, q).events().isEmpty());
+    }
+
+    @Test
+    void conflictingProofsAndIncompatibleIntermediateDefinitionsWithholdNativeEvent() {
+        var f = new Fixture();
+        var one = def(key(Kind.MARKET_OPERATION, "release-one"), Field.CLOSURE, "closure", Stage.NOTIFIED, Scope.NIFTY_EXPLICIT);
+        var two = def(key(Kind.MARKET_OPERATION, "release-two"), Field.CLOSURE, "closure", Stage.NOTIFIED, Scope.NIFTY_EXPLICIT);
+        var root = pub("disputed-binding", 12);
+        var middle = revised(root, "middle", Observation.Change.CORRECTION, root.claim().revision(), START.plusSeconds(24));
+        var leaf = revised(middle, "leaf", Observation.Change.CORRECTION, middle.claim().revision(), START.plusSeconds(36));
+        var a = f.add(root, one, true, true);
+        var b = f.add(middle, two, true, true);
+        var c = f.add(leaf, one, false, true);
+        assertEquals(1, f.at(20, null, a, b, c).events().size());
+        assertTrue(f.at(42, null, a, b, c).withheld().contains(new EvidenceGap(c, EventEvidence.Status.IDENTITY_CONFLICT)));
+        f.identities.remove(b.revision());
+        assertTrue(f.at(42, null, a, b, c).withheld().contains(new EvidenceGap(c, EventEvidence.Status.INCOMPATIBLE)));
+    }
+
+    @Test
+    void laterMergerKeepsBothPriorViewsAndNewClauseRemainsNovel() {
+        var f = new Fixture();
+        var key = key(Kind.REGULATORY_RULE, "later-merger");
+        var def = def(key, Field.MARGIN, "margin", Stage.NOTIFIED, Scope.UNRESOLVED);
+        var a = f.add(pub("late-merge-a", 10), def, false, true);
+        var b = f.add(pub("late-merge-b", 12), def, false, true);
+        var c = f.add(pub("late-new-clause", 40),
+                def(key, Field.POSITION_LIMIT, "limits", Stage.NOTIFIED, Scope.UNRESOLVED), true, true);
+        for (var pointer : List.of(a, b)) {
+            f.identities.put(pointer.revision(), new IdentityProof(key, "match", stamp(START.plusSeconds(24))));
+        }
+        var earlier = f.at(20, null, a, b, c);
+        assertEquals(2, earlier.events().size());
+        assertTrue(has(earlier, Relation.POSSIBLE_DUPLICATE));
+        var joined = f.at(30, 20L, a, b, c).events().getFirst();
+        assertEquals(2, joined.identityAdjudications().size());
+        assertEquals(Set.of(Novelty.UNCHANGED), joined.relevance().novelty());
+        assertEquals(earlier.events().stream().map(Event::revision).collect(java.util.stream.Collectors.toSet()),
+                joined.comparison().earlier().stream().map(PriorEvent::revision).collect(java.util.stream.Collectors.toSet()));
+        var later = f.at(48, 20L, a, b, c);
+        var comparedLater = f.at(48, 30L, a, b, c);
+        assertEquals(Set.of(Novelty.ADDITIONAL_COMPONENT), later.events().getFirst().relevance().novelty());
+        assertEquals(later.events().getFirst().revision(), comparedLater.events().getFirst().revision());
+        assertNotEquals(later.id(), comparedLater.id());
+        assertEquals(later, f.at(48, 20L, c, b, a));
+        assertEquals(earlier, f.at(20, null, c, b, a));
+    }
+
+    @Test
+    void conflictTransitionsDistinguishNewPersistentAndResolvedDisagreement() {
+        var f = new Fixture();
+        var key = key(Kind.REGULATORY_RULE, "conflict-state");
+        var definition = def(key, Field.MARGIN, "margin", Stage.NOTIFIED, Scope.UNRESOLVED);
+        var a = f.add(pub("initial-agreement", 10), definition, true, false);
+        var b = f.add(pub("later-dispute", 20), clause(definition, "different-margin"), true, false);
+        var c = f.add(pub("eventual-authority", 40), definition, true, true);
+        var created = f.at(30, 15L, a, b, c).events().getFirst();
+        assertEquals(Set.of(Novelty.CONFLICT), created.relevance().novelty());
+        assertEquals(EvidenceState.CONFLICTED, created.lifecycle().evidence());
+        var repeated = f.at(35, 30L, a, b, c).events().getFirst();
+        assertEquals(created.revision(), repeated.revision());
+        assertEquals(EvidenceState.CONFLICTED, repeated.lifecycle().evidence());
+        assertEquals(Set.of(Novelty.UNCHANGED), repeated.relevance().novelty());
+        var resolved = f.at(45, 35L, a, b, c).events().getFirst();
+        assertEquals(ComponentState.AUTHORITY_WITH_DISSENT, resolved.components().getFirst().state());
+        assertTrue(resolved.relevance().novelty().contains(Novelty.CONFLICT_RESOLVED));
+        assertFalse(resolved.relevance().novelty().contains(Novelty.CONFLICT));
+    }
+
+    @Test
+    void agreementAndLaterProvenCorroborationAreDifferentTransitions() {
+        var f = new Fixture();
+        var definition = def(key(Kind.REGULATORY_RULE, "agreement"), Field.MARGIN, "margin", Stage.NOTIFIED, Scope.UNRESOLVED);
+        var a = f.add(pub("first-report", 10), definition, true, false);
+        var b = f.add(pub("same-value", 20), definition, true, false);
+        f.links.add(new Link(a.revision(), b.revision(), Relation.CORROBORATES, "independently-confirmed", stamp(START.plusSeconds(40))));
+        assertEquals(Set.of(Novelty.AGREEMENT_ADDED), f.at(30, 15L, a, b).events().getFirst().relevance().novelty());
+        assertEquals(Set.of(Novelty.SUPPORT_ADDED), f.at(50, 30L, a, b).events().getFirst().relevance().novelty());
+        assertEquals(Set.of(Novelty.UNCHANGED), f.at(60, 50L, a, b).events().getFirst().relevance().novelty());
+    }
+
+    @Test
+    void ancestryAndAssessmentInputBoundsAreEnforcedBeforeEvaluation() {
+        var source = data("bounded");
+        var item = pub("bounded", 12);
+        assertThrows(IllegalArgumentException.class, () -> new EventEvidence.Memory(source, Category.PUBLICATION,
+                privileges(source.id(), Category.PUBLICATION), Map.of(),
+                java.util.Collections.nCopies(com.zerored.gmie.evidence.RevisionRules.MAX_HISTORY + 1, item)));
+        var fixture = new Fixture();
+        var p = fixture.add(item, def(key(Kind.REGULATORY_RULE, "bound"), Field.CIRCULAR, "rule",
+                Stage.NOTIFIED, Scope.UNRESOLVED), true, true);
+        assertThrows(IllegalArgumentException.class, () -> fixture.engine().evaluate(new Request(cut(40),
+                Optional.empty(), new Forecast(1), java.util.Collections.nCopies(65, p))));
+    }
+
+    @Test
+    void unauthorizedOrMissingComparisonIsNotNewInformationOrWithdrawal() {
+        var f = new Fixture();
+        var key = key(Kind.REGULATORY_RULE, "partial-comparison");
+        var def = def(key, Field.MARGIN, "margin", Stage.NOTIFIED, Scope.UNRESOLVED);
+        var denied = pub("denied-prior", 10);
+        var a = f.add(denied, def, true, true);
+        var b = f.add(pub("current-authorized", 40), def, true, true);
+        f.denied.add(denied.claim().revision().scope().dataset());
+        var result = f.at(50, 20L, a, b).events().getFirst();
+        assertEquals(ComparisonState.UNAVAILABLE, result.comparison().state());
+        assertEquals(Set.of(Novelty.COMPARISON_UNAVAILABLE), result.relevance().novelty());
+        assertTrue(result.comparison().gaps().contains(new EvidenceGap(a, EventEvidence.Status.UNAUTHORIZED)));
+        f.facts.remove(denied);
+        var missing = f.at(50, 20L, a, b).events().getFirst();
+        assertTrue(missing.comparison().gaps().contains(new EvidenceGap(a, EventEvidence.Status.MISSING)));
+        assertEquals(EvidenceState.QUALIFIED, missing.lifecycle().evidence());
+    }
+
+    @Test
+    void assessmentIdentityCapturesChangedReceiptWithoutChangingTheEconomicRevision() {
+        var f = new Fixture();
+        var source = pub("receipt-version", 12);
+        var pointer = f.add(source, def(key(Kind.REGULATORY_RULE, "receipt"), Field.CIRCULAR, "rule",
+                Stage.NOTIFIED, Scope.UNRESOLVED), true, true);
+        var first = f.at(30, null, pointer);
+        assertEquals(Set.of(Novelty.COMPARISON_NOT_REQUESTED), first.events().getFirst().relevance().novelty());
+        assertEquals(Set.of(Novelty.FIRST_IN_VIEW), f.at(30, 5L, pointer).events().getFirst().relevance().novelty());
+        var correctedReceipt = clock(source.temporal(), TemporalEvidence.Field.RECEIPT, stamp(START.plusSeconds(10).plusNanos(5)));
+        f.facts.set(0, time(source, correctedReceipt));
+        var second = f.at(30, null, pointer);
+        assertEquals(first.events().getFirst().revision(), second.events().getFirst().revision());
+        assertNotEquals(first.id(), second.id());
+    }
+
+    private static Definition clause(Definition source, String clause) {
+        return new Definition(source.coordinates(), source.field(), source.component(), source.stage(), source.measurement(),
+                Optional.of(clause), source.scope(), source.sector(), source.mechanisms());
+    }
+
+    @Test
     void hypothesesCarryEvidenceAndEmpiricalResultsStayUnavailable() {
         var f = new Fixture();
         var key = key(Kind.INTERNATIONAL_DEVELOPMENT, "oil-supply");
