@@ -39,3 +39,7 @@ The [4.1D evidence ledger](../status/phase-4.1d.md) maps R02, R07 and R10 to exa
 | R03 | [Global normalization contract](../architecture/lld/global-offline-normalization.md) maps explicit basis, currency, unit, clock, calendar version and market role. | Qualify actual source identity, vendor price and session semantics, then measure latency and evaluate horizon-specific relevance. |
 | R04, R08 | [Research prerequisites](../financial-research/global-market-prerequisites.md) document possible NIFTY and derivative effects, evidence gaps and lawful evaluation controls. | Qualified domestic controls, lawful histories and empirical evaluation. |
 | R07 | Synthetic cutoff and revision tests and isolated PostgreSQL restart verification preserve earlier views. | Qualify source update, revision and actual consumer-availability evidence on an approved path. |
+
+## Phase 4.2A trace
+
+R03, R04 and R05 use preserved market and release metadata, versioned event fields, explicit scope and eligible exposure. R06 has bounded fixture-only identity, reconciliation, novelty and qualitative relevance. R07 and R10 are covered by independent authorization, session/cut evidence, tombstone visibility, journal expiry and replay tests. Predictive value, expectation verification, exposure authority, transport and empirical assessment require subsequent authorization. [Scenario ledger and executed verification](../status/phase-4.2a.md).

@@ -294,17 +294,43 @@ public final class FixtureJournal {
 
     /** A role-specific view is computed on read. It never adds a journal or outbox row. */
     public View asOf(Policy policy, AsOf query, Observation.Role role) {
-        var selection = database.read(connection -> select(connection, policy, query, Optional.of(role)));
+        var selection = database.read(connection -> select(connection, policy, query, Optional.of(role), false));
         var observation = Optional.ofNullable(selection.stored()).map(row -> row.revision().observation())
                 .map(evidence -> evidence.role() == role ? evidence : MarketContext.view(evidence, role));
         return new View(selection.status(), observation, Optional.ofNullable(selection.decision()));
     }
 
-    Selection select(Connection connection, Policy policy, AsOf query) throws SQLException {
-        return select(connection, policy, query, Optional.empty());
+    /** Internal research read. A verified withdrawal carries its immutable claim and no value. */
+    public View researchEvidenceAsOf(Policy policy, AsOf query, Optional<Observation.Role> role) {
+        var selection = database.read(connection -> {
+            var derive = policy.scope(Operation.DERIVE, Destination.IN_MEMORY);
+            if (!policy.rights().evaluate(Entitlement.Request.withoutRetention(derive)).allowed()) {
+                return new Selection(QueryStatus.UNAUTHORIZED, null, null);
+            }
+            var selected = select(connection, policy, query, role, true);
+            if (selected.stored() == null) {
+                return selected;
+            }
+            if (policy.dataset().definitionVersion().equals(MarketContext.NATIVE_SCHEMA)) {
+                derive = MarketContext.scope(derive, role.orElse(selected.stored().revision().observation().role()));
+            }
+            if (!policy.rights().evaluate(Entitlement.Request.withoutRetention(derive)).allowed()) {
+                return new Selection(QueryStatus.UNAUTHORIZED, null, null);
+            }
+            return selected;
+        });
+        var evidence = Optional.ofNullable(selection.stored()).map(row -> row.revision().observation())
+                .map(fact -> role.filter(requested -> requested != fact.role())
+                        .map(requested -> MarketContext.view(fact, requested)).orElse(fact));
+        return new View(selection.status(), evidence, Optional.ofNullable(selection.decision()));
     }
 
-    private Selection select(Connection connection, Policy policy, AsOf query, Optional<Observation.Role> role) throws SQLException {
+    Selection select(Connection connection, Policy policy, AsOf query) throws SQLException {
+        return select(connection, policy, query, Optional.empty(), false);
+    }
+
+    private Selection select(Connection connection, Policy policy, AsOf query, Optional<Observation.Role> role,
+            boolean includeWithdrawal) throws SQLException {
         if (!canRead(policy) || !retentionActive(connection, policy)) {
             return new Selection(QueryStatus.UNAUTHORIZED, null, null);
         }
@@ -328,7 +354,11 @@ public final class FixtureJournal {
             var peers = history.stream().filter(other -> other != candidate.revision()).toList();
             var requestedRole = role.orElse(candidate.revision().observation().role());
             var decision = validator.evaluate(candidate.revision(), policy.dataset(), query.cut(), request, peers, requestedRole);
-            if (decision.eligible()) {
+            boolean withdrawal = includeWithdrawal
+                    && candidate.revision().observation().claim().change() == Observation.Change.WITHDRAWAL
+                    && decision.reason() == Eligibility.Reason.REVISION
+                    && decision.revision().filter(status -> status == RevisionRules.Status.WITHDRAWN).isPresent();
+            if (decision.eligible() || withdrawal) {
                 if (accepted != null) {
                     return new Selection(QueryStatus.WITHHELD, null, null);
                 }

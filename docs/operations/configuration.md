@@ -67,3 +67,7 @@ By default GMIE starts without database connectivity. The separate `gmie-fixture
 | `max-attempts` | 1–10 synthetic outbox attempts, 3 in qualification. |
 
 The verifier provisions roles and marker, runs Maven and removes only its own labeled resources. It checks local PostgreSQL identity independently for migration and runtime. The fixture connection uses loopback and does not configure TLS. Use [the storage contract](../architecture/lld/phase-4.1d-storage.md) for authority, SQL permissions and cleanup.
+
+## Phase 4.2A fixture interpretation policy
+
+`EventEngine` accepts the existing validated NIFTY forecast minutes and research windows, plus a bounded caller-supplied immutable synthetic manifest. It creates no Spring properties, environment switches or provider permissions. Each source requires exact synthetic RESEARCH and DERIVE grants, fingerprint rights, and per-role grants for native v2 when applicable. Reserved `event-memory-*` datasets are fixture-only and cannot be used with the journal policy. [Policy and source boundaries](../architecture/lld/event-interpretation.md#input-and-authority).

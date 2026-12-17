@@ -62,3 +62,7 @@ Executed the [Phase 4.1D fixture verifier](../../scripts/verify-phase-4.1d.ps1) 
 ## Phase 4.1C.0-R.1 native identity and cross-session correction
 
 The focused reproduction ran against the reviewed implementation with one expected failure. It found `MISSING_PREDECESSOR` for a post-close correction when only the original CURRENT projection existed. The same regression then passed using the native V2 evidence model. The full isolated PostgreSQL Maven verify ran **202 tests with zero failures, errors or skips**. All 195 previous tests ran, including the 28 existing PostgreSQL cases. Three new PostgreSQL tests verify cross-session candle lineage, separate authorization, restart, historical cuts, original V1-role-scoped row compatibility, out-of-order delivery and expiry replay protection. See the [before/after evidence and 20-scenario ledger](../status/phase-4.1c.0-r.1.md).
+
+## Phase 4.2A synthetic event interpretation
+
+Entered from independently accepted `a8b63471e4a3a9a3808d43d3ad198fa43a53e295` under **GMIE-4.1C.0-R.1-IR-001**. The complete isolated PostgreSQL Maven verification passed **216 tests, zero failures, errors or skips**, keeping all 202 existing tests and adding 12 offline event cases and two real PostgreSQL boundary cases. The [35-scenario ledger](../status/phase-4.2a.md) links the commands, fixture, evidence and remaining scope. No provider acquisition, empirical impact estimation, or downstream publication was verified.

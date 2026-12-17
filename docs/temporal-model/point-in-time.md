@@ -71,3 +71,7 @@ For comparable positions in the same ordered stream, the evidence offset must be
 ## Native global session validity and late corrections
 
 For versioned native global evidence the stored window describes the source session. It gates current-market views using both decision time and requested valid time. Overnight and historical views retain the same evidence and source age and use their own eligibility rules. Only the selected view uses role applicability. Historical lineage checks knowledge clocks and journal visibility without applying the stored role's session window to a native predecessor. Later post-close corrections therefore affect only later eligible views. Unknown, contradictory or unauthorized evidence remains fail-closed. [Global contract](../architecture/lld/global-offline-normalization.md#phase-41c0-r1-native-observation-and-context-contracts).
+
+## Phase 4.2A canonical event cuts
+
+The [internal event read](../architecture/lld/event-interpretation.md) evaluates current authorization independently of the requested synthetic decision and valid time. Native source visibility, source session validity, corporate exposure, match adjudication, announcement, schedule and legal effect keep distinct clocks. A correction, withdrawal or newly qualified identity binding changes a later view while earlier eligible editions remain reproducible. Novelty can compare separately qualified cuts. Prior-session carry keeps the native source age and identity.

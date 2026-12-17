@@ -32,6 +32,7 @@ public final class JournalRequest {
             Objects.requireNonNull(rights);
             temporalPolicies = Map.copyOf(temporalPolicies);
             if (!dataset.id().provider().synthetic() || dataset.route() != Route.IN_MEMORY
+                    || com.zerored.gmie.source.SourceCatalog.eventMemoryDataset(dataset.id())
                     || dataset.qualification() != Qualification.QUALIFIED || !dataset.categories().contains(category)) {
                 throw new IllegalArgumentException("Journal policy requires a qualified invented dataset");
             }

@@ -23,3 +23,7 @@ See [intelligence and lifecycle](intelligence.md), [storage and recovery](persis
 ## Phase 4.1A implementation slice
 
 The table above describes the proposed full design. Use the [implemented 4.1A specification](ingestion-foundation.md) for actual classes and controls. The approved slice precedes durable journaling, external adapters, historical replay and publication.
+
+## Phase 4.2A implementation slice
+
+The internal `event` package now implements the deterministic [synthetic evidence interpretation contract](event-interpretation.md). Its only persistence dependency is a read of already authorized journal evidence. The research read includes verified withdrawals without changing current source views, storage schemas or existing publication.

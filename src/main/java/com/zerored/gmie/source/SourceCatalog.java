@@ -140,6 +140,11 @@ public final class SourceCatalog {
         return new Lookup(resolution, Optional.ofNullable(dataset));
     }
 
+    /** These fixture identities are reserved for invented, non-journaled event inputs. */
+    public static boolean eventMemoryDataset(DatasetId dataset) {
+        return dataset.provider().synthetic() && dataset.name().startsWith("event-memory-");
+    }
+
     /** Bounded opaque identifier, never a URL, secret, or unrestricted payload. */
     public static String identifier(String value) {
         if (value == null || value.length() > 120 || !value.matches("[A-Za-z0-9][A-Za-z0-9_.:-]*")) {

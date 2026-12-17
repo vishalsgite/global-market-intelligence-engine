@@ -74,3 +74,7 @@ ADR-007, ADR-008 and ADR-009 now have a fixture-only implementation under owner 
 ## Phase 4.1C.0-R.1 native source identity
 
 **GMIE-4.1C.0-IR-001** reproduced P1-01 at `4c147b2a90a98e5564898df4b7684b2106bc6201`. Under ADR-008 a versioned native observation binds source event, instrument and market-definition coordinates independently of analytical use. Publisher editions and their existing fingerprints preserve immutable reconciliation. Under ADR-007 each projected role requires its own exact authorization and policy. Under ADR-009 v2 is a separate synthetic dataset with compatibility reads for legacy v1. V1/V2 migration files and prior immutable rows are preserved. The existing outbox does not publish these versioned research projections. [Decision and evidence](../../status/phase-4.1c.0-r.1.md).
+
+## Phase 4.2A deterministic synthetic event slice
+
+**GMIE-4.1C.0-R.1-IR-001** accepted the entry baseline at `a8b63471e4a3a9a3808d43d3ad198fa43a53e295`. ADR-007 supplies independent RESEARCH and DERIVE rights. ADR-008 supplies immutable evidence identity and conservative knowledge visibility. ADR-009 remains the evidence journal boundary. ADR-010 is implemented only for qualitative fixture evidence, and ADR-012 uses curated deterministic structured claims. The new event slice has no durable graph, external interpreter or publication contract. [Implemented design](../lld/event-interpretation.md).

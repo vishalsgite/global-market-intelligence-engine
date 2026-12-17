@@ -1,0 +1,246 @@
+package com.zerored.gmie.event;
+
+import com.zerored.gmie.evidence.Eligibility;
+import com.zerored.gmie.evidence.EvidenceValidator;
+import com.zerored.gmie.evidence.EvidenceValidator.QualifiedRevision;
+import com.zerored.gmie.evidence.MarketContext;
+import com.zerored.gmie.evidence.Observation;
+import com.zerored.gmie.evidence.Observation.RevisionRef;
+import com.zerored.gmie.evidence.Observation.Role;
+import com.zerored.gmie.evidence.RevisionRules;
+import com.zerored.gmie.policy.Entitlement;
+import com.zerored.gmie.policy.Entitlement.Destination;
+import com.zerored.gmie.policy.Entitlement.Operation;
+import com.zerored.gmie.source.SourceCatalog;
+import com.zerored.gmie.source.SourceCatalog.Category;
+import com.zerored.gmie.source.SourceCatalog.Dataset;
+import com.zerored.gmie.source.SourceCatalog.DatasetId;
+import com.zerored.gmie.source.SourceCatalog.Qualification;
+import com.zerored.gmie.source.SourceCatalog.Route;
+import com.zerored.gmie.storage.FixtureJournal;
+import com.zerored.gmie.storage.JournalRequest;
+import com.zerored.gmie.temporal.TemporalEvidence;
+import com.zerored.gmie.temporal.TemporalEvidence.Cut;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+
+/** Only controlled fixture inputs and live reads of the isolated fixture journal can supply event evidence. */
+public abstract sealed class EventEvidence permits EventEvidence.Memory, EventEvidence.Journal {
+    public enum Status {
+        AVAILABLE, WITHDRAWAL, MISSING, UNAUTHORIZED, TEMPORAL, STALE, SUPERSEDED, OTHER_EDITION, UNRESOLVED, INCOMPATIBLE
+    }
+
+    public record Key(DatasetId dataset, Category category) { }
+
+    public record Pointer(RevisionRef revision, Category category, Optional<Role> role) {
+        public Pointer {
+            Objects.requireNonNull(revision);
+            Objects.requireNonNull(category);
+            Objects.requireNonNull(role);
+            if (!revision.scope().dataset().provider().synthetic()) {
+                throw new IllegalArgumentException("Phase 4.2A requires synthetic evidence");
+            }
+        }
+
+        public Key key() { return new Key(revision.scope().dataset(), category); }
+    }
+
+    public record GrantWitness(Operation operation, String artifact, String grant, int revision, java.time.Instant expiresAt) { }
+
+    record Read(Status status, Optional<Observation> observation, List<GrantWitness> grants) {
+        static Read blocked(Status status) { return new Read(status, Optional.empty(), List.of()); }
+    }
+
+    final Dataset dataset;
+    final Category category;
+    final Entitlement rights;
+
+    private EventEvidence(Dataset dataset, Category category, Entitlement rights) {
+        if (!dataset.id().provider().synthetic() || dataset.route() != Route.IN_MEMORY
+                || dataset.qualification() != Qualification.QUALIFIED || !dataset.categories().contains(category)) {
+            throw new IllegalArgumentException("Event evidence requires a qualified synthetic dataset and category");
+        }
+        this.dataset = dataset;
+        this.category = category;
+        this.rights = Objects.requireNonNull(rights);
+    }
+
+    public final Key key() { return new Key(dataset.id(), category); }
+
+    abstract Read read(Pointer pointer, Cut cut);
+
+    final Entitlement.Scope scope(Operation operation) {
+        return new Entitlement.Scope(dataset.id(), dataset.route(), category.name(), Entitlement.Environment.SYNTHETIC,
+                Entitlement.Purpose.FIXTURE, Destination.IN_MEMORY, operation, dataset.entitlementReference());
+    }
+
+    final boolean permitted(Entitlement.Scope scope, Cut cut) {
+        var decision = rights.evaluate(Entitlement.Request.withoutRetention(scope));
+        return decision.allowed() && !cut.decisionAt().isAfter(decision.evaluatedAt());
+    }
+
+    final boolean derivationAllowed(Role role, Cut cut) {
+        var scope = scope(Operation.DERIVE);
+        return permitted(scope, cut) && (!dataset.definitionVersion().equals(MarketContext.NATIVE_SCHEMA)
+                || permitted(MarketContext.scope(scope, role), cut));
+    }
+
+    final boolean researchAllowed(Role role, Cut cut) {
+        var scope = scope(Operation.RESEARCH);
+        return permitted(scope, cut) && (!dataset.definitionVersion().equals(MarketContext.NATIVE_SCHEMA)
+                || permitted(MarketContext.scope(scope, role), cut));
+    }
+
+    final Read supported(Observation fact, Cut cut) {
+        var checks = new ArrayList<Entitlement.Scope>();
+        for (var operation : List.of(Operation.FINGERPRINT, Operation.RESEARCH, Operation.DERIVE)) {
+            var scope = scope(operation);
+            checks.add(scope);
+            if (operation != Operation.FINGERPRINT && dataset.definitionVersion().equals(MarketContext.NATIVE_SCHEMA)) {
+                checks.add(MarketContext.scope(scope, fact.role()));
+            }
+        }
+        var witnesses = new ArrayList<GrantWitness>();
+        for (var scope : checks) {
+            var decision = rights.evaluate(Entitlement.Request.withoutRetention(scope));
+            if (!decision.allowed() || cut.decisionAt().isAfter(decision.evaluatedAt())) {
+                return Read.blocked(Status.UNAUTHORIZED);
+            }
+            for (var grant : decision.evidence()) {
+                witnesses.add(new GrantWitness(scope.operation(), scope.artifactOrField(), grant.id(), grant.revision(), grant.expiresAt()));
+            }
+        }
+        var status = fact.claim().change() == Observation.Change.WITHDRAWAL ? Status.WITHDRAWAL : Status.AVAILABLE;
+        return new Read(status, Optional.of(fact), List.copyOf(witnesses));
+    }
+
+    public static final class Memory extends EventEvidence {
+        private final Eligibility eligibility;
+        private final List<Observation> observations;
+
+        /** Invented inputs only. Journal-derived facts must be resolved through Journal on every evaluation. */
+        public Memory(Dataset dataset, Category category, Entitlement rights, Map<Role, Eligibility.RolePolicy> roles,
+                List<Observation> observations) {
+            super(dataset, category, rights);
+            if (!SourceCatalog.eventMemoryDataset(dataset.id()) || observations.size() > RevisionRules.MAX_HISTORY
+                    || observations.stream().anyMatch(o ->
+                    !o.claim().revision().scope().dataset().equals(dataset.id()))) {
+                throw new IllegalArgumentException("Invalid synthetic evidence history scope or size");
+            }
+            this.eligibility = new Eligibility(rights, roles);
+            this.observations = List.copyOf(observations);
+        }
+
+        @Override Read read(Pointer pointer, Cut cut) {
+            if (!permitted(scope(Operation.RESEARCH), cut) || !permitted(scope(Operation.DERIVE), cut)) {
+                return Read.blocked(Status.UNAUTHORIZED);
+            }
+            var target = pointer.revision();
+            var validator = new EvidenceValidator(rights);
+            var history = new ArrayList<QualifiedRevision>();
+            for (var observation : observations) {
+                if (!observation.claim().revision().sameSubject(target)) {
+                    continue;
+                }
+                if (observation.category() != category) {
+                    return Read.blocked(Status.UNRESOLVED);
+                }
+                var qualified = validator.qualify(observation, dataset, scope(Operation.FINGERPRINT));
+                if (qualified.revision().isEmpty()) {
+                    return Read.blocked(qualified.permission().isPresent() ? Status.UNAUTHORIZED : Status.UNRESOLVED);
+                }
+                history.add(qualified.revision().orElseThrow());
+            }
+            Observation accepted = null;
+            boolean ambiguousDelivery = false;
+            Status rejected = Status.MISSING;
+            for (var candidate : history) {
+                var fact = candidate.observation();
+                if (!fact.claim().revision().equals(target)) {
+                    continue;
+                }
+                var role = pointer.role().orElse(fact.role());
+                if (!researchAllowed(role, cut) || !derivationAllowed(role, cut)) {
+                    return Read.blocked(Status.UNAUTHORIZED);
+                }
+                var peers = history.stream().filter(other -> !candidate.sameAssertion(other)).toList();
+                var decision = eligibility.evaluate(candidate, dataset, cut,
+                        Entitlement.Request.withoutRetention(scope(Operation.DERIVE)), peers, role);
+                if (decision.eligible() || verifiedWithdrawal(fact, decision)) {
+                    var projected = fact.role() == role ? fact : MarketContext.view(fact, role);
+                    if (accepted == null || availability(projected).isBefore(availability(accepted))) {
+                        accepted = projected;
+                        ambiguousDelivery = false;
+                    } else if (availability(projected).equals(availability(accepted)) && !projected.equals(accepted)) {
+                        ambiguousDelivery = true;
+                    }
+                } else {
+                    var status = status(decision);
+                    rejected = rejected == Status.MISSING || status == Status.UNRESOLVED ? status : rejected;
+                }
+            }
+            if (ambiguousDelivery) {
+                return Read.blocked(Status.UNRESOLVED);
+            }
+            return accepted == null ? Read.blocked(rejected) : supported(accepted, cut);
+        }
+
+        private static java.time.Instant availability(Observation fact) {
+            return fact.temporal().clocks().get(TemporalEvidence.Field.AVAILABILITY).bounds().orElseThrow().latest();
+        }
+    }
+
+    public static final class Journal extends EventEvidence {
+        private final FixtureJournal journal;
+        private final JournalRequest.Policy policy;
+
+        public Journal(FixtureJournal journal, JournalRequest.Policy policy) {
+            super(policy.dataset(), policy.category(), policy.rights());
+            this.journal = Objects.requireNonNull(journal);
+            this.policy = policy;
+        }
+
+        @Override Read read(Pointer pointer, Cut cut) {
+            if (!permitted(scope(Operation.DERIVE), cut)) {
+                return Read.blocked(Status.UNAUTHORIZED);
+            }
+            var view = journal.researchEvidenceAsOf(policy, new JournalRequest.AsOf(pointer.revision().logicalId(), cut),
+                    pointer.role());
+            if (view.observation().isEmpty()) {
+                return Read.blocked(switch (view.status()) {
+                    case NOT_FOUND -> Status.MISSING;
+                    case UNAUTHORIZED -> Status.UNAUTHORIZED;
+                    default -> view.decision().map(EventEvidence::status).orElse(Status.UNRESOLVED);
+                });
+            }
+            var fact = view.observation().orElseThrow();
+            if (!fact.claim().revision().equals(pointer.revision())) {
+                return Read.blocked(fact.claim().predecessor().filter(pointer.revision()::equals).isPresent()
+                        ? Status.SUPERSEDED : Status.OTHER_EDITION);
+            }
+            return supported(fact, cut);
+        }
+    }
+
+    private static boolean verifiedWithdrawal(Observation fact, Eligibility.Decision decision) {
+        return fact.claim().change() == Observation.Change.WITHDRAWAL && decision.reason() == Eligibility.Reason.REVISION
+                && decision.revision().filter(status -> status == RevisionRules.Status.WITHDRAWN).isPresent();
+    }
+
+    private static Status status(Eligibility.Decision decision) {
+        return switch (decision.reason()) {
+            case ENTITLEMENT_DENIED -> Status.UNAUTHORIZED;
+            case TEMPORAL, SCHEDULE_ONLY, FUTURE_CUTOFF -> Status.TEMPORAL;
+            case STALE -> Status.STALE;
+            case SCOPE_MISMATCH, SOURCE_NOT_QUALIFIED, POLICY_MISSING, UNSUPPORTED_OPERATION -> Status.INCOMPATIBLE;
+            case REVISION -> decision.revision().filter(r -> r == RevisionRules.Status.SUPERSEDED
+                    || r == RevisionRules.Status.WITHDRAWN).isPresent() ? Status.SUPERSEDED
+                        : decision.revision().filter(r -> r == RevisionRules.Status.REPEATED_PUBLICATION).isPresent()
+                            ? Status.OTHER_EDITION : Status.UNRESOLVED;
+            default -> Status.UNRESOLVED;
+        };
+    }
+}

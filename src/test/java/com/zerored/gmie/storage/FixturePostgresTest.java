@@ -10,6 +10,11 @@ import com.zerored.gmie.evidence.MarketContext;
 import com.zerored.gmie.evidence.Observation;
 import com.zerored.gmie.evidence.ObservationIdentity;
 import com.zerored.gmie.evidence.RevisionRules;
+import com.zerored.gmie.config.GmieProperties;
+import com.zerored.gmie.event.EventEngine;
+import com.zerored.gmie.event.EventEvidence;
+import com.zerored.gmie.event.EventModel;
+import com.zerored.gmie.event.EventTaxonomy;
 import com.zerored.gmie.policy.Entitlement;
 import com.zerored.gmie.policy.Entitlement.Destination;
 import com.zerored.gmie.policy.Entitlement.Operation;
@@ -1062,6 +1067,99 @@ class FixturePostgresTest {
                 .normalized().orElseThrow().observation();
     }
 
+    @Test
+    void eventResearchRechecksJournalAuthorityVisibilityRetentionAndWithdrawal() throws Exception {
+        var fixture = new Fixture("event-research-boundary");
+        var original = fixture.original("output-release");
+        var category = original.category();
+        var policy = fixture.policy();
+        assertEquals(QUALIFIED, fixture.journal.append(policy, original).outcome());
+        var early = fixture.advance();
+        var correction = fixture.revision(original, "corrected", Observation.Change.CORRECTION, original.claim().revision());
+        assertEquals(CORRECTION, fixture.journal.append(policy, correction).outcome());
+        var afterCorrection = fixture.advance();
+        var withdrawal = fixture.revision(original, "withdrawn", Observation.Change.WITHDRAWAL, correction.claim().revision());
+        assertEquals(WITHDRAWAL, fixture.journal.append(policy, withdrawal).outcome());
+        var afterWithdrawal = fixture.advance();
+        var restarted = new FixtureJournal(FixtureDatabase.activate(configuration), fixture.clock);
+        var coordinates = new EventModel.Coordinates("invented-issuer", "fixture-region", "output",
+                EventTaxonomy.Kind.OTHER_INDIAN_RELEASE, "release", "default", Optional.empty());
+        var value = (Observation.EconomicValue) original.value().orElseThrow();
+        var definition = new EventModel.Definition(coordinates, EventTaxonomy.Field.OUTPUT, "production",
+                EventTaxonomy.Stage.CONFIRMED, Optional.of(new EventModel.Measurement(value.series(), Optional.of(value.period()),
+                "fixture-region", "fixture-series", Optional.empty(), value.unit())), Optional.empty(),
+                EventModel.Scope.INDIA_WIDE, Optional.empty(), List.of());
+        var definitions = Map.of(original.claim().revision(), definition, correction.claim().revision(), definition,
+                withdrawal.claim().revision(), definition);
+        var authority = new EventModel.Authority(fixture.dataset, coordinates.issuer(), coordinates.jurisdiction(),
+                coordinates.kind(), definition.field(), Optional.of(value.series()));
+        var config = new EventModel.Policy("journal-event-policy", 8, definitions, Map.of(), Set.of(authority), Set.of(), List.of(), List.of());
+        var engine = new EventEngine(eventSettings(), config, List.of(new EventEvidence.Journal(restarted, policy)));
+        var refs = List.of(original, correction, withdrawal).stream()
+                .map(fact -> new EventEvidence.Pointer(fact.claim().revision(), category, Optional.empty())).toList();
+        var first = engine.evaluate(eventRequest(fixture, original, early, refs)).events().getFirst();
+        var corrected = engine.evaluate(eventRequest(fixture, original, afterCorrection, refs)).events().getFirst();
+        var withdrawn = engine.evaluate(eventRequest(fixture, original, afterWithdrawal, refs)).events().getFirst();
+        assertEquals(first.id(), corrected.id());
+        assertNotEquals(first.revision(), corrected.revision());
+        assertEquals(List.of(original.claim().revision()), corrected.lifecycle().nativePredecessors());
+        assertEquals(EventModel.EvidenceState.WITHDRAWN, withdrawn.lifecycle().evidence());
+        assertEquals(List.of(correction.claim().revision()), withdrawn.lifecycle().nativePredecessors());
+        assertTrue(restarted.asOf(policy, fixture.query(original, afterWithdrawal)).observation().isEmpty());
+
+        var denied = new EventEngine(eventSettings(), config, List.of(new EventEvidence.Journal(restarted, fixture.policy(Operation.DERIVE))));
+        assertTrue(denied.evaluate(eventRequest(fixture, original, early, refs)).withheld().stream()
+                .allMatch(gap -> gap.status() == EventEvidence.Status.UNAUTHORIZED));
+        assertThrows(IllegalArgumentException.class, () -> new EventEvidence.Memory(policy.dataset(), category, policy.rights(),
+                policy.temporalPolicies(), List.of(original)));
+        reviewExpire("evidence", fixture.dataset.name(), "0");
+        assertTrue(engine.evaluate(eventRequest(fixture, original, early, refs)).events().isEmpty());
+        assertEquals(3, restarted.purgeExpired(256));
+        assertTrue(engine.evaluate(eventRequest(fixture, original, early, refs)).events().isEmpty());
+        assertEquals(WITHHELD, restarted.append(policy, original).outcome());
+    }
+
+    @Test
+    void nativeV2EventJournalResearchDoesNotOpenTheOutbox() {
+        var fixture = new Fixture("event-native-market-v2");
+        var at = fixture.clock.instant();
+        var candles = crossSessionCandles(fixture, at);
+        var original = candles.original();
+        var policy = candles.policy();
+        assertEquals(QUALIFIED, fixture.journal.append(policy, original).outcome());
+        var before = fixture.advance();
+        fixture.clock.move(at.plusSeconds(11));
+        assertEquals(CORRECTION, fixture.journal.append(policy, candles.correction()).outcome());
+        var after = fixture.advance();
+        var value = (Observation.MarketValue) original.value().orElseThrow();
+        var coordinates = new EventModel.Coordinates("invented-venue", "fixture-region", "global-index",
+                EventTaxonomy.Kind.GLOBAL_OBSERVATION, "bar", "native", Optional.empty());
+        var definition = new EventModel.Definition(coordinates, EventTaxonomy.Field.EQUITY, "close",
+                EventTaxonomy.Stage.ANNOUNCED, Optional.of(new EventModel.Measurement(value.instrument(), Optional.empty(),
+                "fixture-region", "cash-index", Optional.empty(), value.unit())), Optional.empty(), EventModel.Scope.GLOBAL,
+                Optional.empty(), List.of());
+        var config = new EventModel.Policy("native-event-research", 8,
+                Map.of(original.claim().revision(), definition, candles.correction().claim().revision(), definition),
+                Map.of(), Set.of(), Set.of(), List.of(), List.of());
+        var newJournal = new FixtureJournal(FixtureDatabase.activate(configuration), fixture.clock);
+        var engine = new EventEngine(eventSettings(), config, List.of(new EventEvidence.Journal(newJournal, policy)));
+        var live = new EventEvidence.Pointer(original.claim().revision(), Category.MARKET, Optional.of(Observation.Role.CURRENT_MARKET));
+        var overnight = new EventEvidence.Pointer(candles.correction().claim().revision(), Category.MARKET, Optional.of(Observation.Role.OVERNIGHT));
+        var first = engine.evaluate(eventRequest(fixture, original, before, List.of(live, overnight))).events().getFirst();
+        var second = engine.evaluate(eventRequest(fixture, original, after, List.of(live, overnight))).events().getFirst();
+        assertEquals(first.id(), second.id());
+        assertEquals(List.of(original.claim().revision()), second.lifecycle().nativePredecessors());
+        assertTrue(newJournal.outbox().prepare(policy, fixture.query(original, after), UUID.randomUUID()).isEmpty());
+    }
+
+    private static GmieProperties eventSettings() {
+        return new GmieProperties(GmieProperties.Underlying.NIFTY, Set.of(), List.of(1), Set.of(), null, null);
+    }
+
+    private static EventModel.Request eventRequest(Fixture fixture, Observation reference, Instant cutoff, List<EventEvidence.Pointer> refs) {
+        return new EventModel.Request(fixture.query(reference, cutoff).cut(), Optional.empty(), new EventModel.Forecast(1), refs);
+    }
+
     private static FixtureDatabase.Settings settings(int port, UUID marker, Duration retention) {
         return new FixtureDatabase.Settings(true, port, marker, configuration.migrationPassword(),
                 configuration.runtimePassword(), 32, 5000, retention, 3);
@@ -1132,7 +1230,7 @@ class FixturePostgresTest {
             var grants = new ArrayList<Entitlement.Grant>();
             for (var entitlement : List.of(Map.entry(Operation.AUTO_ACQUIRE, Destination.IN_MEMORY),
                     Map.entry(Operation.FINGERPRINT, Destination.IN_MEMORY), Map.entry(Operation.RESEARCH, Destination.IN_MEMORY),
-                    Map.entry(Operation.NORMALIZED_RETENTION, Destination.FIXTURE_STORAGE),
+                    Map.entry(Operation.DERIVE, Destination.IN_MEMORY), Map.entry(Operation.NORMALIZED_RETENTION, Destination.FIXTURE_STORAGE),
                     Map.entry(Operation.HISTORICAL_RETENTION, Destination.FIXTURE_STORAGE),
                     Map.entry(Operation.RESEARCH, Destination.FIXTURE_STORAGE),
                     Map.entry(Operation.INTERNAL_PUBLISH, Destination.FIXTURE_STORAGE))) {
@@ -1148,18 +1246,19 @@ class FixturePostgresTest {
                         created.minusSeconds(600), created.minusSeconds(600), created.plus(Duration.ofHours(1)), TRUST,
                         retention ? List.of(new Entitlement.MaximumRetention(RETENTION)) : List.of()));
             }
-            if (category == Category.MARKET && dataset.name().endsWith("-v2") && excluded != Operation.RESEARCH) {
-                var base = new Entitlement.Scope(dataset, Route.IN_MEMORY, category.name(),
-                        Entitlement.Environment.SYNTHETIC, Entitlement.Purpose.FIXTURE, Destination.IN_MEMORY,
-                        Operation.RESEARCH, "invented-grant");
-                for (var role : List.of(Observation.Role.CURRENT_MARKET, Observation.Role.OVERNIGHT,
-                        Observation.Role.LAST_VERIFIED_CLOSE, Observation.Role.HISTORICAL_RESEARCH)) {
-                    if (role == excludedRole) {
-                        continue;
+            if (category == Category.MARKET && dataset.name().endsWith("-v2")) {
+                for (var operation : List.of(Operation.RESEARCH, Operation.DERIVE)) {
+                    if (operation == excluded) continue;
+                    var base = new Entitlement.Scope(dataset, Route.IN_MEMORY, category.name(),
+                            Entitlement.Environment.SYNTHETIC, Entitlement.Purpose.FIXTURE, Destination.IN_MEMORY,
+                            operation, "invented-grant");
+                    for (var role : List.of(Observation.Role.CURRENT_MARKET, Observation.Role.OVERNIGHT,
+                            Observation.Role.LAST_VERIFIED_CLOSE, Observation.Role.HISTORICAL_RESEARCH)) {
+                        if (role == excludedRole) continue;
+                        grants.add(new Entitlement.Grant("fixture-role-" + role.name() + "-" + operation.name(), 1,
+                                MarketContext.scope(base, role), Entitlement.Effect.ALLOW, created.minusSeconds(600),
+                                created.minusSeconds(600), created.plus(Duration.ofHours(1)), TRUST, List.of()));
                     }
-                    grants.add(new Entitlement.Grant("fixture-role-" + role.name(), 1, MarketContext.scope(base, role),
-                            Entitlement.Effect.ALLOW, created.minusSeconds(600), created.minusSeconds(600),
-                            created.plus(Duration.ofHours(1)), TRUST, List.of()));
                 }
             }
             var definition = new Dataset(dataset, Route.IN_MEMORY, Set.of(Capability.SNAPSHOT),
