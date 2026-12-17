@@ -86,4 +86,8 @@ The remediation under **GMIE-4.2C-IR-001** is subject to independent re-review. 
 
 Entry acceptance **GMIE-4.2C-R.1-IR-001** applies to `192e95be851e5d87f8597dff617dcdcd1649a825`. Phase 4.2C.1 implements reference qualification, exact aliases, sector/relationship association and the independent target gate in fixtures. [Execution ledger](../status/phase-4.2c.1.md). Phase 4.2C.1-R.1 remediates the temporal ambiguity finding under **GMIE-4.2C.1-IR-001**. Independent acceptance **GMIE-4.2C.1-R.1-IR-001** applies to `cb6661dfd620a1910d91d4267bfa762745ba0640`. [Remediation ledger](../status/phase-4.2c.1-r.1.md).
 
-The combined synthetic 4.2C.2 and 4.2C.3 implementation provides news evidence, interpretation and coverage. The source-route matrix records actual access and rights blockers. This combined phase awaits independent acceptance. Phase 4.2C.4 requires that acceptance and separate owner authorization. [Execution and route qualification](../status/phase-4.2c.2-4.2c.3.md).
+The combined synthetic 4.2C.2 and 4.2C.3 implementation provides news evidence, interpretation and coverage. **GMIE-4.2C.2-4.2C.3-R.1-IR-001** accepted `68d1f46e2bcf893c198d7ec74475023ef2ccdcb6` for this bounded scope. The source-route matrix records actual access and rights blockers. [Execution and route qualification](../status/phase-4.2c.2-4.2c.3.md).
+
+## Phase 4.2C.4 synthetic consumer exchange
+
+The fixture exchange supports bounded as-of company and sector requests, minimized evidence, typed coverage, lifecycle and scoped context references. It awaits independent review. Real downstream access, historical feature reconstruction and horizon-specific impact research require their respective approval and evidence gates. [Execution ledger](../status/phase-4.2c.4.md).

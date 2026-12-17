@@ -14,6 +14,11 @@ import com.zerored.gmie.config.GmieProperties;
 import com.zerored.gmie.constituent.ConstituentAuthority;
 import com.zerored.gmie.constituent.ConstituentPlan;
 import com.zerored.gmie.constituent.ConstituentPlanner;
+import com.zerored.gmie.ConsumerTestAuthorization;
+import com.zerored.gmie.consumer.ConsumerContract;
+import com.zerored.gmie.consumer.ConsumerExchange;
+import com.zerored.gmie.consumer.ConsumerFixture;
+import com.zerored.gmie.consumer.ConsumerPolicy;
 import com.zerored.gmie.context.ContextModel;
 import com.zerored.gmie.context.DomesticAuthority;
 import com.zerored.gmie.event.EventEngine;
@@ -523,6 +528,9 @@ class FixturePostgresTest {
         assertAll(
                 () -> assertEquals(0, expected.compareTo(reviewDeadline("evidence", fixture.dataset.name()))),
                 () -> assertEquals(0, expected.compareTo(reviewDeadline("checkpoint", fixture.dataset.name()))));
+        // Hand these short-lived rows to the existing after-test purge before another test can count them.
+        reviewExpire("evidence", fixture.dataset.name(), "0");
+        reviewExpire("checkpoint", fixture.dataset.name(), "0");
     }
 
     @Test
@@ -653,6 +661,7 @@ class FixturePostgresTest {
         fixture.clock.move(cutoff.plusSeconds(601));
         assertFalse(fixture.journal.append(rights, value).resolved());
         assertEquals(stored, reviewDeadline("evidence", fixture.dataset.name()));
+        reviewExpire("evidence", fixture.dataset.name(), "0");
     }
 
     @Test
@@ -1674,6 +1683,71 @@ class FixturePostgresTest {
 
     private record NewsEdition(NewsModel.Delivery delivery, Observation marker) { }
 
+    @Test
+    void consumerExchangeExcludesLaterCommitAndReproducesExactRevisionsAfterReopen() {
+        var news = new NewsFixture("consumer-history");
+        var fixture = news.fixture;
+        var start = fixture.created;
+        var first = news.edition("original", Observation.Change.ORIGINAL, null, "Aurora reported higher profit.", 12);
+        var correction = news.edition("corrected", Observation.Change.CORRECTION, first, "Aurora reported lower profit.", 21);
+        var withdrawal = news.edition("withdrawn", Observation.Change.WITHDRAWAL, correction, "", 56);
+        fixture.clock.move(start.plusSeconds(18));
+        assertEquals(QUALIFIED, fixture.journal.append(news.policy, first.marker()).outcome());
+        fixture.clock.move(start.plusSeconds(40));
+        assertEquals(CORRECTION, fixture.journal.append(news.policy, correction.marker()).outcome());
+        fixture.clock.move(start.plusSeconds(61));
+        assertEquals(WITHDRAWAL, fixture.journal.append(news.policy, withdrawal.marker()).outcome());
+        fixture.clock.move(start.plusSeconds(85));
+        var historical = news.consumerRequest(30, null);
+        var latest = news.consumerRequest(51, 30L);
+        var withdrawn = news.consumerRequest(75, 51L);
+        var exchange = news.consumer(fixture.journal, true, first, correction, withdrawal);
+        var original = exchange.retrieve(historical).items().getFirst().events().getFirst();
+        assertEquals(Optional.of(FinancialTextInterpreter.Sentiment.POSITIVE), original.sentiment());
+        assertEquals(Optional.of(start.plusSeconds(18)), original.editions().getFirst().journalVisible());
+        var amendment = exchange.retrieve(latest).items().getFirst().events().getFirst();
+        assertEquals(ConsumerContract.EventState.CORRECTION, amendment.state());
+        assertEquals(original.economicId(), amendment.economicId());
+        assertEquals(original.newsAssessmentId(), amendment.previousNewsAssessmentId());
+        assertEquals(Optional.of(original.editions().getFirst().edition()), amendment.editions().getFirst().predecessor());
+        assertEquals(Optional.of(start.plusSeconds(40)), amendment.editions().getFirst().journalVisible());
+        var withdrawalResult = exchange.retrieve(withdrawn).items().getFirst().events().getFirst();
+        assertEquals(ConsumerContract.EventState.WITHDRAWAL, withdrawalResult.state());
+        assertTrue(withdrawalResult.sentiment().isEmpty());
+
+        var reopened = new FixtureJournal(FixtureDatabase.activate(configuration), fixture.clock);
+        var rebuilt = news.consumer(reopened, true, first, correction, withdrawal);
+        assertEquals(exchange.retrieve(historical), rebuilt.retrieve(historical));
+        assertEquals(exchange.retrieve(latest), rebuilt.retrieve(latest));
+        assertEquals(exchange.retrieve(withdrawn), rebuilt.retrieve(withdrawn));
+        assertTrue(reopened.outbox().prepare(news.policy, fixture.query(first.marker(), start.plusSeconds(30)), UUID.randomUUID()).isEmpty());
+    }
+
+    @Test
+    void consumerExchangeRechecksIndependentRightsAndCannotReplayExpiredEvidence() throws Exception {
+        var news = new NewsFixture("consumer-retention");
+        var fixture = news.fixture;
+        var start = fixture.created;
+        var story = news.edition("original", Observation.Change.ORIGINAL, null, "Aurora reported higher profit.", -5);
+        fixture.clock.move(start.plusSeconds(20));
+        assertEquals(QUALIFIED, fixture.journal.append(news.policy, story.marker()).outcome());
+        fixture.clock.move(start.plusSeconds(36));
+        var request = news.consumerRequest(30, null);
+        var exchange = news.consumer(fixture.journal, true, story);
+        assertFalse(exchange.retrieve(request).items().getFirst().events().isEmpty());
+        assertEquals(ConsumerContract.ResponseState.AUTHORIZATION_DENIED,
+                news.consumer(fixture.journal, false, story).retrieve(request).state());
+
+        reviewExpire("evidence", fixture.dataset.name(), "0");
+        var expired = exchange.retrieve(request).items().getFirst();
+        assertEquals(ConsumerContract.State.HISTORICAL_EVIDENCE_UNAVAILABLE, expired.state());
+        assertTrue(expired.events().isEmpty());
+        var reopened = new FixtureJournal(FixtureDatabase.activate(configuration), fixture.clock);
+        assertEquals(1, reopened.purgeExpired(256));
+        assertEquals(WITHHELD, reopened.append(news.policy, story.marker()).outcome());
+        assertTrue(news.consumer(reopened, true, story).retrieve(request).items().getFirst().events().isEmpty());
+    }
+
     private static final class NewsFixture {
         final Fixture fixture;
         final Policy policy;
@@ -1681,6 +1755,9 @@ class FixturePostgresTest {
         final NewsPlanning.CompanyWatch watch = new NewsPlanning.CompanyWatch(new NewsPlanning.CompanyTarget(company), Optional.empty());
         final NewsEvidence.StoryId story = new NewsEvidence.StoryId("invented-wire", "invented-story");
         final ConstituentPlanner planner;
+        final Fixture authority;
+        final Policy authorityPolicy;
+        final ConstituentAuthority.Registry authorityRegistry;
         final boolean expireText;
 
         NewsFixture(String name) {
@@ -1693,9 +1770,9 @@ class FixturePostgresTest {
             policy = new Policy(source, Category.PUBLICATION, base.rights(),
                     Map.of(Observation.Role.PUBLICATION_REFERENCE, new Eligibility.RolePolicy(Duration.ZERO, Optional.empty())));
             var start = fixture.created;
-            var authority = new Fixture("news-pg-authority-" + name);
+            authority = new Fixture("news-pg-authority-" + name);
             authority.clock.move(start.minusSeconds(4));
-            var authorityPolicy = constituentPolicy(authority, null);
+            authorityPolicy = constituentPolicy(authority, null);
             var window = new Window(start.minusSeconds(60), start.plusSeconds(180));
             var legal = new ConstituentAuthority.Entity(company, ConstituentAuthority.EntityKind.LEGAL_COMPANY, window, List.of());
             var alias = new ConstituentAuthority.Alias("aurora", company, ConstituentAuthority.AliasKind.OFFICIAL_NAME, "Aurora", Optional.empty(), window);
@@ -1709,8 +1786,8 @@ class FixturePostgresTest {
                 streams.add(new ConstituentAuthority.Stream(item.kind(), item.subject(), List.of(constituentEdition(marker, item))));
             }
             authority.clock.move(start.plusSeconds(100));
-            planner = new ConstituentPlanner(eventSettings(), new ConstituentAuthority.Registry("invented-news-authority", authority.dataset, streams),
-                    Optional.of(new EventEvidence.Journal(authority.journal, authorityPolicy)));
+            authorityRegistry = new ConstituentAuthority.Registry("invented-news-authority", authority.dataset, streams);
+            planner = new ConstituentPlanner(eventSettings(), authorityRegistry, Optional.of(new EventEvidence.Journal(authority.journal, authorityPolicy)));
         }
 
         NewsEdition edition(String id, Observation.Change change, NewsEdition prior, String headline, long declared) {
@@ -1779,12 +1856,42 @@ class FixturePostgresTest {
                     java.util.Arrays.stream(editions).map(NewsEdition::delivery).toList(), Set.of(), List.of());
         }
 
+        ConsumerContract.Request consumerRequest(long seconds, Long comparison) {
+            var start = fixture.created;
+            return new ConsumerContract.Request(ConsumerContract.VERSION, "invented-consumer-policy", "invented-attempt",
+                    ConsumerContract.Role.CONSTITUENT_ENGINE, ConsumerContract.Purpose.HISTORICAL_FEATURE_RESEARCH, ConstituentAuthority.INDEX,
+                    List.of(new ConsumerContract.Selection(watch.target(), Optional.empty())), cut(seconds),
+                    new ConstituentPlan.EventSpan(start.minusSeconds(20), start.plusSeconds(8)), Optional.ofNullable(comparison).map(this::cut),
+                    new EventModel.Forecast(1), Set.of(ConsumerContract.Category.COMPANY_NEWS), ConsumerContract.CoverageRequirement.BEST_EFFORT,
+                    Optional.empty());
+        }
+
+        ConsumerExchange consumer(FixtureJournal journal, boolean permitted, NewsEdition... editions) {
+            var key = ConsumerPolicy.Binding.forDataset(policy.dataset());
+            var authorityBinding = ConsumerPolicy.Binding.forDataset(authorityPolicy.dataset());
+            var exchangePolicy = new ConsumerPolicy("invented-consumer-policy", "invented-pg-consumer", key,
+                    Map.of(key.dataset(), key, authorityBinding.dataset(), authorityBinding), Map.of(), 2);
+            var rights = ConsumerTestAuthorization.rights(exchangePolicy, fixture.clock, fixture.created.minusSeconds(120),
+                    fixture.created.plusSeconds(900), List.of(watch.target()), ignored -> permitted);
+            var deliveries = java.util.Arrays.stream(editions).map(NewsEdition::delivery).toList();
+            var config = new ConsumerFixture(deliveries, deliveries.stream().map(NewsModel.Delivery::scope).collect(java.util.stream.Collectors.toSet()),
+                    List.of(), List.of(new EventEvidence.Journal(journal, policy)), Optional.empty(), List.of());
+            var revalidatedAuthority = new ConstituentPlanner(eventSettings(), authorityRegistry,
+                    Optional.of(new EventEvidence.Journal(journal == fixture.journal ? authority.journal
+                            : new FixtureJournal(FixtureDatabase.activate(configuration), authority.clock), authorityPolicy)));
+            return new ConsumerExchange(eventSettings(), exchangePolicy, config, revalidatedAuthority, engine(journal, null, revalidatedAuthority), rights);
+        }
+
         NewsEngine engine(FixtureJournal journal, String deniedField) {
+            return engine(journal, deniedField, planner);
+        }
+
+        private NewsEngine engine(FixtureJournal journal, String deniedField, ConstituentPlanner referencePlanner) {
             var route = new NewsPlanning.RoutePolicy(policy.dataset(), "invented-news-route", Set.of(NewsPlanning.ScopeKind.COMPANY),
                     Set.of(NewsEvidence.Geography.DOMESTIC), Set.of("en"), Set.of(NewsEvidence.TextField.HEADLINE), 2, 16,
                     Duration.ofSeconds(40), Duration.ofMinutes(3), Set.of("invented-event-issuer"), Set.of());
             return new NewsEngine(eventSettings(), new NewsModel.Policy("invented-news-policy",
-                    Stamp.exact(fixture.created.minusSeconds(20), Origin.SYNTHETIC, "invented-model"), 16), planner, List.of(route),
+                    Stamp.exact(fixture.created.minusSeconds(20), Origin.SYNTHETIC, "invented-model"), 16), referencePlanner, List.of(route),
                     List.of(new EventEvidence.Journal(journal, policy)), permissions(deniedField),
                     new FinancialTextInterpreter.FixtureEnglish(Set.of(FinancialTextInterpreter.Component.values())), Optional.empty());
         }

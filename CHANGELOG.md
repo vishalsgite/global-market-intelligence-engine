@@ -2,6 +2,8 @@
 
 ## 0.1.0-SNAPSHOT
 
+- Added the Phase 4.2C.4 in-process synthetic constituent intelligence exchange. Bounded company and sector retrieval preserves as-of authority, separate access and derivation grants, exact edition lineage, explicit corrections and withdrawals, scoped coverage and optional authorized context.
+
 - Established the GMIE Phase 4.0A application, local Kafka/PostgreSQL infrastructure, shared-platform profile and baseline verification.
 - Recorded requirements, architecture, provider documentation, temporal semantics, research methodology, integration proposals and implementation gates.
 

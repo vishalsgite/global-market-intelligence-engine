@@ -98,3 +98,7 @@ All four **GMIE-4.2C.1-IR-001** assertions failed on the reviewed production bas
 ## Combined Phase 4.2C.2 and 4.2C.3 news and sentiment
 
 The offline focused suite passed 157 tests. Full isolated verification passed 362 cases with zero failures, errors or skips, including 51 PostgreSQL tests and all 327 baseline cases. Added 32 offline cases and three actual PostgreSQL cases. The [45-scenario ledger](../status/phase-4.2c.2-4.2c.3.md#executed-scenario-ledger) records source-scope qualification, raw-text interpretation, revision and monitoring reconstruction, text-rights and retention denial, replay-floor and outbox restrictions, and fixture cleanup.
+
+## Phase 4.2C.4 constituent intelligence exchange
+
+Full offline Maven verification passed 395 tests, including 56 actual PostgreSQL cases and all 377 baseline tests. The 18 added cases comprise 16 focused consumer cases and two PostgreSQL cases. There were zero failures, errors or skips on the final run. The first run identified a shared fixture purge-count interference. Per-test short-retention cleanup resolved it with original assertions preserved. The [30-scenario ledger](../status/phase-4.2c.4.md) records commands, authority and lifecycle checks, visibility and replay, migration parity and Docker isolation.

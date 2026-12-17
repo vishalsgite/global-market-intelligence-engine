@@ -49,20 +49,20 @@ import org.junit.jupiter.params.provider.EnumSource;
 
 /** All named entities, text, publications, policies and sessions are invented. */
 class NewsEngineTest {
-    private static final CompanyId A = new CompanyId("invented-aurora");
+    static final CompanyId A = new CompanyId("invented-aurora");
     private static final CompanyId B = new CompanyId("invented-boreal");
     private static final CompanyId SUPPLIER = new CompanyId("invented-terra");
-    private static final CompanyTarget A_TARGET = new CompanyTarget(A);
-    private static final CompanyWatch A_WATCH = new CompanyWatch(A_TARGET, Optional.empty());
-    private static final CompanyWatch B_WATCH = new CompanyWatch(new CompanyTarget(B), Optional.empty());
-    private static final CompanyWatch SUPPLIER_WATCH = new CompanyWatch(new CompanyTarget(SUPPLIER), Optional.empty());
-    private static final RelationshipWatch SUPPLY_WATCH = new RelationshipWatch("Terra", A_TARGET);
-    private static final SectorWatch ENERGY = new SectorWatch(new SectorTarget("fixture", "v1", new Taxon("energy", Optional.empty())), A);
-    private static final Dataset NEWS = dataset("event-memory-news", SourceCatalog.NEWS_FIXTURE_SCHEMA);
-    private static final Dataset AUTHORITY = dataset("event-memory-news-authority", SourceCatalog.CONSTITUENT_FIXTURE_SCHEMA);
-    private static final GmieProperties SETTINGS = new GmieProperties(GmieProperties.Underlying.NIFTY, Set.of(), List.of(1, 5, 25),
+    static final CompanyTarget A_TARGET = new CompanyTarget(A);
+    static final CompanyWatch A_WATCH = new CompanyWatch(A_TARGET, Optional.empty());
+    static final CompanyWatch B_WATCH = new CompanyWatch(new CompanyTarget(B), Optional.empty());
+    static final CompanyWatch SUPPLIER_WATCH = new CompanyWatch(new CompanyTarget(SUPPLIER), Optional.empty());
+    static final RelationshipWatch SUPPLY_WATCH = new RelationshipWatch("Terra", A_TARGET);
+    static final SectorWatch ENERGY = new SectorWatch(new SectorTarget("fixture", "v1", new Taxon("energy", Optional.empty())), A);
+    static final Dataset NEWS = dataset("event-memory-news", SourceCatalog.NEWS_FIXTURE_SCHEMA);
+    static final Dataset AUTHORITY = dataset("event-memory-news-authority", SourceCatalog.CONSTITUENT_FIXTURE_SCHEMA);
+    static final GmieProperties SETTINGS = new GmieProperties(GmieProperties.Underlying.NIFTY, Set.of(), List.of(1, 5, 25),
             Set.of(GmieProperties.ResearchWindow.ONE_TRADING_DAY), null, null);
-    private static final Window COVERED = new Window(at(-1800), at(1200));
+    static final Window COVERED = new Window(at(-1800), at(1200));
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
@@ -595,16 +595,16 @@ class NewsEngineTest {
         return new EventModel.IdentityProof(coordinates, "fixture-event-link", stamp(at(known)));
     }
 
-    private static Dataset dataset(String name, String schema) {
+    static Dataset dataset(String name, String schema) {
         return new Dataset(new DatasetId(PROVIDER, name), Route.IN_MEMORY, CAPABILITIES, Set.of(Category.PUBLICATION),
                 Qualification.QUALIFIED, schema, AGREEMENT);
     }
 
-    private static Instant at(long seconds) { return START.plusSeconds(seconds); }
+    static Instant at(long seconds) { return START.plusSeconds(seconds); }
 
     private record AuthorityFact(Definition definition, Observation fact) { }
 
-    private static final class Fixture {
+    static final class Fixture {
         final List<Observation> news = new ArrayList<>();
         final List<AuthorityFact> authority = new ArrayList<>();
         final RevisionRef sectorRevision;
@@ -754,7 +754,7 @@ class NewsEngineTest {
         }
     }
 
-    private static Observation fact(Dataset source, RevisionRef ref, Change change, RevisionRef prior, Optional<Observation.Value> value,
+    static Observation fact(Dataset source, RevisionRef ref, Change change, RevisionRef prior, Optional<Observation.Value> value,
             String document, long known) {
         var temporal = clocks(at(known));
         if (prior != null) temporal = clock(temporal, Field.SOURCE_REVISION, stamp(at(known - 4)));
@@ -766,7 +766,7 @@ class NewsEngineTest {
 
     private static EventEvidence.Pointer pointer(RevisionRef ref) { return new EventEvidence.Pointer(ref, Category.PUBLICATION, Optional.empty()); }
 
-    private static Entitlement rights(Dataset source, String excluded) {
+    static Entitlement rights(Dataset source, String excluded) {
         var grants = new ArrayList<Entitlement.Grant>();
         for (var field : List.of("PUBLICATION", "news-metadata", "news-interpretation", "news-headline", "news-body")) {
             for (var operation : List.of(Operation.RESEARCH, Operation.DERIVE, Operation.FINGERPRINT, Operation.AUTO_ACQUIRE)) {
