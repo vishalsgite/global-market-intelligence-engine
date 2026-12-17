@@ -78,3 +78,7 @@ Entry acceptance **GMIE-4.2A-R.1-IR-001** identified `b83cb1f61bd181aa47b72f7e31
 ## Phase 4.2B-R.1 release-clock and native-series remediation
 
 The three **GMIE-4.2B-IR-001** reproductions failed on `c022208070da95ced5457c33c06fa86dd60bad35` and passed unchanged after remediation. All 265 tests passed, including 39 actual PostgreSQL integrations, with zero failures, errors or skips. The [38-scenario remediation ledger](../status/phase-4.2b-r.1.md) records commands, fixture cleanup, edition-clock and native-series cases, and unchanged migration and governance boundaries.
+
+## Phase 4.2C context and cross-session alignment
+
+Entry reference **GMIE-4.2B-R.1-IR-001** applies to `93629e8bc3e3296a0758044f003aff0a00124eef`. The focused offline suite passed 89 tests. Full isolated PostgreSQL verification passed 284 tests, including 41 PostgreSQL cases, with zero failures, errors or skips. All 265 baseline tests ran. [Executed 50-scenario ledger and fixture cleanup](../status/phase-4.2c.md).

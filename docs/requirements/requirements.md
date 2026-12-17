@@ -47,3 +47,7 @@ R03, R04 and R05 use preserved market and release metadata, versioned event fiel
 ## Phase 4.2B trace
 
 R02 and R10 retain exact entitlement, expiry and isolated-storage gates. R04 and R06 now cover synthetic source-verified actual, comparable previous, independent expectation and exact surprise arithmetic with an explicitly unavailable empirical result. R07 covers original/revised cutoffs, versioned outcome identities and conservative publication, receipt and durable visibility. [38-scenario ledger and verification](../status/phase-4.2b.md).
+
+## Phase 4.2C trace
+
+R03, R07 and R09 use the [context and authority contract](../architecture/lld/context-alignment.md) and [executed alignment ledger](../status/phase-4.2c.md). The owner-authorized implementation scope here is synthetic point-in-time data composition. Domestic runtime inputs, historical reconstruction, published interoperability and empirical controls retain their own gates.

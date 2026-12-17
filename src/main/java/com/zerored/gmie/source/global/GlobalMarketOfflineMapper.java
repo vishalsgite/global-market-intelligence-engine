@@ -118,7 +118,68 @@ public final class GlobalMarketOfflineMapper {
         }
     }
 
-    public record Normalized(Sample sample, Instrument instrument, GlobalSession session, Observation observation) { }
+    public record Normalized(Sample sample, Instrument instrument, GlobalSession session, Observation observation) {
+        public NativeBinding binding() {
+            return new NativeBinding(instrument, session, sample.category(), sample.sourceEvent(), sample.candle());
+        }
+    }
+
+    /** Approved definition coordinates needed to prove the native subject after a journal read. */
+    public record NativeBinding(Instrument instrument, GlobalSession session, Category category, String sourceEvent,
+            Optional<Candle> candle) {
+        public NativeBinding {
+            Objects.requireNonNull(instrument);
+            Objects.requireNonNull(session);
+            Objects.requireNonNull(category);
+            Objects.requireNonNull(candle);
+            sourceEvent = boundedId(sourceEvent);
+            if (!instrument.venue().equals(session.venue()) || !instrument.calendarVersion().equals(session.calendarVersion())
+                    || session.window().isEmpty() || category == Category.UNSUPPORTED
+                    || (category == Category.COMPLETED_CANDLE_CLOSE) != candle.isPresent()) {
+                throw new IllegalArgumentException("Invalid native market binding");
+            }
+        }
+
+        public String subject() {
+            var window = session.window().orElseThrow();
+            return ObservationIdentity.versionedSourceKey("global-v2", instrument.id(), instrument.basis().name(),
+                    instrument.unit().name(), instrument.currency().map(Currency::getCurrencyCode).orElse(""),
+                    instrument.venue(), instrument.identityEvidence(), session.calendarVersion(), session.id(),
+                    session.zone().getId(), session.sessionDate().toString(), session.segment().name(),
+                    window.from().toString(), window.until().toString(), category.name(), sourceEvent,
+                    candle.map(c -> c.start().toString()).orElse(""), candle.map(c -> c.end().toString()).orElse(""));
+        }
+
+        public boolean matches(Observation fact) {
+            return fact.claim().revision().sourceObservation().equals(subject()) && fact.category() == SourceCatalog.Category.MARKET
+                    && fact.value().orElse(null) instanceof Observation.MarketValue market
+                    && market.instrument().equals(instrument.id()) && market.unit() == instrument.unit()
+                    && (market.basis() == Observation.PriceBasis.VERIFIED_CLOSE) == (category == Category.OFFICIAL_CLOSE)
+                    && fact.provenance().filter(p -> p.schemaVersion().equals(SCHEMA)
+                            && p.documentReference().equals(Optional.of(session.id()))).isPresent()
+                    && fact.temporal().valid().equals(session.window()) && observedWithinSession(fact)
+                    && (candle.isEmpty() ? !fact.temporal().clocks().containsKey(CANDLE_START)
+                            && !fact.temporal().clocks().containsKey(CANDLE_END)
+                            : exactClock(fact, CANDLE_START, candle.orElseThrow().start())
+                                    && exactClock(fact, CANDLE_END, candle.orElseThrow().end())
+                                    && exactClock(fact, TemporalEvidence.Field.PROVIDER_OBSERVATION, candle.orElseThrow().end()))
+                    && (category != Category.OFFICIAL_CLOSE || market.basisEvidence().isPresent()
+                            && exactClock(fact, TemporalEvidence.Field.PROVIDER_OBSERVATION, session.window().orElseThrow().until()));
+        }
+
+        private boolean observedWithinSession(Observation fact) {
+            var window = session.window().orElseThrow();
+            return Optional.ofNullable(fact.temporal().clocks().get(TemporalEvidence.Field.PROVIDER_OBSERVATION))
+                    .flatMap(TemporalEvidence.Stamp::bounds).filter(bounds -> !bounds.earliest().isBefore(window.from())
+                            && (category == Category.QUOTE ? bounds.latest().isBefore(window.until())
+                                    : !bounds.latest().isAfter(window.until()))).isPresent();
+        }
+
+        private static boolean exactClock(Observation fact, TemporalEvidence.Field field, Instant instant) {
+            return Optional.ofNullable(fact.temporal().clocks().get(field)).flatMap(TemporalEvidence.Stamp::bounds)
+                    .filter(bounds -> bounds.earliest().equals(instant) && bounds.latest().equals(instant)).isPresent();
+        }
+    }
     public record Result(Disposition disposition, Observation.Coverage coverage, Optional<Normalized> normalized) { }
 
     private final SourceCatalog.Dataset dataset;
@@ -207,13 +268,7 @@ public final class GlobalMarketOfflineMapper {
 
     private Observation project(Sample sample, Instrument instrument, GlobalSession session, TemporalEvidence.Window window) {
         var scope = new ObservationIdentity.Scope(dataset.id(), ObservationIdentity.Namespace.SYNTHETIC);
-        var subject = ObservationIdentity.versionedSourceKey("global-v2", instrument.id(), instrument.basis().name(),
-                instrument.unit().name(), instrument.currency().map(Currency::getCurrencyCode).orElse(""),
-                instrument.venue(), instrument.identityEvidence(), session.calendarVersion(), session.id(),
-                session.zone().getId(), session.sessionDate().toString(), session.segment().name(),
-                window.from().toString(), window.until().toString(), sample.category().name(), sample.sourceEvent(),
-                sample.candle().map(c -> c.start().toString()).orElse(""),
-                sample.candle().map(c -> c.end().toString()).orElse(""));
+        var subject = new NativeBinding(instrument, session, sample.category(), sample.sourceEvent(), sample.candle()).subject();
         var edition = sample.edition();
         var claim = new Observation.Claim(new Observation.RevisionRef(scope, subject, edition.id()), edition.change(),
                 edition.predecessor().map(id -> new Observation.RevisionRef(scope, subject, id)), "fixture-global-edition");

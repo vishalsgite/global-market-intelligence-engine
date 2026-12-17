@@ -52,8 +52,24 @@ public abstract sealed class EventEvidence permits EventEvidence.Memory, EventEv
 
     public record GrantWitness(Operation operation, String artifact, String grant, int revision, java.time.Instant expiresAt) { }
 
-    record Read(Status status, Optional<Observation> observation, List<GrantWitness> grants,
-            List<Eligibility.Edition> lineage, boolean knownLater, Optional<Instant> journalVisibleAt) {
+    public record Read(Status status, Optional<Observation> observation, List<GrantWitness> grants,
+            List<Eligibility.Edition> lineage, boolean knownLater, Optional<Instant> journalVisibleAt,
+            Optional<TemporalEvidence.Reason> clockReason, Optional<RevisionRules.Status> revisionStatus) {
+        public Read {
+            grants = List.copyOf(grants);
+            lineage = List.copyOf(lineage);
+        }
+
+        private Read(Status status, Optional<Observation> observation, List<GrantWitness> grants,
+                List<Eligibility.Edition> lineage, boolean knownLater, Optional<Instant> journalVisibleAt) {
+            this(status, observation, grants, lineage, knownLater, journalVisibleAt, Optional.empty(), Optional.empty());
+        }
+
+        static Read rejected(Status status, boolean knownLater, Eligibility.Decision reason) {
+            return new Read(status, Optional.empty(), List.of(), List.of(), knownLater, Optional.empty(),
+                    reason.temporal().filter(clock -> !clock.eligible()).map(TemporalEvidence.Decision::reason), reason.revision());
+        }
+
         static Read blocked(Status status) { return blocked(status, false); }
         static Read blocked(Status status, boolean knownLater) {
             return new Read(status, Optional.empty(), List.of(), List.of(), knownLater, Optional.empty());
@@ -75,6 +91,15 @@ public abstract sealed class EventEvidence permits EventEvidence.Memory, EventEv
     }
 
     public final Key key() { return new Key(dataset.id(), category); }
+
+    /** Shared internal synthetic evidence gate for event, surprise and context readers. */
+    public final Read readAt(Pointer pointer, Cut cut) {
+        if (!key().equals(pointer.key()) || cut.mode() != TemporalEvidence.Mode.SYNTHETIC
+                || cut.use() != TemporalEvidence.Use.KNOWN_CONTEXT) {
+            return Read.blocked(Status.INCOMPATIBLE);
+        }
+        return read(pointer, cut);
+    }
 
     abstract Read read(Pointer pointer, Cut cut);
 
@@ -169,6 +194,7 @@ public abstract sealed class EventEvidence permits EventEvidence.Memory, EventEv
             boolean evaluated = false;
             boolean onlyKnownLater = true;
             Status rejected = Status.MISSING;
+            Eligibility.Decision rejection = null;
             for (var candidate : history) {
                 var fact = candidate.observation();
                 if (!fact.claim().revision().equals(target)) {
@@ -195,13 +221,18 @@ public abstract sealed class EventEvidence permits EventEvidence.Memory, EventEv
                     }
                 } else {
                     var status = status(decision);
-                    rejected = rejected == Status.MISSING || status == Status.UNRESOLVED ? status : rejected;
+                    if (rejected == Status.MISSING || status == Status.UNRESOLVED) {
+                        rejected = status;
+                        rejection = decision;
+                    }
                 }
             }
             if (ambiguousDelivery) {
                 return Read.blocked(Status.UNRESOLVED);
             }
-            return accepted == null ? Read.blocked(rejected, evaluated && onlyKnownLater) : supported(accepted, cut, lineage, Optional.empty());
+            if (accepted != null) return supported(accepted, cut, lineage, Optional.empty());
+            return rejection == null ? Read.blocked(rejected, evaluated && onlyKnownLater)
+                    : Read.rejected(rejected, evaluated && onlyKnownLater, rejection);
         }
 
         private static java.time.Instant availability(Observation fact) {
@@ -226,17 +257,18 @@ public abstract sealed class EventEvidence permits EventEvidence.Memory, EventEv
             var view = journal.researchEvidenceAsOf(policy, new JournalRequest.AsOf(pointer.revision().logicalId(), cut),
                     pointer.role());
             if (view.observation().isEmpty()) {
-                return Read.blocked(switch (view.status()) {
-                    case NOT_FOUND -> Status.MISSING;
-                    case UNAUTHORIZED -> Status.UNAUTHORIZED;
-                    case EXPIRED -> Status.EXPIRED;
-                    default -> view.decision().map(EventEvidence::status).orElse(Status.UNRESOLVED);
-                });
+                return switch (view.status()) {
+                    case NOT_FOUND -> Read.blocked(Status.MISSING);
+                    case UNAUTHORIZED -> Read.blocked(Status.UNAUTHORIZED);
+                    case EXPIRED -> Read.blocked(Status.EXPIRED);
+                    default -> view.decision().map(reason -> Read.rejected(status(reason), false, reason))
+                            .orElseGet(() -> Read.blocked(Status.UNRESOLVED));
+                };
             }
             var fact = view.observation().orElseThrow();
             if (!fact.claim().revision().equals(pointer.revision())) {
-                return Read.blocked(fact.claim().predecessor().filter(pointer.revision()::equals).isPresent()
-                        ? Status.SUPERSEDED : Status.OTHER_EDITION);
+                return Read.rejected(fact.claim().predecessor().filter(pointer.revision()::equals).isPresent()
+                        ? Status.SUPERSEDED : Status.OTHER_EDITION, false, view.decision().orElseThrow());
             }
             return supported(fact, cut, view.decision().orElseThrow().lineage(), view.journalVisibleAt());
         }

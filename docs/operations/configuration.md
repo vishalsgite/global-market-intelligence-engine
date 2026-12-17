@@ -75,3 +75,7 @@ The verifier provisions roles and marker, runs Maven and removes only its own la
 ## Phase 4.2B synthetic surprise policy
 
 Caller-supplied bounded manifests bind exact source editions to release-series definitions, expected edition targets, configured clock precision and maximum expectation age. The existing configured forecast minutes and research windows apply. No new Spring settings, dependencies, environment switches, provider credentials or production use grants are added. [Policy details](../architecture/lld/surprise.md).
+
+## Phase 4.2C synthetic context policy
+
+`ContextModel.Policy` is an explicit immutable fixture configuration. It accepts at most 64 cell recipes, 16 exact editions per cell, 64 calendar definitions and 128 segments per definition. It uses the existing validated configured NIFTY forecast minutes and research windows, and explicit per-role `Eligibility.RolePolicy` precision and freshness settings. Vault credentials, market-hour defaults, provider intervals, topics and production activation switches are unchanged. [Role and scope configuration](../architecture/lld/context-alignment.md).

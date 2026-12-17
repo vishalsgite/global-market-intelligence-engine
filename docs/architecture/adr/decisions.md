@@ -90,3 +90,7 @@ ADR-007, ADR-008 and ADR-009 now have a fixture-only implementation under owner 
 ## Phase 4.2B-R.1 synthetic remediation
 
 Under **GMIE-4.2B-IR-001**, ADR-008 applies edition-specific clock adjudication and source-native compatibility before surprise arithmetic. A field-priority clock produced two look-ahead paths, and matching measurement declarations allowed one misclassified native CPI release. Qualified assertion-specific clock witnesses now determine the conservative boundary. The known Indian schemas constrain the release manifest before any expectation or prior join. ADR-007 and ADR-009 retain the existing entitlement and journal visibility gates. ADR-010 keeps the result synthetic and limits it to qualified raw differences. These changes await independent re-review. [Remediation ledger](../../status/phase-4.2b-r.1.md).
+
+## Phase 4.2C independent context cells
+
+Under entry acceptance **GMIE-4.2B-R.1-IR-001**, ADR-007 and ADR-008 apply to each typed cell and each calendar/coverage dependency. ADR-009 supplies the independent journal visibility, retention and replay floor. ADR-011 keeps S1 calendar/reference evidence and optional released S2 summaries in read-only synthetic boundaries. The versioned ephemeral cutoff manifest contains independently clocked cells. Context identity is separate from native evidence identity and evaluation attempt. No derived persistence or publication is implemented. [Design and authority matrix](../lld/context-alignment.md).

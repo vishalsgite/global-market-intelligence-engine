@@ -30,3 +30,5 @@
 - Implemented Phase 4.2B synthetic release-series matching, exact raw surprise, distinct prior and revision calculations, and cutoff-qualified independent expectations. Added isolated journal visibility, authorization, expiry and replay tests without schema changes.
 
 - Remediated Phase 4.2B release-clock look-ahead and CPI population misclassification under `GMIE-4.2B-IR-001`. Added edition-specific public-boundary adjudication, native release-series validation and before-and-after offline reproductions and PostgreSQL reconstruction evidence. Independent re-review remains pending.
+
+- Implemented Phase 4.2C synthetic point-in-time context cells and cutoff manifests, explicit source and domestic sessions, role-specific age and coverage, and isolated journal verification. NIFTY and India VIX scope is preserved. Phase 4.2C awaits independent review.

@@ -64,3 +64,7 @@ Phase 4.2A-R.1 separates evidence revision, identity adjudication and assessment
 ## Phase 4.2B synthetic surprise slice
 
 The [release and surprise contract](surprise.md) implements Cases A, B and C with exact synthetic data and current evidence gates. It separates prior change, initial release surprise and revision-specific arithmetic. The broader expectation sourcing, calibrated scale, response observation and predictive-effect proposals above remain independently gated.
+
+## Phase 4.2C synthetic context slice
+
+The [implemented context alignment contract](context-alignment.md) defines independent role-specific cells, session alignment, a cutoff manifest, distinct coverage and age, and optional domestic context dependencies. Native v2 identity and the existing journal visibility and entitlement gates remain authoritative. Only ephemeral research results are implemented. The prospective publication, impact and reaction proposals above remain gated.

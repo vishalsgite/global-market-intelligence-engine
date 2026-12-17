@@ -20,6 +20,11 @@ public final class MarketContext {
     }
 
     static boolean supports(Observation observation, Role role) {
+        if (observation.claim().change() == Observation.Change.WITHDRAWAL && observation.value().isEmpty()) {
+            // A tombstone carries no price or basis to reclassify. The caller still needs exact-role grants and lineage.
+            return role == Role.CURRENT_MARKET || role == Role.OVERNIGHT || role == Role.LAST_VERIFIED_CLOSE
+                    || role == Role.HISTORICAL_RESEARCH;
+        }
         if (!(observation.value().orElse(null) instanceof MarketValue market)) {
             return false;
         }

@@ -87,3 +87,7 @@ The [synthetic surprise evaluator](../architecture/lld/surprise.md) uses a cutof
 ## Phase 4.2B-R.1 public release and system knowledge
 
 Before-release arithmetic uses a versioned boundary for the relevant native numerical edition. An original's actual release and source publication may provide separate witnesses. A revision needs its own source publication and may carry separate revision timing. A supported earlier public witness controls. Incompatible clock intervals or comparable positions with contradictory chronology withhold the arithmetic. Schedules, occurrence, embargo, legal effect and processing times cannot establish release. The expectation still needs strict eligible local knowledge and independent committed PostgreSQL visibility before the same boundary. [Release-clock and semantic contract](../architecture/lld/surprise.md).
+
+## Phase 4.2C context cut
+
+The [alignment contract](../architecture/lld/context-alignment.md) holds each qualified cell to its native source clock, requested role, calendar definition and independent committed visibility. The domestic session is selected from qualified evidence available at the cut. Awareness of an opening or a scheduled event supplies neither the opening observation nor an actual release. A forecast touching session close is marked explicitly. A missing calendar withholds alignment while independently eligible facts retain their original clocks and ages.

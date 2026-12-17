@@ -647,6 +647,35 @@ class SurpriseEngineTest {
                 result.revisionMagnitude(), result.revisionSurprise(), result.prior(), result.expectationTiming(), result.standardizedSurprise());
     }
 
+    @Test
+    void contextManifestCarriesOriginalSurpriseBoundaryAndWithholdsIncompatibleNativeSeries() {
+        var root = withQualifiedClock(cpi(CURRENT, "first", Observation.Change.ORIGINAL, null, "5.00", 90),
+                Field.ACTUAL_RELEASE, 100, 104);
+        var context = new com.zerored.gmie.context.ContextModel.Policy("fixture-context", "domestic", List.of(), List.of(), Map.of());
+        var expected = expectation(FORECASTER, "verified-early", "first", null, PERIOD, "5.50", Unit.PERCENT_LEVEL, 80, 84);
+        var f = new Fixture();
+        f.actual(root, CURRENT, Stage.PROVISIONAL);
+        f.expect(expected, target(CURRENT), Unit.PERCENT_LEVEL, Acquisition.CONTEMPORANEOUS_FIXTURE);
+        var input = new Request(CURRENT, cut(125), new EventModel.Forecast(1), Optional.empty(), Optional.empty(), Optional.empty());
+        var result = new com.zerored.gmie.context.MarketContextEngine(SETTINGS, context, List.of(), Optional.of(f.engine()))
+                .evaluate(new com.zerored.gmie.context.ContextModel.Request("first", input.cut(), input.horizon(), Optional.of(input))).manifest();
+        var qualified = value(result.surprise().orElseThrow().initialSurprise());
+        assertEquals(START.plusSeconds(90), qualified.expectation().preReleaseCut().decisionAt());
+        assertEquals(f.engine().evaluate(input), result.surprise().orElseThrow());
+        assertDecimal("-0.50", qualified.difference());
+
+        var wrong = key("dec-release", PERIOD, altered(CPI, CPI.concept(), 2024, "rural", CPI.adjustment()));
+        var incompatible = new Fixture();
+        incompatible.actual(root, wrong, Stage.PROVISIONAL);
+        incompatible.expect(expected, target(wrong), Unit.PERCENT_LEVEL, Acquisition.CONTEMPORANEOUS_FIXTURE);
+        var badInput = new Request(wrong, cut(125), new EventModel.Forecast(1), Optional.empty(), Optional.empty(), Optional.empty());
+        var badResult = new com.zerored.gmie.context.MarketContextEngine(SETTINGS, context, List.of(), Optional.of(incompatible.engine()))
+                .evaluate(new com.zerored.gmie.context.ContextModel.Request("other", badInput.cut(), badInput.horizon(), Optional.of(badInput)))
+                .manifest().surprise().orElseThrow();
+        assertEquals(Reason.INCOMPATIBLE, badResult.actual().reason());
+        assertTrue(badResult.initialSurprise().value().isEmpty());
+    }
+
     private static Observation withQualifiedClock(Observation fact, Field clockField, int timestamp, int available) {
         var temporal = clock(fact.temporal(), clockField, stamp(START.plusSeconds(timestamp)));
         for (var field : List.of(Field.FIRST_OBSERVED, Field.RECEIPT, Field.FIRST_KNOWN, Field.QUALIFICATION, Field.AVAILABILITY)) {
