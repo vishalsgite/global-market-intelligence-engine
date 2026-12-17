@@ -27,25 +27,36 @@ import java.util.stream.Collectors;
 
 /** Deterministic descriptive fixture study. S3 retains ownership of target and feature construction. */
 public final class ImpactStudy {
-    public static final String VERSION = "fixture-impact-study-v1";
+    public static final String VERSION = "fixture-impact-study-v2";
     public enum Cohort { EVENT, MONITORED_CONTROL, COVERAGE_UNAVAILABLE, HISTORICAL_VIEW_UNAVAILABLE }
     public enum Split { TRAINING, VALIDATION, LOCKED_HOLDOUT, OUTSIDE }
-    public enum Inclusion { ELIGIBLE, OUTSIDE, UNQUALIFIED, CLUSTER_SPANS_SPLITS, PURGED, EMBARGOED }
+    public enum Inclusion { ELIGIBLE, DESCRIPTIVE_ONLY, OUTSIDE, UNQUALIFIED, CLUSTER_SPANS_SPLITS, PURGED, EMBARGOED,
+        FREEZE_UNAVAILABLE, OUTCOME_UNAVAILABLE_AT_FREEZE }
     public enum State { COMPLETE, SUPPORT_CHANGED }
     public enum Support { DESCRIPTIVE, INSUFFICIENT_INDEPENDENT_CONTROLS, UNAVAILABLE }
     public enum Empirical { UNAVAILABLE }
 
     public record Protocol(String version, Instant trainingFrom, Instant validationFrom, Instant holdoutFrom, Instant holdoutUntil,
             Duration embargo, String embargoRationale, Set<HistoricalReconstruction.Family> quietFamilies,
-            int minimumIndependentControls) {
+            int minimumIndependentControls, Cut trainingFreeze, Cut validationFreeze) {
+        public Protocol(String version, Instant trainingFrom, Instant validationFrom, Instant holdoutFrom, Instant holdoutUntil,
+                Duration embargo, String embargoRationale, Set<HistoricalReconstruction.Family> quietFamilies, int minimumIndependentControls) {
+            this(version, trainingFrom, validationFrom, holdoutFrom, holdoutUntil, embargo, embargoRationale, quietFamilies,
+                    minimumIndependentControls, cutoff(validationFrom), cutoff(holdoutFrom));
+        }
+
         public Protocol {
             version = identifier(version);
             embargoRationale = identifier(embargoRationale);
             quietFamilies = Set.copyOf(quietFamilies);
             Objects.requireNonNull(embargo);
+            HistoricalReconstruction.knowledgeCut(trainingFreeze);
+            HistoricalReconstruction.knowledgeCut(validationFreeze);
             if (!trainingFrom.isBefore(validationFrom) || !validationFrom.isBefore(holdoutFrom) || !holdoutFrom.isBefore(holdoutUntil)
                     || embargo.isNegative() || embargo.compareTo(Duration.between(validationFrom, holdoutFrom)) >= 0
                     || embargo.compareTo(Duration.between(holdoutFrom, holdoutUntil)) >= 0
+                    || !trainingFreeze.decisionAt().isAfter(trainingFrom) || trainingFreeze.decisionAt().isAfter(validationFrom)
+                    || !validationFreeze.decisionAt().isAfter(validationFrom) || validationFreeze.decisionAt().isAfter(holdoutFrom)
                     || quietFamilies.isEmpty() || minimumIndependentControls < 1 || minimumIndependentControls > 128)
                 throw new IllegalArgumentException("Invalid chronological fixture study protocol");
         }
@@ -64,22 +75,34 @@ public final class ImpactStudy {
         }
     }
 
-    public record Request(HorizonOutcomes.Track outcomes, HorizonOutcomes.Anchor anchor, Optional<String> event, Cut outcomeCut) {
+    public record Request(HorizonOutcomes.Track outcomes, HorizonOutcomes.Anchor anchor, Optional<String> event, Cut outcomeCut,
+            Optional<Cut> holdoutEvaluation) {
+        public Request(HorizonOutcomes.Track outcomes, HorizonOutcomes.Anchor anchor, Optional<String> event, Cut outcomeCut) {
+            this(outcomes, anchor, event, outcomeCut, Optional.of(outcomeCut));
+        }
+
         public Request {
             Objects.requireNonNull(outcomes);
             Objects.requireNonNull(anchor);
             event = event.map(com.zerored.gmie.source.SourceCatalog::identifier);
             HistoricalReconstruction.knowledgeCut(outcomeCut);
+            holdoutEvaluation.ifPresent(cut -> {
+                HistoricalReconstruction.knowledgeCut(cut);
+                if (!reached(cut, outcomeCut)) throw new IllegalArgumentException("Holdout cutoff exceeds the authorized observation cut");
+            });
             if (anchor != HorizonOutcomes.Anchor.INFORMATION && event.isEmpty()) throw new IllegalArgumentException("Exact event anchor required");
         }
     }
 
+    public record FrozenLabel(String id, Cut cutoff, HorizonOutcomes.Result outcome) { }
+
     public record Row(String manifest, Cut decision, EventModel.Horizon horizon, Cohort cohort, List<String> events, String block,
-            Optional<Instant> latestSupportingAvailability, Split split, Inclusion inclusion, HorizonOutcomes.Result outcome) {
+            Optional<Instant> latestSupportingAvailability, Split split, Inclusion inclusion, HorizonOutcomes.Result outcome,
+            Optional<Cut> labelCut, Optional<HorizonOutcomes.State> labelState, Optional<FrozenLabel> label) {
         public Row { events = List.copyOf(events); }
     }
     public record Pair(String manifest, Cut decision, EventModel.Horizon horizon, HorizonOutcomes.Series series,
-            HorizonOutcomes.Window target, Set<HistoricalReconstruction.Family> domestic,
+            HorizonOutcomes.Window target, FrozenLabel label, Set<HistoricalReconstruction.Family> domestic,
             Set<HistoricalReconstruction.Family> augmented, List<HistoricalReconstruction.FamilyCoverage> coverage) {
         public Pair {
             domestic = Set.copyOf(domestic);
@@ -136,7 +159,7 @@ public final class ImpactStudy {
                     ? outcomes.measure(manifest, request.outcomes(), request.anchor(), request.event(), request.outcomeCut())
                     : new HorizonOutcomes.Result(HorizonOutcomes.State.MISSING, request.outcomes().series(),
                             request.anchor(), Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty(),
-                            Optional.empty(), Optional.empty(), HorizonOutcomes.PathState.UNAVAILABLE, Optional.empty());
+                            Optional.empty(), Optional.empty(), HorizonOutcomes.PathState.UNAVAILABLE, Optional.empty(), Optional.empty());
             candidates.add(new Candidate(manifest, cohort, active, outcome, protocol.split(manifest.decision().decisionAt())));
         }
         var components = independentBlocks(candidates);
@@ -145,15 +168,24 @@ public final class ImpactStudy {
             var candidate = candidates.get(i);
             var cluster = components.get(i);
             var split = candidate.split();
-            var reason = inclusion(candidate, cluster);
+            var reason = inclusion(candidate, cluster, request.anchor());
+            var freeze = reason == Inclusion.ELIGIBLE ? labelCut(split, request) : Optional.<Cut>empty();
+            var frozen = freeze.map(cut -> cut.equals(request.outcomeCut()) ? candidate.outcome()
+                    : outcomes.measure(candidate.manifest(), request.outcomes(), request.anchor(), request.event(), cut));
+            if (reason == Inclusion.ELIGIBLE && freeze.isEmpty()) reason = Inclusion.FREEZE_UNAVAILABLE;
+            if (reason == Inclusion.ELIGIBLE && frozen.flatMap(HorizonOutcomes.Result::movement).isEmpty())
+                reason = Inclusion.OUTCOME_UNAVAILABLE_AT_FREEZE;
+            var label = reason == Inclusion.ELIGIBLE ? Optional.of(frozenLabel(candidate, freeze.orElseThrow(), frozen.orElseThrow()))
+                    : Optional.<FrozenLabel>empty();
             var block = versionedSourceKey("fixture-study-block-v1", cluster.stream().map(value -> value.manifest().id())
                     .sorted().toArray(String[]::new));
             rows.add(new Row(candidate.manifest().id(), candidate.manifest().decision(), candidate.manifest().horizon(),
-                    candidate.cohort(), candidate.eventIds(), block, informationTime(candidate), split, reason, candidate.outcome()));
+                    candidate.cohort(), candidate.eventIds(), block, informationTime(candidate), split, reason, candidate.outcome(),
+                    freeze, frozen.map(HorizonOutcomes.Result::state), label));
         }
         var pairs = rows.stream().filter(ImpactStudy::included).map(row -> pair(row, keyed.get(row.manifest()))).toList();
         var scales = fit(rows, keyed);
-        var comparisons = rows.stream().filter(row -> row.cohort() == Cohort.EVENT).map(row -> compare(row, rows)).toList();
+        var comparisons = rows.stream().filter(row -> row.cohort() == Cohort.EVENT).map(row -> compare(row, rows, keyed, request)).toList();
         var counts = java.util.Arrays.stream(Split.values()).filter(split -> split != Split.OUTSIDE).map(split -> count(split, rows)).toList();
         return result(request, State.COMPLETE, rows, pairs, scales, comparisons, counts);
     }
@@ -227,13 +259,15 @@ public final class ImpactStudy {
                 a.startSession().equals(b.startSession()) || (!a.until().isBefore(b.from()) && !b.until().isBefore(a.from())))).orElse(false);
     }
 
-    private Inclusion inclusion(Candidate candidate, List<Candidate> cluster) {
+    private Inclusion inclusion(Candidate candidate, List<Candidate> cluster, HorizonOutcomes.Anchor anchor) {
+        if (anchor != HorizonOutcomes.Anchor.INFORMATION)
+            return candidate.outcome().movement().isPresent() ? Inclusion.DESCRIPTIVE_ONLY : Inclusion.UNQUALIFIED;
         var split = candidate.split();
         if (split == Split.OUTSIDE) return Inclusion.OUTSIDE;
         if (cluster.stream().map(Candidate::split).distinct().count() > 1) return Inclusion.CLUSTER_SPANS_SPLITS;
-        if (candidate.outcome().window().isEmpty() || candidate.outcome().movement().isEmpty()
-                || candidate.cohort() == Cohort.HISTORICAL_VIEW_UNAVAILABLE) return Inclusion.UNQUALIFIED;
+        if (candidate.outcome().window().isEmpty() || candidate.cohort() == Cohort.HISTORICAL_VIEW_UNAVAILABLE) return Inclusion.UNQUALIFIED;
         var window = candidate.outcome().window().orElseThrow();
+        if (!window.from().equals(candidate.manifest().decision().decisionAt()) || window.overnightGap()) return Inclusion.UNQUALIFIED;
         var interval = protocol.interval(split);
         if (!interval.contains(window.from()) || !interval.contains(window.until())) return Inclusion.PURGED;
         if (split != Split.TRAINING && (window.from().isBefore(interval.from().plus(protocol.embargo()))
@@ -241,7 +275,32 @@ public final class ImpactStudy {
         return Inclusion.ELIGIBLE;
     }
 
-    private static boolean included(Row row) { return row.inclusion() == Inclusion.ELIGIBLE; }
+    private Optional<Cut> labelCut(Split split, Request request) {
+        var cutoff = switch (split) {
+            case TRAINING -> Optional.of(protocol.trainingFreeze());
+            case VALIDATION -> Optional.of(protocol.validationFreeze());
+            case LOCKED_HOLDOUT -> request.holdoutEvaluation();
+            case OUTSIDE -> Optional.<Cut>empty();
+        };
+        return cutoff.filter(value -> reached(value, request.outcomeCut()));
+    }
+
+    private static Cut cutoff(Instant value) {
+        return new Cut(value, value, TemporalEvidence.Mode.SYNTHETIC, TemporalEvidence.Use.KNOWN_CONTEXT, Optional.empty());
+    }
+
+    private static boolean reached(Cut freeze, Cut asOf) {
+        return freeze.equals(asOf) || TemporalEvidence.check(TemporalEvidence.Field.AVAILABILITY,
+                TemporalEvidence.Stamp.exact(freeze.decisionAt(), TemporalEvidence.Origin.SYNTHETIC, "research-freeze", freeze.position()),
+                asOf, Duration.ZERO).eligible();
+    }
+
+    private FrozenLabel frozenLabel(Candidate candidate, Cut cut, HorizonOutcomes.Result view) {
+        return new FrozenLabel(versionedSourceKey("fixture-frozen-label-v1", protocol.version(), outcomes.version(),
+                candidate.manifest().id(), candidate.split().name(), cut.toString(), view.toString()), cut, view);
+    }
+
+    private static boolean included(Row row) { return row.label().isPresent(); }
 
     private static Pair pair(Row row, HistoricalReconstruction.Manifest manifest) {
         // Calendar position is an admissible domestic baseline input. All paired lanes share the exact target and cut.
@@ -249,13 +308,14 @@ public final class ImpactStudy {
         var augmented = EnumSet.copyOf(domestic);
         manifest.coverage().stream().filter(value -> value.state() == HistoricalReconstruction.Availability.QUALIFIED
                 || value.state() == HistoricalReconstruction.Availability.PARTIAL).map(HistoricalReconstruction.FamilyCoverage::family).forEach(augmented::add);
-        return new Pair(row.manifest(), row.decision(), row.horizon(), row.outcome().series(), row.outcome().window().orElseThrow(),
-                domestic, augmented, manifest.coverage());
+        var label = row.label().orElseThrow();
+        return new Pair(row.manifest(), row.decision(), row.horizon(), label.outcome().series(), label.outcome().window().orElseThrow(),
+                label, domestic, augmented, manifest.coverage());
     }
 
-    private Map<String, Scale> fit(List<Row> rows, Map<String, HistoricalReconstruction.Manifest> manifests) {
+    private static Map<String, Scale> fit(List<Row> rows, Map<String, HistoricalReconstruction.Manifest> manifests) {
         var values = new TreeMap<String, Map<String, BigDecimal>>();
-        rows.stream().filter(row -> included(row) && row.split() == Split.TRAINING && knownBefore(row, protocol.validationFrom())).forEach(row -> {
+        rows.stream().filter(row -> included(row) && row.split() == Split.TRAINING).forEach(row -> {
             var manifest = manifests.get(row.manifest());
             manifest.context().forEach(cell -> cell.value().ifPresent(value -> add(values,
                     cell.family() + ":" + cell.cell() + ":" + value.series() + ":" + value.unit(), row.block(), value.value())));
@@ -277,15 +337,15 @@ public final class ImpactStudy {
         values.computeIfAbsent(feature, ignored -> new TreeMap<>()).putIfAbsent(block, number);
     }
 
-    private Comparison compare(Row row, List<Row> rows) {
+    private Comparison compare(Row row, List<Row> rows, Map<String, HistoricalReconstruction.Manifest> manifests, Request request) {
         var observed = response(row);
         if (!included(row) || observed.isEmpty()) return new Comparison(row.manifest(), observed, Optional.empty(), Optional.empty(), 0, Support.UNAVAILABLE);
         var controls = new TreeMap<String, BigDecimal>();
         rows.stream().filter(candidate -> included(candidate) && candidate.split() == Split.TRAINING
                 && candidate.cohort() == Cohort.MONITORED_CONTROL && !candidate.block().equals(row.block())
                 && candidate.horizon().equals(row.horizon()) && candidate.outcome().series().equals(row.outcome().series())
-                && knownBefore(candidate, protocol.validationFrom()) && knownBefore(candidate, row.decision().decisionAt())
-                && sameCalendarPosition(candidate, row)).forEach(control -> response(control).ifPresent(value -> controls.putIfAbsent(control.block(), value)));
+                && sameCalendarPosition(candidate, row) && usableControl(candidate, row.decision(), manifests.get(candidate.manifest()), request))
+                .forEach(control -> response(control).ifPresent(value -> controls.putIfAbsent(control.block(), value)));
         if (controls.size() < protocol.minimumIndependentControls())
             return new Comparison(row.manifest(), observed, Optional.empty(), Optional.empty(), controls.size(), Support.INSUFFICIENT_INDEPENDENT_CONTROLS);
         var expected = mean(controls.values());
@@ -293,26 +353,22 @@ public final class ImpactStudy {
                 Optional.of(observed.orElseThrow().subtract(expected, MATH)), controls.size(), Support.DESCRIPTIVE);
     }
 
-    private static boolean knownBefore(Row row, Instant cutoff) {
-        return row.outcome().start().filter(point -> knownBefore(point, cutoff)).isPresent()
-                && row.outcome().end().filter(point -> knownBefore(point, cutoff)).isPresent();
-    }
-
-    private static boolean knownBefore(HorizonOutcomes.Point point, Instant cutoff) {
-        var evidence = point.evidence();
-        return point.at().isBefore(cutoff) && evidence.committed().map(value -> value.isBefore(cutoff)).orElse(true)
-                && List.of(TemporalEvidence.Field.AVAILABILITY, TemporalEvidence.Field.QUALIFICATION, TemporalEvidence.Field.FIRST_KNOWN)
-                        .stream().allMatch(field -> evidence.clock(field).flatMap(HistoricalReconstruction.Clock::bounds)
-                                .filter(bounds -> bounds.latest().isBefore(cutoff)).isPresent());
+    private boolean usableControl(Row control, Cut comparison, HistoricalReconstruction.Manifest manifest, Request request) {
+        var label = control.label().orElseThrow();
+        if (reached(label.cutoff(), comparison)) return true;
+        var earlier = outcomes.measure(manifest, request.outcomes(), request.anchor(), request.event(), comparison);
+        return earlier.movement().isPresent() && earlier.start().equals(label.outcome().start())
+                && earlier.end().equals(label.outcome().end()) && earlier.authority().equals(label.outcome().authority());
     }
 
     private static Optional<BigDecimal> response(Row row) {
-        return row.outcome().series().measure() == HorizonOutcomes.Measure.PRICE ? row.outcome().simpleReturn() : row.outcome().movement();
+        return row.label().flatMap(label -> label.outcome().series().measure() == HorizonOutcomes.Measure.PRICE
+                ? label.outcome().simpleReturn() : label.outcome().movement());
     }
 
     private static boolean sameCalendarPosition(Row candidate, Row event) {
-        var a = candidate.outcome().window().orElseThrow();
-        var b = event.outcome().window().orElseThrow();
+        var a = candidate.label().orElseThrow().outcome().window().orElseThrow();
+        var b = event.label().orElseThrow().outcome().window().orElseThrow();
         return a.calendarVersion().equals(b.calendarVersion()) && a.startSegment() == b.startSegment()
                 && a.elapsedAtStart().equals(b.elapsedAtStart()) && a.acrossClosure() == b.acrossClosure();
     }
@@ -340,7 +396,8 @@ public final class ImpactStudy {
         var id = versionedSourceKey(VERSION, protocol.version(), protocol.trainingFrom().toString(), protocol.validationFrom().toString(),
                 protocol.holdoutFrom().toString(), protocol.holdoutUntil().toString(), protocol.embargo().toString(), protocol.embargoRationale(),
                 protocol.quietFamilies().stream().sorted().toList().toString(), Integer.toString(protocol.minimumIndependentControls()),
-                outcomes.version(), request.outcomeCut().toString(), request.anchor().name(), request.event().toString(), state.name(), rows.toString(),
+                protocol.trainingFreeze().toString(), protocol.validationFreeze().toString(), outcomes.version(), request.outcomeCut().toString(),
+                request.holdoutEvaluation().toString(), request.anchor().name(), request.event().toString(), state.name(), rows.toString(),
                 new TreeMap<>(scales).toString(), comparisons.toString());
         return new Result(id, protocol.version(), outcomes.version(), state, rows, pairs, scales, comparisons, counts, Empirical.UNAVAILABLE);
     }

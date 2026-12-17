@@ -1,6 +1,6 @@
 # Market-impact and qualification methodology
 
-This protocol distinguishes implemented synthetic controls from empirical work. The fixture implementation uses exact spot/futures endpoints, simple returns, native-unit differences, declared monitoring and calendar controls, and training-only transforms. See the [historical and outcome contract](../architecture/lld/historical-market-impact.md) and [synthetic study verification](../status/phase-4.2d.md).
+This protocol distinguishes implemented synthetic controls from empirical work. The review follow-up requires a separate descriptive observation view, INFORMATION-only predictive admission, and an exact outcome reread at each stage freeze. An authorized fixture publication binds native series identity before the feature decision. [Remediation verification](../status/phase-4.3a-4.2d-r.1.md). The fixture implementation uses exact spot/futures endpoints, simple returns, native-unit differences, declared monitoring and calendar controls, and training-only transforms. See the [historical and outcome contract](../architecture/lld/historical-market-impact.md) and [synthetic study verification](../status/phase-4.2d.md).
 
 [Evidence register](evidence.md) summarizes published work, including local samples and limits. [Market behaviour](market-behaviour.md) sets hypotheses. No GMIE empirical-effect estimation, sample-size determination, forecasts or feature promotion took place.
 

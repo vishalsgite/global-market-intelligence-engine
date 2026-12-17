@@ -37,6 +37,7 @@ import com.zerored.gmie.policy.Entitlement;
 import com.zerored.gmie.research.HistoricalReconstruction;
 import com.zerored.gmie.research.HorizonOutcomes;
 import com.zerored.gmie.research.ImpactStudy;
+import com.zerored.gmie.research.OutcomeAuthority;
 import com.zerored.gmie.policy.Entitlement.Destination;
 import com.zerored.gmie.policy.Entitlement.Operation;
 import com.zerored.gmie.source.SourceCatalog.*;
@@ -1914,6 +1915,133 @@ class FixturePostgresTest {
         var replay = historicalNews(news, reopened, first).reconstruct(pinned);
         assertEquals(HistoricalReconstruction.State.PIN_UNAVAILABLE, replay.state());
         assertTrue(replay.news().isEmpty());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"399,15,true", "400,15,false", "450,15,false", "399,85,false"})
+    void outcomeFreezeAndNativeAuthorityUseTheirOwnCommittedCutoffs(long outcomeCommit, long authorityCommit, boolean qualifies) {
+        var fixture = new Fixture("fixture-outcome-reviewed-" + outcomeCommit + "-" + authorityCommit);
+        var start = fixture.created;
+        var calendarSource = new Fixture("review-research-calendar-" + outcomeCommit + "-" + authorityCommit);
+        var calendarPolicy = contextPublicationPolicy(calendarSource);
+        var session = new GlobalSession("review-session", "invented-nifty", "review-calendar-v1", ZoneOffset.UTC,
+                LocalDate.ofInstant(start, ZoneOffset.UTC), GlobalSession.Segment.REGULAR,
+                Optional.of(new Window(start, start.plusSeconds(300))));
+        var calendar = new ContextModel.Calendar("domestic", new Window(start.minusSeconds(20), start.plusSeconds(1400)),
+                List.of(session), contextPublicationPointer(calendarSource, "calendar"));
+        appendContextPublication(calendarSource, calendarPolicy, calendar.proof(), calendar.reference(), start.plusSeconds(11), true);
+
+        var authoritySource = new Fixture("review-outcome-authority-" + outcomeCommit + "-" + authorityCommit);
+        var baseAuthority = contextPublicationPolicy(authoritySource);
+        var data = baseAuthority.dataset();
+        var authorityPolicy = new Policy(new Dataset(data.id(), data.route(), data.capabilities(), data.categories(), data.qualification(),
+                com.zerored.gmie.source.SourceCatalog.OUTCOME_AUTHORITY_SCHEMA, data.entitlementReference()),
+                baseAuthority.category(), baseAuthority.rights(), baseAuthority.temporalPolicies());
+        var base = fixture.policy(fixture.clock, null, Category.MARKET);
+        var outcomePolicy = new Policy(base.dataset(), base.category(), base.rights(),
+                Map.of(Observation.Role.HISTORICAL_RESEARCH, new Eligibility.RolePolicy(Duration.ZERO, Optional.empty())));
+        var series = new HorizonOutcomes.Series(fixture.dataset, "fixture-verified-spot", "fixture-series-definition",
+                HorizonOutcomes.Instrument.NIFTY_SPOT, HorizonOutcomes.Measure.PRICE, Observation.Unit.INDEX_POINTS, Optional.empty());
+        var authority = new OutcomeAuthority.Definition("approved-synthetic-series", series, outcomePolicy.dataset().definitionVersion(),
+                DomesticAuthority.Underlying.NIFTY_50, calendar.name(), calendarPolicy.dataset().id(), session.venue(), session.calendarVersion(),
+                new Window(start, start.plusSeconds(300)), Set.of(Observation.PriceBasis.OBSERVATION),
+                contextPublicationPointer(authoritySource, "authority"));
+        appendContextPublication(authoritySource, authorityPolicy, authority.publication(), authority.reference(), start.plusSeconds(authorityCommit), false);
+
+        var first = appendResearchQuote(fixture, outcomePolicy, series, 65, 70, 75, "first", "100", null);
+        var end = appendResearchQuote(fixture, outcomePolicy, series, 125, 130, outcomeCommit, "first", "102", null);
+        fixture.clock.move(start.plusSeconds(1601));
+        calendarSource.clock.move(fixture.clock.instant());
+        authoritySource.clock.move(fixture.clock.instant());
+        var settings = eventSettings();
+        var scope = historicalRequest(start, 65, null);
+        var eventPolicy = new EventModel.Policy("review-outcome-events", 1, Map.of(), Map.of(), Set.of(), Set.of(), List.of(), List.of());
+        var context = new com.zerored.gmie.context.MarketContextEngine(settings,
+                new ContextModel.Policy("review-context", calendar.name(), List.of(calendar), List.of(), Map.of()),
+                List.of(new EventEvidence.Journal(calendarSource.journal, calendarPolicy)), Optional.empty());
+        var population = new HistoricalReconstruction(settings, new HistoricalReconstruction.Policy("review-reconstruction", 2, List.of(),
+                Optional.empty(), Optional.empty()), new EventEngine(settings, eventPolicy, List.of()), context, Optional.empty())
+                .reconstructAll(List.of(scope));
+        assertTrue(population.cuts().getFirst().calendar().isPresent());
+        var schedule = new HorizonOutcomes.SchedulePolicy("review-schedule", Optional.empty(), Optional.empty());
+        var protocol = new ImpactStudy.Protocol("review-freeze", start, start.plusSeconds(400), start.plusSeconds(950), start.plusSeconds(1500),
+                Duration.ZERO, "fixture", Set.of(HistoricalReconstruction.Family.COMPANY), 1);
+        var cut = new Cut(start.plusSeconds(1600), start.plusSeconds(1600), Mode.SYNTHETIC, Use.KNOWN_CONTEXT, Optional.empty());
+        var samples = List.of(outcomeSample(start.plusSeconds(65), first), outcomeSample(start.plusSeconds(125), end));
+        var request = new ImpactStudy.Request(new HorizonOutcomes.Track(series, samples), HorizonOutcomes.Anchor.INFORMATION, Optional.empty(), cut);
+        var engine = outcomeStudy(protocol, schedule, fixture.journal, outcomePolicy, authoritySource.journal, authorityPolicy, authority);
+        var assessment = engine.evaluate(population, request);
+        var row = assessment.rows().getFirst();
+        assertEquals(qualifies, row.label().isPresent());
+        assertEquals(qualifies ? 1 : 0, assessment.pairs().size());
+        assertEquals(qualifies ? 1 : 0, assessment.counts().getFirst().eligibleRows());
+        if (authorityCommit > 65) {
+            assertEquals(HorizonOutcomes.State.AUTHORITY_UNAVAILABLE, row.outcome().state());
+        } else {
+            assertEquals(HorizonOutcomes.State.OBSERVED, row.outcome().state());
+            var proof = row.outcome().authority().orElseThrow().evidence();
+            assertEquals(Optional.of(start.plusSeconds(authorityCommit)), proof.committed());
+            var point = row.outcome().end().orElseThrow();
+            assertEquals(Optional.of(start.plusSeconds(outcomeCommit)), point.evidence().committed());
+            assertEquals(start.plusSeconds(129), point.evidence().clock(Field.QUALIFICATION).orElseThrow().bounds().orElseThrow().latest());
+        }
+        var reopened = new FixtureJournal(FixtureDatabase.activate(configuration), fixture.clock);
+        assertEquals(assessment, outcomeStudy(protocol, schedule, reopened, outcomePolicy, reopened, authorityPolicy, authority)
+                .evaluate(population, request));
+
+        if (qualifies) {
+            var label = row.label().orElseThrow();
+            assertEquals(start.plusSeconds(400), label.cutoff().decisionAt());
+            var future = new HorizonOutcomes.Series(series.dataset(), series.key(), "forged-future", HorizonOutcomes.Instrument.NIFTY_FUTURE,
+                    series.measure(), series.unit(), Optional.of(start.plusSeconds(800)));
+            var mismatch = engine.evaluate(population, new ImpactStudy.Request(new HorizonOutcomes.Track(future, samples),
+                    HorizonOutcomes.Anchor.INFORMATION, Optional.empty(), cut));
+            assertEquals(HorizonOutcomes.State.INCOMPATIBLE, mismatch.rows().getFirst().outcome().state());
+            assertTrue(mismatch.pairs().isEmpty());
+
+            var corrected = appendResearchQuote(fixture, outcomePolicy, series, 125, 510, 550, "corrected", "108", end);
+            fixture.clock.move(start.plusSeconds(1601));
+            var after = new ImpactStudy.Request(new HorizonOutcomes.Track(series, List.of(samples.getFirst(), samples.getLast(),
+                    outcomeSample(start.plusSeconds(125), corrected))), HorizonOutcomes.Anchor.INFORMATION, Optional.empty(), cut);
+            var revised = outcomeStudy(protocol, schedule, reopened, outcomePolicy, reopened, authorityPolicy, authority).evaluate(population, after);
+            assertEquals(new BigDecimal("0.08"), revised.rows().getFirst().outcome().simpleReturn().orElseThrow());
+            assertEquals(label, revised.pairs().getFirst().label());
+            var authorityTime = start.plusSeconds(65);
+            var authorityQuery = new AsOf(authority.publication().revision().logicalId(),
+                    new Cut(authorityTime, authorityTime, Mode.SYNTHETIC, Use.KNOWN_CONTEXT, Optional.empty()));
+            assertTrue(reopened.outbox().prepare(authorityPolicy, authorityQuery, UUID.randomUUID()).isEmpty());
+        }
+    }
+
+    private static ImpactStudy outcomeStudy(ImpactStudy.Protocol protocol, HorizonOutcomes.SchedulePolicy schedule,
+            FixtureJournal outcomeJournal, Policy outcomePolicy, FixtureJournal authorityJournal, Policy authorityPolicy,
+            OutcomeAuthority.Definition authority) {
+        return new ImpactStudy(protocol, new HorizonOutcomes(schedule, List.of(new EventEvidence.Journal(outcomeJournal, outcomePolicy)),
+                Optional.of(new OutcomeAuthority.Registry(new EventEvidence.Journal(authorityJournal, authorityPolicy), List.of(authority)))));
+    }
+
+    private static HorizonOutcomes.Sample outcomeSample(Instant timestamp, Observation fact) {
+        return new HorizonOutcomes.Sample(timestamp, new EventEvidence.Pointer(fact.claim().revision(), Category.MARKET, Optional.empty()));
+    }
+
+    private static Observation appendResearchQuote(Fixture fixture, Policy policy, HorizonOutcomes.Series series,
+            long observed, long declared, long committed, String edition, String value, Observation predecessor) {
+        var start = fixture.created;
+        fixture.clock.move(start.plusSeconds(declared));
+        var clocks = new EnumMap<Field, Stamp>(fixture.clocks().clocks());
+        clocks.put(Field.PROVIDER_OBSERVATION, Stamp.exact(start.plusSeconds(observed), Origin.SYNTHETIC, "fixture-provider-clock"));
+        var quote = new Observation(new Observation.Claim(fixture.ref("outcome-" + observed, edition),
+                predecessor == null ? Observation.Change.ORIGINAL : Observation.Change.CORRECTION,
+                Optional.ofNullable(predecessor).map(fact -> fact.claim().revision()), "fixture-quote"),
+                Category.MARKET, Observation.Role.HISTORICAL_RESEARCH, Optional.of(new Observation.MarketValue(series.key(),
+                        new BigDecimal(value), series.unit(), Observation.PriceBasis.OBSERVATION, Optional.empty())),
+                new TemporalEvidence(clocks, Optional.empty(), Optional.empty()),
+                Optional.of(new Observation.Provenance(Route.IN_MEMORY, Optional.of("invented-market-evidence"),
+                        policy.dataset().definitionVersion(), "fixture", Optional.empty())), new Observation.Quality(Set.of()),
+                Observation.Coverage.OBSERVED);
+        fixture.clock.move(start.plusSeconds(committed));
+        assertEquals(predecessor == null ? QUALIFIED : CORRECTION, fixture.journal.append(policy, quote).outcome());
+        return quote;
     }
 
     private static HistoricalReconstruction historicalNews(NewsFixture news, FixtureJournal journal, NewsEdition... editions) {

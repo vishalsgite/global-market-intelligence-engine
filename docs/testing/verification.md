@@ -110,3 +110,7 @@ Both reviewer cases under **GMIE-4.2C.4-IR-001** and two adjacent surprise cases
 ## Phase 4.3A and 4.2D synthetic research
 
 Historical reconstruction passed its focused gate before implementation of the study consumer. Final focused offline verification passed 230 cases. Full isolated verification passed 428 cases, including all 405 baseline cases and 60 PostgreSQL cases. Added 21 offline cases and two actual PostgreSQL cases. Zero failures, errors or skips remained. [4.3A executed scenarios](../status/phase-4.3a.md) · [4.2D executed scenarios](../status/phase-4.2d.md) · [Historical population blockers](../financial-research/historical-data-readiness.md).
+
+## Phase 4.3A–4.2D-R.1 research leakage and outcome authority
+
+All three **GMIE-4.3A-4.2D-IR-001** assertions failed on the reviewed production baseline `acdc39816e6fe28cd231a8ff9ba7bab058701b74` and passed unchanged after remediation. The focused isolated suite passed 143 cases. Full offline Maven verification passed 445 cases, including all 428 baseline cases and 64 actual PostgreSQL integrations, with zero failures, errors or skips. Added 13 offline cases and four PostgreSQL cases. The [remediation ledger](../status/phase-4.3a-4.2d-r.1.md) records stage freezes, native outcome authority, before-and-after commands, exact migration hashes and fixture cleanup.

@@ -2,6 +2,8 @@
 
 ## 0.1.0-SNAPSHOT
 
+- Remediated Phase 4.3A–4.2D-R.1. Descriptive responses are excluded from predictive evaluation. Predictive labels use exact stage-freeze vintages, and an independently qualified fixture publication binds each outcome series.
+
 - Added synthetic Phase 4.3A point-in-time reconstruction, pinned manifests and PostgreSQL replay checks, followed by the Phase 4.2D outcome-only horizon studies and chronological protocol scaffold. Real population and empirical gates remain open.
 
 - Closed the Phase 4.2C.4-R.1 assertion-binding findings for the synthetic consumer exchange. Exact producer and recipient assertions now govern article, comparison, withdrawal, monitoring and surprise projection.

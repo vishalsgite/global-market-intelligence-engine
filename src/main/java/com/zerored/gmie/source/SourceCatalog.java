@@ -12,9 +12,11 @@ public final class SourceCatalog {
     public static final String CONSTITUENT_FIXTURE_SCHEMA = "fixture-constituent-reference-v1";
     public static final String NEWS_FIXTURE_SCHEMA = "fixture-news-reference-v1";
     public static final String CONSUMER_WITNESS_SCHEMA = "fixture-constituent-consumer-witness-v1";
+    public static final String OUTCOME_AUTHORITY_SCHEMA = "fixture-outcome-authority-v1";
 
     public static boolean internalReferenceSchema(String schema) {
-        return CONSTITUENT_FIXTURE_SCHEMA.equals(schema) || NEWS_FIXTURE_SCHEMA.equals(schema) || CONSUMER_WITNESS_SCHEMA.equals(schema);
+        return CONSTITUENT_FIXTURE_SCHEMA.equals(schema) || NEWS_FIXTURE_SCHEMA.equals(schema)
+                || CONSUMER_WITNESS_SCHEMA.equals(schema) || OUTCOME_AUTHORITY_SCHEMA.equals(schema);
     }
 
     public enum Family { UPSTOX, FRED, RBI, SEBI, NSE, NSDL, PIB, MOSPI, SYNTHETIC }

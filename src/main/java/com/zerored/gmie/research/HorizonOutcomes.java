@@ -32,7 +32,7 @@ public final class HorizonOutcomes {
     public enum Measure { PRICE, VOLATILITY, BASIS, LIQUIDITY }
     public enum Instrument { NIFTY_SPOT, NIFTY_FUTURE }
     public enum State { OBSERVED, OBSERVED_ZERO, PARTIAL, MISSING, INCOMPATIBLE, CONFLICT, UNAUTHORIZED,
-        EXPIRED, TEMPORAL, CALENDAR_UNAVAILABLE, CLOSED, NO_EXACT_ENDPOINT, UNQUALIFIED_ANCHOR }
+        EXPIRED, TEMPORAL, CALENDAR_UNAVAILABLE, CLOSED, NO_EXACT_ENDPOINT, UNQUALIFIED_ANCHOR, AUTHORITY_UNAVAILABLE, CONTRACT_EXPIRED }
     public enum PathState { IMMEDIATE, DELAYED, CONTINUATION, REVERSAL, FLAT, UNAVAILABLE }
 
     public record Series(DatasetId dataset, String key, String definition, Instrument instrument, Measure measure,
@@ -92,15 +92,21 @@ public final class HorizonOutcomes {
     public record Excursion(BigDecimal maximum, BigDecimal minimum, int observedPoints) { }
     public record Result(State state, Series series, Anchor anchor, Optional<Instant> anchorEvidence,
             Optional<Window> window, Optional<Point> start, Optional<Point> end, Optional<BigDecimal> movement,
-            Optional<BigDecimal> simpleReturn, PathState path, Optional<Excursion> excursion) { }
+            Optional<BigDecimal> simpleReturn, PathState path, Optional<Excursion> excursion, Optional<OutcomeAuthority.Proof> authority) { }
     private record Plan(State state, Optional<Window> window) { }
     private record Read(State state, Optional<Point> point) { }
     private record Path(PathState state, Optional<Excursion> excursion) { }
 
     private final SchedulePolicy policy;
     private final Map<EventEvidence.Key, EventEvidence> readers;
+    private final Optional<OutcomeAuthority.Registry> authority;
 
     public HorizonOutcomes(SchedulePolicy policy, List<EventEvidence> readers) {
+        this(policy, readers, Optional.empty());
+    }
+
+    public HorizonOutcomes(SchedulePolicy policy, List<EventEvidence> readers, Optional<OutcomeAuthority.Registry> authority) {
+        this.authority = Objects.requireNonNull(authority);
         this.policy = Objects.requireNonNull(policy);
         if (readers.isEmpty() || readers.size() > 32 || readers.stream().map(EventEvidence::key)
                 .map(EventEvidence.Key::dataset).anyMatch(dataset -> !HistoricalReconstruction.outcomeDataset(dataset)))
@@ -120,22 +126,26 @@ public final class HorizonOutcomes {
         if (source == null) return unavailable(State.MISSING, track.series(), anchor, windows, plan.window());
         if (!window.until().isBefore(outcomeCut.decisionAt()))
             return unavailable(State.TEMPORAL, track.series(), anchor, windows, plan.window());
-        if (track.series().expiry().filter(expiry -> !window.until().isBefore(expiry)).isPresent())
-            return unavailable(State.INCOMPATIBLE, track.series(), anchor, windows, plan.window());
+        var qualified = authority.map(registry -> registry.qualify(track.series(), source.schema(), manifest, window))
+                .orElseGet(() -> new OutcomeAuthority.Qualification(State.AUTHORITY_UNAVAILABLE, Optional.empty()));
+        if (qualified.proof().isEmpty()) return unavailable(qualified.state(), track.series(), anchor, windows, plan.window());
+        var proof = qualified.proof().orElseThrow();
+        if (proof.definition().series().expiry().filter(expiry -> !window.until().isBefore(expiry)).isPresent())
+            return unavailable(State.CONTRACT_EXPIRED, track.series(), anchor, windows, plan.window());
 
-        var start = read(track, window.from(), outcomeCut, source, window.overnightGap());
-        var end = read(track, window.until(), outcomeCut, source, false);
+        var start = read(track, window.from(), outcomeCut, source, window.overnightGap(), proof.definition());
+        var end = read(track, window.until(), outcomeCut, source, false, proof.definition());
         if (start.point().isEmpty() || end.point().isEmpty()) {
             var state = failed(start, end);
             return new Result(state, track.series(), anchor, windows, plan.window(), start.point(), end.point(),
-                    Optional.empty(), Optional.empty(), PathState.UNAVAILABLE, Optional.empty());
+                    Optional.empty(), Optional.empty(), PathState.UNAVAILABLE, Optional.empty(), qualified.proof());
         }
         var movement = end.point().orElseThrow().value().subtract(start.point().orElseThrow().value());
         var simpleReturn = track.series().measure() == Measure.PRICE
                 ? Optional.of(movement.divide(start.point().orElseThrow().value(), MATH)) : Optional.<BigDecimal>empty();
-        var path = path(track, window, outcomeCut, source, start.point().orElseThrow(), end.point().orElseThrow(), movement);
+        var path = path(track, window, outcomeCut, source, start.point().orElseThrow(), end.point().orElseThrow(), movement, proof.definition());
         return new Result(movement.signum() == 0 ? State.OBSERVED_ZERO : State.OBSERVED, track.series(), anchor, windows,
-                plan.window(), start.point(), end.point(), Optional.of(movement), simpleReturn, path.state(), path.excursion());
+                plan.window(), start.point(), end.point(), Optional.of(movement), simpleReturn, path.state(), path.excursion(), qualified.proof());
     }
 
     private static Optional<Instant> descriptive(HistoricalReconstruction.Manifest manifest, Optional<String> selected, Anchor anchor) {
@@ -202,7 +212,8 @@ public final class HorizonOutcomes {
     private static Instant open(GlobalSession session) { return session.window().orElseThrow().from(); }
     private static Instant close(GlobalSession session) { return session.window().orElseThrow().until(); }
 
-    private static Read read(Track track, Instant timestamp, Cut cut, EventEvidence reader, boolean closeOnly) {
+    private static Read read(Track track, Instant timestamp, Cut cut, EventEvidence reader, boolean closeOnly,
+            OutcomeAuthority.Definition authority) {
         var samples = track.samples().stream().filter(value -> value.at().equals(timestamp)).toList();
         if (samples.isEmpty()) return new Read(State.NO_EXACT_ENDPOINT, Optional.empty());
         var points = new ArrayList<Point>();
@@ -225,12 +236,14 @@ public final class HorizonOutcomes {
             }
             var observation = result.observation().orElseThrow();
             var value = HistoricalReconstruction.quantity(observation).filter(quantity ->
-                    quantity.series().equals(track.series().key()) && quantity.unit().equals(track.series().unit().name()));
+                    quantity.series().equals(authority.series().key()) && quantity.unit().equals(authority.series().unit().name()));
             var timestampProof = Optional.ofNullable(observation.temporal().clocks().get(TemporalEvidence.Field.PROVIDER_OBSERVATION))
                     .flatMap(TemporalEvidence.Stamp::bounds).filter(bounds -> bounds.earliest().equals(timestamp) && bounds.latest().equals(timestamp));
             if (value.isEmpty() || timestampProof.isEmpty() || observation.coverage() != Observation.Coverage.OBSERVED
+                    || observation.provenance().filter(item -> item.schemaVersion().equals(authority.schema())).isEmpty()
                     || !observation.quality().findings().isEmpty()
                     || (track.series().measure() == Measure.PRICE && (!(observation.value().orElseThrow() instanceof Observation.MarketValue quote)
+                            || !authority.priceBases().contains(quote.basis())
                             || quote.basis() != (closeOnly ? Observation.PriceBasis.VERIFIED_CLOSE : Observation.PriceBasis.OBSERVATION)
                             || quote.value().signum() <= 0))
                     || (track.series().measure() != Measure.PRICE && !(observation.value().orElseThrow() instanceof Observation.EconomicValue))) {
@@ -251,11 +264,12 @@ public final class HorizonOutcomes {
         return start.state() == State.NO_EXACT_ENDPOINT || end.state() == State.NO_EXACT_ENDPOINT ? State.NO_EXACT_ENDPOINT : State.MISSING;
     }
 
-    private Path path(Track track, Window window, Cut cut, EventEvidence source, Point start, Point end, BigDecimal movement) {
+    private Path path(Track track, Window window, Cut cut, EventEvidence source, Point start, Point end, BigDecimal movement,
+            OutcomeAuthority.Definition authority) {
         if (window.acrossClosure() || policy.immediateAt().isEmpty()) return new Path(PathState.UNAVAILABLE, Optional.empty());
         var intermediate = window.from().plus(policy.immediateAt().orElseThrow());
         if (!intermediate.isBefore(window.until())) return new Path(PathState.UNAVAILABLE, Optional.empty());
-        var earlier = read(track, intermediate, cut, source, false);
+        var earlier = read(track, intermediate, cut, source, false, authority);
         if (earlier.point().isEmpty()) return new Path(PathState.UNAVAILABLE, Optional.empty());
         var response = earlier.point().orElseThrow().value().subtract(start.value());
         var following = end.value().subtract(earlier.point().orElseThrow().value());
@@ -269,6 +283,6 @@ public final class HorizonOutcomes {
 
     private static Result unavailable(State state, Series series, Anchor anchor, Optional<Instant> time, Optional<Window> window) {
         return new Result(state, series, anchor, time, window, Optional.empty(), Optional.empty(),
-                Optional.empty(), Optional.empty(), PathState.UNAVAILABLE, Optional.empty());
+                Optional.empty(), Optional.empty(), PathState.UNAVAILABLE, Optional.empty(), Optional.empty());
     }
 }

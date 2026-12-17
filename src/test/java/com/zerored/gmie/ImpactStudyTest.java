@@ -14,6 +14,17 @@ import com.zerored.gmie.news.NewsModel;
 import com.zerored.gmie.research.HistoricalReconstruction;
 import com.zerored.gmie.research.HorizonOutcomes;
 import com.zerored.gmie.research.ImpactStudy;
+import com.zerored.gmie.research.OutcomeAuthority;
+import com.zerored.gmie.context.DomesticAuthority;
+import com.zerored.gmie.event.EventEvidence;
+import com.zerored.gmie.source.SourceCatalog;
+import com.zerored.gmie.temporal.TemporalEvidence;
+import com.zerored.gmie.temporal.TemporalEvidence.Cut;
+import com.zerored.gmie.temporal.TemporalEvidence.Field;
+import com.zerored.gmie.temporal.TemporalEvidence.Origin;
+import com.zerored.gmie.temporal.TemporalEvidence.Position;
+import com.zerored.gmie.temporal.TemporalEvidence.Stamp;
+import com.zerored.gmie.temporal.TemporalEvidence.Window;
 import com.zerored.gmie.source.SourceCatalog.Category;
 import com.zerored.gmie.source.SourceCatalog.DatasetId;
 import java.math.BigDecimal;
@@ -28,6 +39,250 @@ class ImpactStudyTest {
     private static final DatasetId PRICE = new DatasetId(PROVIDER, "event-memory-outcome-nifty");
     private static final HorizonOutcomes.Series SPOT = new HorizonOutcomes.Series(PRICE, "invented-nifty-spot", "fixture-close-policy",
             HorizonOutcomes.Instrument.NIFTY_SPOT, HorizonOutcomes.Measure.PRICE, Observation.Unit.INDEX_POINTS, Optional.empty());
+
+    @Test
+    void reviewDescriptiveReactionBeforeDecisionCannotEnterPredictivePairs() {
+        var fixture = new Fixture();
+        var story = fixture.story("Aurora reported higher profit.", A_WATCH, NewsEvidence.Geography.DOMESTIC);
+        var history = build(List.of(), List.of(story), Set.of(story.scope()), List.of(), fixture, false, context(sessions()));
+        var population = history.reconstructAll(List.of(history(100, 10, 45, new EventModel.Forecast(1))));
+        var event = population.cuts().getFirst().news().getFirst().events().getFirst().economicId();
+        var prices = points(quote(20, "100"), quote(80, "102"));
+        var result = studyFor(protocol(400, 950, 0), prices)
+                .evaluate(population, outcomeRequest(SPOT, prices, HorizonOutcomes.Anchor.OCCURRENCE, event, 200));
+        var row = result.rows().getFirst();
+        assertEquals(HorizonOutcomes.State.OBSERVED, row.outcome().state());
+        assertEquals(at(20), row.outcome().window().orElseThrow().from());
+        assertEquals(at(80), row.outcome().window().orElseThrow().until());
+        assertEquals(at(100), row.decision().decisionAt());
+        assertEquals(new BigDecimal("0.02"), row.outcome().simpleReturn().orElseThrow());
+        assertTrue(result.pairs().isEmpty(), () -> "Predictive pairs=" + result.pairs().size()
+                + ", inclusion=" + row.inclusion() + ", eligible training rows=" + result.counts().getFirst().eligibleRows());
+        assertNotEquals(ImpactStudy.Inclusion.ELIGIBLE, row.inclusion());
+        assertEquals(0, result.counts().getFirst().eligibleRows());
+        assertTrue(result.trainingScales().isEmpty());
+    }
+
+    @Test
+    void reviewOutcomeLearnedAfterValidationBoundaryCannotEnterTrainingPairs() {
+        var population = build(List.of(), List.of(), Set.of(), List.of(), new Fixture(), false, context(sessions()))
+                .reconstructAll(List.of(request(65)));
+        var late = time(quote(125, "102"), clock(clocks(at(450)),
+                com.zerored.gmie.temporal.TemporalEvidence.Field.PROVIDER_OBSERVATION, stamp(at(125))));
+        var result = evaluate(population, protocol(400, 950, 0), SPOT, points(quote(65, "100"), late));
+        var row = result.rows().getFirst();
+        assertEquals(HorizonOutcomes.State.OBSERVED, row.outcome().state());
+        assertEquals(ImpactStudy.Split.TRAINING, row.split());
+        assertTrue(result.pairs().isEmpty(), () -> "Predictive pairs=" + result.pairs().size()
+                + ", inclusion=" + row.inclusion() + ", eligible training rows=" + result.counts().getFirst().eligibleRows()
+                + ", scales=" + result.trainingScales().size());
+        assertNotEquals(ImpactStudy.Inclusion.ELIGIBLE, row.inclusion());
+        assertEquals(0, result.counts().getFirst().eligibleRows());
+        assertTrue(result.trainingScales().isEmpty());
+    }
+
+    @Test
+    void reviewCallerCannotReinterpretGenuineSpotAsFuture() {
+        var population = build(List.of(), List.of(), Set.of(), List.of(), new Fixture(), false, context(sessions()))
+                .reconstructAll(List.of(request(65)));
+        var prices = points(quote(65, "100"), quote(125, "102"));
+        var spot = evaluate(population, protocol(400, 950, 0), SPOT, prices);
+        assertEquals(new BigDecimal("0.02"), spot.rows().getFirst().outcome().simpleReturn().orElseThrow());
+
+        var conflicting = new HorizonOutcomes.Series(PRICE, SPOT.key(), "invented-other-future-definition", HorizonOutcomes.Instrument.NIFTY_FUTURE,
+                HorizonOutcomes.Measure.PRICE, Observation.Unit.INDEX_POINTS, Optional.of(at(800)));
+        var result = evaluate(population, protocol(400, 950, 0), conflicting, prices);
+        var row = result.rows().getFirst();
+        assertTrue(row.outcome().simpleReturn().isEmpty(), () -> "State=" + row.outcome().state()
+                + ", simple return=" + row.outcome().simpleReturn());
+        assertTrue(result.pairs().isEmpty());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.EnumSource(value = Field.class, names = {"SOURCE_PUBLICATION", "RECEIPT", "FIRST_KNOWN", "QUALIFICATION"})
+    void eachKnowledgeClockIndependentlyGatesTheTrainingFreeze(Field field) {
+        var population = forecastPopulation(65);
+        var first = quote(65, "100");
+        var before = endpointWithClock(field, stamp(at(399)));
+        var overlapping = endpointWithClock(field, Stamp.bounded(at(398), at(400), Origin.SYNTHETIC, "review-boundary"));
+        var accepted = evaluate(population, protocol(400, 950, 0), SPOT, points(first, before));
+        var withheld = evaluate(population, protocol(400, 950, 0), SPOT, points(first, overlapping));
+        assertEquals(ImpactStudy.Inclusion.ELIGIBLE, accepted.rows().getFirst().inclusion());
+        assertEquals(1, accepted.counts().getFirst().eligibleRows());
+        assertEquals(accepted.rows().getFirst().label().orElseThrow(), accepted.pairs().getFirst().label());
+        assertEquals(cut(400), accepted.pairs().getFirst().label().cutoff());
+        assertFalse(accepted.trainingScales().isEmpty());
+        assertEquals(HorizonOutcomes.State.OBSERVED, withheld.rows().getFirst().outcome().state());
+        assertEquals(ImpactStudy.Inclusion.OUTCOME_UNAVAILABLE_AT_FREEZE, withheld.rows().getFirst().inclusion());
+        assertEquals(Optional.of(HorizonOutcomes.State.TEMPORAL), withheld.rows().getFirst().labelState());
+        assertEquals(0, withheld.counts().getFirst().eligibleRows());
+        assertTrue(withheld.pairs().isEmpty());
+        assertTrue(withheld.trainingScales().isEmpty());
+        assertEquals(accepted.rows().getFirst().manifest(), withheld.rows().getFirst().manifest());
+    }
+
+    @Test
+    void exactFreezeEqualityUsesTheExistingCausalPositionRules() {
+        var population = forecastPopulation(65);
+        var defaults = protocol(400, 950, 0);
+        var ordered = new ImpactStudy.Protocol(defaults.version(), defaults.trainingFrom(), defaults.validationFrom(), defaults.holdoutFrom(),
+                defaults.holdoutUntil(), defaults.embargo(), defaults.embargoRationale(), defaults.quietFamilies(),
+                defaults.minimumIndependentControls(), orderedCut(400, 5), cut(950));
+        var plain = endpointWithClock(Field.AVAILABILITY, stamp(at(400)));
+        assertTrue(evaluate(population, defaults, SPOT, points(quote(65, "100"), plain)).pairs().isEmpty());
+
+        for (var offset : List.of(4L, 5L, 6L)) {
+            var disambiguated = endpointWithClock(Field.AVAILABILITY, Stamp.exact(at(400), Origin.SYNTHETIC, "ordered-label",
+                    Optional.of(new Position("outcome-positions", offset))));
+            var result = evaluate(population, ordered, SPOT, points(quote(65, "100"), disambiguated));
+            assertEquals(offset == 4, result.rows().getFirst().label().isPresent(), () -> "Outcome offset " + offset);
+        }
+        var earlierWallTime = endpointWithClock(Field.AVAILABILITY, Stamp.exact(at(399), Origin.SYNTHETIC, "ordered-label",
+                Optional.of(new Position("outcome-positions", 6))));
+        assertTrue(evaluate(population, ordered, SPOT, points(quote(65, "100"), earlierWallTime)).pairs().isEmpty());
+    }
+
+    @Test
+    void aLaterCorrectionChangesTheObservationButPreservesTheTrainingLabelIdentity() {
+        var population = forecastPopulation(65);
+        var start = quote(65, "100");
+        var end = quote(125, "102");
+        var edit = revised(end, "correction", Observation.Change.CORRECTION, end.claim().revision(), at(520));
+        var correction = new Observation(edit.claim(), edit.category(), edit.role(),
+                Optional.of(new Observation.MarketValue(SPOT.key(), new BigDecimal("110"), SPOT.unit(), Observation.PriceBasis.OBSERVATION, Optional.empty())),
+                clock(edit.temporal(), Field.PROVIDER_OBSERVATION, stamp(at(125))), edit.provenance(), edit.quality(), edit.coverage());
+        var initial = evaluate(population, protocol(400, 950, 0), SPOT, points(start, end));
+        var after = evaluate(population, protocol(400, 950, 0), SPOT, points(start, end, correction));
+        assertEquals(0, new BigDecimal("0.10").compareTo(after.rows().getFirst().outcome().simpleReturn().orElseThrow()));
+        assertEquals(initial.pairs().getFirst().label(), after.pairs().getFirst().label());
+        assertEquals(new BigDecimal("0.02"), after.pairs().getFirst().label().outcome().simpleReturn().orElseThrow());
+        assertEquals(initial.trainingScales(), after.trainingScales());
+        assertEquals(initial.counts(), after.counts());
+        assertNotEquals(initial.id(), after.id());
+        var missingOrigin = evaluate(population, protocol(400, 950, 0), SPOT, points(start, correction));
+        assertTrue(missingOrigin.pairs().isEmpty());
+    }
+
+    @Test
+    void validationAndLockedHoldoutUseDifferentCutoffs() {
+        var research = build(List.of(), List.of(), Set.of(), List.of(), new Fixture(), false, context(sessions()));
+        var population = research.reconstructAll(List.of(request(565), request(1065)));
+        var validationEnd = time(quote(625, "102"), clock(clocks(at(951)), Field.PROVIDER_OBSERVATION, stamp(at(625))));
+        var holdoutEnd = time(quote(1125, "102"), clock(clocks(at(1250)), Field.PROVIDER_OBSERVATION, stamp(at(1125))));
+        var facts = points(quote(565, "100"), validationEnd, quote(1065, "100"), holdoutEnd);
+        var study = studyFor(protocol(400, 950, 0), facts);
+        var observation = outcomeRequest(SPOT, facts, HorizonOutcomes.Anchor.INFORMATION, null, 1600);
+        var early = study.evaluate(population, new ImpactStudy.Request(observation.outcomes(), observation.anchor(), observation.event(),
+                observation.outcomeCut(), Optional.of(cut(1200))));
+        var later = study.evaluate(population, new ImpactStudy.Request(observation.outcomes(), observation.anchor(), observation.event(),
+                observation.outcomeCut(), Optional.of(cut(1300))));
+        assertEquals(Optional.of(cut(950)), early.rows().getFirst().labelCut());
+        assertEquals(Optional.of(cut(1200)), early.rows().getLast().labelCut());
+        assertTrue(early.pairs().isEmpty());
+        assertEquals(0, later.counts().get(1).eligibleRows());
+        assertEquals(1, later.counts().getLast().eligibleRows());
+        assertEquals(cut(1300), later.pairs().getFirst().label().cutoff());
+        assertEquals(ImpactStudy.Split.LOCKED_HOLDOUT, later.rows().getLast().split());
+        var noHoldout = study.evaluate(population, new ImpactStudy.Request(observation.outcomes(), observation.anchor(), observation.event(),
+                observation.outcomeCut(), Optional.empty()));
+        assertEquals(ImpactStudy.Inclusion.FREEZE_UNAVAILABLE, noHoldout.rows().getLast().inclusion());
+    }
+
+    @Test
+    void nativeFutureAuthorityBindsTypeDefinitionExpiryAndThePriceBasis() {
+        var population = forecastPopulation(65);
+        var future = new HorizonOutcomes.Series(PRICE, "invented-nifty-future", "invented-june-contract", HorizonOutcomes.Instrument.NIFTY_FUTURE,
+                HorizonOutcomes.Measure.PRICE, Observation.Unit.INDEX_POINTS, Optional.of(at(800)));
+        var facts = points(quote(future, 65, "100"), quote(future, 125, "103"), quote(65, "110"), quote(125, "112"));
+        var lane = outcomeLane(List.of(reader(PRICE, Category.MARKET, facts)), List.of(authority(future), authority(SPOT)));
+        var engine = new ImpactStudy(protocol(400, 950, 0), lane);
+        var futureFacts = facts.subList(0, 2);
+        assertEquals(new BigDecimal("0.03"), engine.evaluate(population, outcomeRequest(future, futureFacts, HorizonOutcomes.Anchor.INFORMATION,
+                null, 1600)).pairs().getFirst().label().outcome().simpleReturn().orElseThrow());
+        var spot = engine.evaluate(population, outcomeRequest(SPOT, facts.subList(2, 4), HorizonOutcomes.Anchor.INFORMATION, null, 1600));
+        assertEquals(HorizonOutcomes.Instrument.NIFTY_SPOT, spot.pairs().getFirst().label().outcome().authority().orElseThrow().definition().series().instrument());
+
+        var wrongType = new HorizonOutcomes.Series(PRICE, future.key(), future.definition(), HorizonOutcomes.Instrument.NIFTY_SPOT,
+                future.measure(), future.unit(), Optional.empty());
+        var wrongExpiry = new HorizonOutcomes.Series(PRICE, future.key(), future.definition(), future.instrument(),
+                future.measure(), future.unit(), Optional.of(at(900)));
+        for (var declaration : List.of(wrongType, wrongExpiry)) {
+            var result = engine.evaluate(population, outcomeRequest(declaration, futureFacts, HorizonOutcomes.Anchor.INFORMATION, null, 1600));
+            assertEquals(HorizonOutcomes.State.INCOMPATIBLE, result.rows().getFirst().outcome().state());
+            assertTrue(result.pairs().isEmpty());
+        }
+
+        var expired = new HorizonOutcomes.Series(PRICE, future.key(), future.definition(), future.instrument(),
+                future.measure(), future.unit(), Optional.of(at(100)));
+        var expiringLane = outcomeLane(List.of(reader(PRICE, Category.MARKET, facts)), List.of(authority(expired)));
+        var result = new ImpactStudy(protocol(400, 950, 0), expiringLane).evaluate(population,
+                outcomeRequest(expired, futureFacts, HorizonOutcomes.Anchor.INFORMATION, null, 1600));
+        assertEquals(HorizonOutcomes.State.CONTRACT_EXPIRED, result.rows().getFirst().outcome().state());
+        assertTrue(result.pairs().isEmpty());
+    }
+
+    @Test
+    void missingConflictingAndWrongSessionAuthoritiesWithholdReturns() {
+        var population = forecastPopulation(65);
+        var points = points(quote(65, "100"), quote(125, "102"));
+        var market = reader(PRICE, Category.MARKET, points);
+        var request = outcomeRequest(SPOT, points, HorizonOutcomes.Anchor.INFORMATION, null, 1600);
+        var none = new HorizonOutcomes(new HorizonOutcomes.SchedulePolicy("fixture", Optional.empty(), Optional.empty()), List.of(market));
+        assertEquals(HorizonOutcomes.State.AUTHORITY_UNAVAILABLE,
+                new ImpactStudy(protocol(400, 950, 0), none).evaluate(population, request).rows().getFirst().outcome().state());
+
+        var base = authority(SPOT);
+        var wrongVenue = new OutcomeAuthority.Definition("fixture-wrong-venue", SPOT, base.schema(), base.underlying(), base.calendar(),
+                base.calendarDataset(), "wrong-venue", base.calendarVersion(), base.effective(), base.priceBases(),
+                new EventEvidence.Pointer(ref(AUTHORITY_PUBLISHER.id(), "another-authority", "first"), Category.PUBLICATION, Optional.empty()));
+        var wrong = new ImpactStudy(protocol(400, 950, 0), outcomeLane(List.of(market), List.of(wrongVenue))).evaluate(population, request);
+        assertEquals(HorizonOutcomes.State.INCOMPATIBLE, wrong.rows().getFirst().outcome().state());
+        var conflict = new ImpactStudy(protocol(400, 950, 0), outcomeLane(List.of(market), List.of(base, wrongVenue))).evaluate(population, request);
+        assertEquals(HorizonOutcomes.State.CONFLICT, conflict.rows().getFirst().outcome().state());
+        assertTrue(conflict.pairs().isEmpty());
+    }
+
+    @Test
+    void callerMeasureCannotOverrideAuthorizedNumericSummary() {
+        var dataset = new DatasetId(PROVIDER, "event-memory-outcome-review-basis");
+        var nativeSeries = new HorizonOutcomes.Series(dataset, "invented-basis", "fixture-basis", HorizonOutcomes.Instrument.NIFTY_FUTURE,
+                HorizonOutcomes.Measure.BASIS, Observation.Unit.BASIS_POINTS, Optional.of(at(600)));
+        var forged = new HorizonOutcomes.Series(dataset, nativeSeries.key(), nativeSeries.definition(), nativeSeries.instrument(),
+                HorizonOutcomes.Measure.LIQUIDITY, nativeSeries.unit(), nativeSeries.expiry());
+        var facts = java.util.stream.LongStream.of(65, 125).mapToObj(second -> {
+            var fact = economic(dataset, "summary-" + second, second + 5);
+            return new Observation(fact.claim(), fact.category(), fact.role(),
+                    Optional.of(new Observation.EconomicValue(nativeSeries.key(), java.time.LocalDate.of(2025, 1, 3),
+                            BigDecimal.valueOf(second), nativeSeries.unit())), fact.temporal(), fact.provenance(), fact.quality(), fact.coverage());
+        }).toList();
+        var engine = new ImpactStudy(protocol(400, 950, 0),
+                outcomeLane(List.of(reader(dataset, Category.ECONOMIC, facts)), List.of(authority(nativeSeries))));
+        var population = forecastPopulation(65);
+        assertEquals(BigDecimal.valueOf(60), engine.evaluate(population, outcomeRequest(nativeSeries, facts, HorizonOutcomes.Anchor.INFORMATION,
+                null, 1600)).pairs().getFirst().label().outcome().movement().orElseThrow());
+        var mismatch = engine.evaluate(population, outcomeRequest(forged, facts, HorizonOutcomes.Anchor.INFORMATION, null, 1600));
+        assertEquals(HorizonOutcomes.State.INCOMPATIBLE, mismatch.rows().getFirst().outcome().state());
+        assertTrue(mismatch.pairs().isEmpty());
+    }
+
+    private static HistoricalReconstruction.Population forecastPopulation(long second) {
+        return build(List.of(), List.of(), Set.of(), List.of(), new Fixture(), false,
+                context(sessions(), List.of(economic(MACRO, "fixture-training-feature", 12))))
+                .reconstructAll(List.of(request(second)));
+    }
+
+    private static Observation endpointWithClock(Field field, Stamp stamp) {
+        var end = quote(125, "102");
+        var evidence = clock(clocks(at(399)), Field.PROVIDER_OBSERVATION, SyntheticFixtures.stamp(at(125)));
+        for (var processing : List.of(Field.FIRST_OBSERVED, Field.RECEIPT, Field.FIRST_KNOWN, Field.QUALIFICATION))
+            evidence = clock(evidence, processing, SyntheticFixtures.stamp(at(399)));
+        return time(end, clock(evidence, field, stamp));
+    }
+
+    private static Cut orderedCut(long second, long offset) {
+        return new Cut(at(second), at(second), TemporalEvidence.Mode.SYNTHETIC, TemporalEvidence.Use.KNOWN_CONTEXT,
+                Optional.of(new Position("outcome-positions", offset)));
+    }
 
     @Test
     void futureOutcomeChangesDoNotEnterFeaturesAndPositiveNewsAllowsNegativeZeroOrMissing() {
@@ -222,8 +477,7 @@ class ImpactStudyTest {
         }).toList();
         var population = build(List.of(), List.of(), Set.of(), List.of(), new Fixture(), false, context(sessions()))
                 .reconstructAll(List.of(request(65)));
-        var inputs = new HorizonOutcomes(new HorizonOutcomes.SchedulePolicy("fixture-s2", Optional.empty(), Optional.empty()),
-                List.of(reader(dataset, Category.ECONOMIC, facts)));
+        var inputs = outcomeLane(List.of(reader(dataset, Category.ECONOMIC, facts)), List.of(authority(series)));
         var function = new ImpactStudy(protocol(400, 950, 0), inputs);
         var result = function.evaluate(population, outcomeRequest(series, facts, HorizonOutcomes.Anchor.INFORMATION, null, 200))
                 .rows().getFirst().outcome();
@@ -248,8 +502,31 @@ class ImpactStudyTest {
     }
 
     private static ImpactStudy studyFor(ImpactStudy.Protocol policy, List<Observation> facts) {
-        return new ImpactStudy(policy, new HorizonOutcomes(new HorizonOutcomes.SchedulePolicy("fixture-horizon-v1", Optional.of(Duration.ofMinutes(30)),
-                Optional.of(Duration.ofSeconds(30))), List.of(reader(PRICE, Category.MARKET, facts))));
+        return new ImpactStudy(policy, outcomeLane(List.of(reader(PRICE, Category.MARKET, facts)), List.of(authority(SPOT))));
+    }
+
+    private static final SourceCatalog.Dataset AUTHORITY_PUBLISHER =
+            dataset("event-memory-research-outcome-authority", SourceCatalog.OUTCOME_AUTHORITY_SCHEMA);
+
+    private static OutcomeAuthority.Definition authority(HorizonOutcomes.Series series) {
+        var reference = ref(AUTHORITY_PUBLISHER.id(), series.key() + "-" + series.definition(), "first");
+        return new OutcomeAuthority.Definition("fixture-native-authority", series, "fixture-schema", DomesticAuthority.Underlying.NIFTY_50,
+                "domestic", new DatasetId(PROVIDER, "event-memory-history-calendar"), "invented-nifty", "calendar-v1",
+                new Window(at(-69_000), at(8500)), series.measure() == HorizonOutcomes.Measure.PRICE
+                        ? Set.of(Observation.PriceBasis.OBSERVATION, Observation.PriceBasis.VERIFIED_CLOSE) : Set.of(),
+                new EventEvidence.Pointer(reference, Category.PUBLICATION, Optional.empty()));
+    }
+
+    private static HorizonOutcomes outcomeLane(List<EventEvidence> sources, List<OutcomeAuthority.Definition> definitions) {
+        var markers = definitions.stream().map(definition -> new Observation(new Observation.Claim(definition.publication().revision(),
+                Observation.Change.ORIGINAL, Optional.empty(), "fixture-authority"), Category.PUBLICATION, Observation.Role.PUBLICATION_REFERENCE,
+                Optional.of(new Observation.PublicationReference(definition.reference())), clocks(at(-70_000)),
+                Optional.of(new Observation.Provenance(SourceCatalog.Route.IN_MEMORY, Optional.of("invented-series-authority"),
+                        SourceCatalog.OUTCOME_AUTHORITY_SCHEMA, "fixture", Optional.empty())), new Observation.Quality(Set.of()),
+                Observation.Coverage.OBSERVED)).toList();
+        var publisher = new EventEvidence.Memory(AUTHORITY_PUBLISHER, Category.PUBLICATION, rights(AUTHORITY_PUBLISHER, null), policies(), markers);
+        return new HorizonOutcomes(new HorizonOutcomes.SchedulePolicy("fixture-horizon-v1", Optional.of(Duration.ofMinutes(30)),
+                Optional.of(Duration.ofSeconds(30))), sources, Optional.of(new OutcomeAuthority.Registry(publisher, definitions)));
     }
 
     private static ImpactStudy.Request outcomeRequest(HorizonOutcomes.Series series, List<Observation> facts, HorizonOutcomes.Anchor anchor,
@@ -266,9 +543,17 @@ class ImpactStudyTest {
     }
 
     private static Observation quote(long second, String value, Observation.Unit unit, Observation.PriceBasis basis) {
-        var original = market(PRICE, "point-" + (second + 100000), at(second + 5));
+        return quote(SPOT, second, value, unit, basis);
+    }
+
+    private static Observation quote(HorizonOutcomes.Series series, long second, String value) {
+        return quote(series, second, value, series.unit(), Observation.PriceBasis.OBSERVATION);
+    }
+
+    private static Observation quote(HorizonOutcomes.Series series, long second, String value, Observation.Unit unit, Observation.PriceBasis basis) {
+        var original = market(series.dataset(), series.key() + "-point-" + (second + 100000), at(second + 5));
         return new Observation(original.claim(), Category.MARKET, Observation.Role.HISTORICAL_RESEARCH,
-                Optional.of(new Observation.MarketValue(SPOT.key(), new BigDecimal(value), unit, basis,
+                Optional.of(new Observation.MarketValue(series.key(), new BigDecimal(value), unit, basis,
                         basis == Observation.PriceBasis.VERIFIED_CLOSE ? Optional.of("invented-close-proof") : Optional.empty())),
                 original.temporal(), original.provenance(), original.quality(), original.coverage());
     }
