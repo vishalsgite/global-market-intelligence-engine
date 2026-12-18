@@ -73,16 +73,66 @@ public final class OperationalEvidenceJournal {
                 pin.subscription(), stream.id(), pin.cluster(), pin.topicId(), pin.topic(), pin.partition());
     }
 
+    public Optional<Instant> calendarAccess(Stream stream, String segment, String origin, String calendar, String venue, String version) {
+        requireEnvironment(stream);
+        return repository.query("SELECT gmie_operational.mbdc_calendar_access(?,?::text[],?,?,?,?,?)",
+                row -> { var value=row.getObject(1, java.time.OffsetDateTime.class); return value==null ? null : value.toInstant(); },
+                stream.id(),stream.key(),segment,origin,calendar,venue,version);
+    }
+
+    public enum BrokerScope { INCLUDED, EXCLUDED, CONTRADICTORY, UNKNOWN }
+
+    public BrokerScope brokerScope(Stream stream, BrokerPin pin, String provider, UUID instrument, long token,
+                                   Instant source, Instant receipt) {
+        requireEnvironment(stream);
+        if (nextPosition(stream, pin).isEmpty()) return BrokerScope.UNKNOWN;
+        return repository.query("SELECT gmie_operational.mbdc_scope_at(?,?,?,?,?,?)",
+                row -> BrokerScope.valueOf(row.getString(1)), pin.subscription(), provider, instrument, token,
+                OperationalRepository.sqlTime(source), OperationalRepository.sqlTime(receipt)).orElseThrow();
+    }
+
+    public boolean excludeBroker(Stream stream, BrokerPin pin, long offset, String provider, UUID instrument, long token,
+                                 Instant source, Instant receipt) {
+        requireEnvironment(stream);
+        if (offset < 0 || token < 1 || stream.category() != Category.MARKET) return false;
+        return repository.query("SELECT gmie_operational.exclude_mbdc(?,?,?,?,?,?,?,?,?,?,?,?)",
+                row -> row.getBoolean(1), pin.subscription(), stream.id(), pin.cluster(), pin.topicId(), pin.topic(), pin.partition(),
+                offset, provider, instrument, token, OperationalRepository.sqlTime(source), OperationalRepository.sqlTime(receipt))
+                .orElse(false);
+    }
+
     public OperationalRepository.Admission append(Stream stream, Observation observation) {
-        return append(stream, observation, Optional.empty(), 0);
+        return append(stream, observation, Optional.empty(), 0, Optional.empty(), List.of());
     }
 
     public OperationalRepository.Admission appendBroker(Stream stream, Observation observation, BrokerPin pin, long offset) {
         if (offset < 0 || stream.category() != Category.MARKET) return OperationalRepository.Admission.INCOMPATIBLE;
-        return append(stream, observation, Optional.of(pin), offset);
+        return append(stream, observation, Optional.of(pin), offset, Optional.empty(), List.of());
     }
 
-    private OperationalRepository.Admission append(Stream stream, Observation observation, Optional<BrokerPin> broker, long offset) {
+    public record BrokerMarketIdentity(String provider, UUID instrument, long token, Instant receipt) {
+        public BrokerMarketIdentity {
+            Objects.requireNonNull(instrument);
+            Objects.requireNonNull(receipt);
+            if (provider==null || !provider.matches("[A-Z][A-Z0-9_-]{0,31}") || token<1) throw new IllegalArgumentException("Invalid broker market identity");
+        }
+    }
+
+    public OperationalRepository.Admission appendAuthenticatedBroker(Stream stream, Observation observation, BrokerPin pin, long offset,
+                                                                      BrokerMarketIdentity authority) {
+        if (offset<0 || stream.category()!=Category.MARKET || environment()!=OperationalRepository.Environment.PRODUCTION) {
+            return OperationalRepository.Admission.INCOMPATIBLE;
+        }
+        return append(stream,observation,Optional.of(pin),offset,Optional.of(authority),List.of());
+    }
+
+    public OperationalRepository.Admission appendCalendar(Stream stream, Observation observation, String segment, String origin,
+                                                          String calendar, String venue, String version) {
+        return append(stream,observation,Optional.empty(),0,Optional.empty(),List.of(segment,origin,calendar,venue,version));
+    }
+
+    private OperationalRepository.Admission append(Stream stream, Observation observation, Optional<BrokerPin> broker, long offset,
+                                                     Optional<BrokerMarketIdentity> authority, List<String> calendarScope) {
         requireEnvironment(stream);
         var claim = observation.claim();
         var clocks = observation.temporal();
@@ -113,12 +163,19 @@ public final class OperationalEvidenceJournal {
         if (broker.isPresent()) {
             var pin = broker.orElseThrow();
             arguments.addAll(List.of(pin.subscription(), pin.cluster(), pin.topicId(), pin.topic(), pin.partition(), offset));
-            sql = "SELECT gmie_operational.admit_mbdc(?,?,?,?,?,?,?,?::text[],?,?,?,?,?,?::jsonb,?::jsonb)";
+            sql = authority.isEmpty() ? "SELECT gmie_operational.admit_mbdc(?,?,?,?,?,?,?,?::text[],?,?,?,?,?,?::jsonb,?::jsonb)"
+                    : "SELECT gmie_operational.admit_authenticated_mbdc(?,?,?,?,?,?,?,?::text[],?,?,?,?,?,?::jsonb,?::jsonb,?,?,?,?)";
         }
         arguments.addAll(java.util.Arrays.asList(stream.id(), stream.key(), claim.revision().logicalId().key(),
                 claim.revision().revisionId().key(), claim.predecessor().map(ref -> ref.revisionId().key()).orElse(null),
                 claim.change().name(), OperationalRepository.sqlTime(sourceAt.orElseThrow()),
                 EvidenceDocument.encode(normalized), EvidenceDocument.encode(assertion)));
+        authority.ifPresent(value -> arguments.addAll(List.of(value.provider(),value.instrument(),value.token(),
+                OperationalRepository.sqlTime(value.receipt()))));
+        if (!calendarScope.isEmpty()) {
+            sql = "SELECT gmie_operational.admit_mbdc_calendar(?,?::text[],?,?,?,?,?,?::jsonb,?::jsonb,?,?,?,?,?)";
+            arguments.addAll(calendarScope);
+        }
         return repository.query(sql, row -> OperationalRepository.Admission.valueOf(row.getString(1)), arguments.toArray()).orElseThrow();
     }
 

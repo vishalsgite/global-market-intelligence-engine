@@ -19,7 +19,8 @@ public final class SourceCatalog {
                 || CONSUMER_WITNESS_SCHEMA.equals(schema) || OUTCOME_AUTHORITY_SCHEMA.equals(schema);
     }
 
-    public enum Family { UPSTOX, FRED, RBI, SEBI, NSE, NSDL, PIB, MOSPI, SYNTHETIC }
+    /** MBDC is an upstream service identity, kept outside the external provider registry. */
+    public enum Family { UPSTOX, FRED, RBI, SEBI, NSE, NSDL, PIB, MOSPI, SYNTHETIC, MBDC }
     public enum Capability { SNAPSHOT, HISTORY, SCHEDULE, STREAM, PUBLICATION, HEALTH }
     public enum Category { MARKET, ECONOMIC, PUBLICATION, SCHEDULE, DELAYED_REPORT }
     public enum Qualification { BLOCKED, RESEARCH_ONLY, CONDITIONAL, QUALIFIED }

@@ -78,14 +78,45 @@ public final class MbdcBrokerFixture {
             assertEquals(observed, read.getFirst().observation().orElseThrow().temporal().clocks()
                     .get(TemporalEvidence.Field.PROVIDER_OBSERVATION).bounds().orElseThrow().earliest());
             assertTrue(read.getFirst().visible().orElseThrow().isAfter(beforeKafka));
-            assertEquals(2, producer.send(new ProducerRecord<>(TOPIC, 0, "kite:11", wire)).get(10, TimeUnit.SECONDS).offset());
-            try (var restarted = MbdcBrokerInput.verification(database, scope.stream(), scope.pin(), bootstrap, jaas, decoder, Clock.systemUTC())) {
+            var excluded = UUID.randomUUID();
+            provision.sql("""
+                    SET ROLE gmie_ops_rights;
+                    INSERT INTO mbdc_instrument_scope(edition,subscription,provider,instrument,provider_token,disposition,
+                        effective_from,effective_to,ends_at,authority_ref)
+                    VALUES('%s','%s','KITE','%s',22,'EXCLUDED',clock_timestamp()-interval '5 minutes',
+                        clock_timestamp()+interval '1 hour',clock_timestamp()+interval '1 hour','invented-contract-exclusion');
+                    """.formatted(UUID.randomUUID(), scope.pin().subscription(), excluded));
+            assertEquals(2, producer.send(new ProducerRecord<>(TOPIC, 0, excluded.toString(),
+                    payload(excluded, 22, observed.plusSeconds(1)))).get(10, TimeUnit.SECONDS).offset());
+            assertEquals(3, producer.send(new ProducerRecord<>(TOPIC, 0, key,
+                    payload(scope.canonical(), observed.plusSeconds(2)))).get(10, TimeUnit.SECONDS).offset());
+            var tlsAddress = "127.0.0.1:" + System.getenv("GMIE_FIXTURE_BROKER_TLS_PORT");
+            var tls = new MbdcBrokerInput.TlsPolicy(List.of(tlsAddress), Set.of(tlsAddress),
+                    java.nio.file.Path.of(System.getenv("GMIE_FIXTURE_BROKER_TLS_CA")), "KITE", MbdcBrokerInput.Authentication.PLAIN);
+            try (var mixed = MbdcBrokerInput.authenticated(database, scope.stream(), scope.pin(), tls,
+                    "gmie_fixture", invented, decoder, Clock.systemUTC())) {
+                awaitPosition(mixed, database, scope, 4);
+            }
+            assertNotEquals(ref, observation.get(), "The later eligible NIFTY observation must be admitted");
+            provision.sql("""
+                    DO $$ BEGIN
+                        IF (SELECT count(*) FROM mbdc_cursor_disposition WHERE subscription='%s' AND source_offset=2
+                            AND disposition='EXCLUDED')<>1 OR
+                           (SELECT count(*) FROM mbdc_delivery WHERE subscription='%s' AND source_offset=2)<>0 THEN
+                            RAISE EXCEPTION 'Unrelated payload must not be admitted';
+                        END IF;
+                    END $$;
+                    """.formatted(scope.pin().subscription(), scope.pin().subscription()));
+            assertTrue(database.history(scope.stream(), ref.logicalId(), cut(Instant.now())).getFirst().observation().isPresent());
+            assertEquals(4, producer.send(new ProducerRecord<>(TOPIC, 0, "kite:11", wire)).get(10, TimeUnit.SECONDS).offset());
+            try (var restarted = MbdcBrokerInput.authenticated(database, scope.stream(), scope.pin(), tls,
+                    "gmie_fixture", invented, decoder, Clock.systemUTC())) {
                 MbdcBrokerInput.Status state;
                 long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(12);
                 do state = restarted.poll(WAIT);
                 while (state == MbdcBrokerInput.Status.IDLE && System.nanoTime() < deadline);
                 assertEquals(MbdcBrokerInput.Status.UNQUALIFIED, state);
-                assertEquals(2, database.nextPosition(scope.stream(), scope.pin()).orElseThrow());
+                assertEquals(4, database.nextPosition(scope.stream(), scope.pin()).orElseThrow());
             }
         }
     }
@@ -97,7 +128,8 @@ public final class MbdcBrokerFixture {
             state = input.poll(WAIT);
             if (journal.nextPosition(scope.stream(), scope.pin()).orElseThrow() >= position) return;
         } while (System.nanoTime() < deadline && state != MbdcBrokerInput.Status.UNQUALIFIED);
-        fail("MBDC durable position did not advance. Last disposition " + state);
+        fail("MBDC durable position did not advance past " + journal.nextPosition(scope.stream(), scope.pin()).orElseThrow()
+                + ". Last disposition " + state);
     }
 
     private record Scope(UUID canonical, String credential, MbdcIngress ingress,
@@ -141,13 +173,15 @@ public final class MbdcBrokerFixture {
         return new Scope(canonical, credential, ingress, stream, pin);
     }
 
-    private static byte[] payload(UUID instrument, Instant observed) {
+    private static byte[] payload(UUID instrument, Instant observed) { return payload(instrument, 11, observed); }
+
+    private static byte[] payload(UUID instrument, long token, Instant observed) {
         return """
                 {"metadata":{"eventId":"%s","eventType":"TICK_NORMALIZED","schemaVersion":1,
-                 "canonicalInstrumentId":"%s","instrumentToken":11,"timestamp":"%s"},
-                 "payload":{"instrumentToken":11,"lastPrice":118.70,"exchangeTimestamp":"%s",
+                 "canonicalInstrumentId":"%s","instrumentToken":%d,"timestamp":"%s"},
+                 "payload":{"instrumentToken":%d,"lastPrice":118.70,"exchangeTimestamp":"%s",
                  "systemIngressTimestamp":"%s","timestampSource":"EXCHANGE_WIRE"}}
-                """.formatted(UUID.randomUUID(), instrument, observed.plusMillis(2), observed, observed.plusMillis(1))
+                """.formatted(UUID.randomUUID(), instrument, token, observed.plusMillis(2), token, observed, observed.plusMillis(1))
                 .getBytes(StandardCharsets.UTF_8);
     }
 

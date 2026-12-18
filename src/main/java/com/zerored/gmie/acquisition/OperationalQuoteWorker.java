@@ -97,7 +97,7 @@ public final class OperationalQuoteWorker implements AutoCloseable {
         return new OperationalQuoteWorker(store, settings, credentials, clock, transport::get, transport::close);
     }
 
-    private OperationalQuoteWorker(OperationalRepository store, Settings settings, Credential credentials, Clock clock,
+    OperationalQuoteWorker(OperationalRepository store, Settings settings, Credential credentials, Clock clock,
                                    OfflineTransport transport, Runnable stopTransport) {
         this.store = Objects.requireNonNull(store);
         this.settings = Objects.requireNonNull(settings);

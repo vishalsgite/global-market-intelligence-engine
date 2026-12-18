@@ -68,6 +68,10 @@ class OperationalQuotePostgresTest {
         assertEquals(1, store.recoverVisibility(legacy, 16));
         assertTrue(store.progress(legacy).isPresent(), "Populated V1 checkpoint required");
         migratedV1 = new ReviewQuote(legacy, "", Instant.now());
+        org.flywaydb.core.Flyway.configure().dataSource(db("migrator")).defaultSchema("gmie_operational")
+                .schemas("gmie_operational").locations("classpath:db/gmie-operational").createSchemas(false)
+                .target("5").load().migrate();
+        assertTrue(open().asOf(legacy,migratedV1.decision()).isPresent(), "Retained evidence must populate the reviewed schema");
         OperationalRepository.migrate(db("migrator"), marker, Environment.VERIFICATION);
     }
 
@@ -392,7 +396,7 @@ class OperationalQuotePostgresTest {
         assertEquals(1, OperationalRepository.purge(db("janitor"), marker, Environment.VERIFICATION, route, 16));
     }
 
-    private static String fixtureDigest() {
+    static String fixtureDigest() {
         return UUID.randomUUID().toString().replace("-", "") + UUID.randomUUID().toString().replace("-", "");
     }
 
@@ -467,11 +471,11 @@ class OperationalQuotePostgresTest {
     }
 
     @FunctionalInterface
-    private interface HttpsCheck { void run(java.net.http.HttpClient client, int port) throws Exception; }
+    interface HttpsCheck { void run(java.net.http.HttpClient client, int port) throws Exception; }
 
-    private static void withHttps(OperationalRepository store,
+    static void withHttps(OperationalRepository store,
             Optional<com.zerored.gmie.operational.OperationalIntelligencePlans> plans, java.nio.file.Path temp,
-            HttpsCheck check) throws Exception {
+            HttpsCheck check, String... extraSettings) throws Exception {
         var keyStore = temp.resolve("invented-localhost.p12");
         String password = UUID.randomUUID().toString();
         var program = java.nio.file.Path.of(System.getProperty("java.home"), "bin", System.getProperty("os.name").startsWith("Windows")
@@ -493,9 +497,11 @@ class OperationalQuotePostgresTest {
                     .registerBean("verifiedOperationalStore", OperationalRepository.class, () -> store));
             plans.ifPresent(plan -> spring.addInitializers(context -> ((org.springframework.context.support.GenericApplicationContext) context)
                     .registerBean(com.zerored.gmie.operational.OperationalIntelligencePlans.class, () -> plan)));
-            try (var running = spring.run("--spring.profiles.active=operational", "--server.port=0", "--server.ssl.enabled=true",
+            var springSettings = new java.util.ArrayList<>(List.of("--spring.profiles.active=operational", "--server.port=0", "--server.ssl.enabled=true",
                     "--server.ssl.key-store=" + keyStore.toUri(), "--server.ssl.key-store-type=PKCS12", "--server.ssl.key-store-password=" + password,
-                    "--gmie-operational.enabled=true", "--gmie-operational.output-enabled=true")) {
+                    "--gmie-operational.enabled=true", "--gmie-operational.output-enabled=true"));
+            springSettings.addAll(List.of(extraSettings));
+            try (var running = spring.run(springSettings.toArray(String[]::new))) {
                 var port = ((org.springframework.boot.web.server.context.WebServerApplicationContext) running).getWebServer().getPort();
                 check.run(client, port);
             }
@@ -728,14 +734,14 @@ class OperationalQuotePostgresTest {
         return tools.jackson.databind.json.JsonMapper.builder().build().readTree(response.body()).path("context");
     }
 
-    private static java.net.http.HttpResponse<String> get(java.net.http.HttpClient client, int port, String route, String credential)
+    static java.net.http.HttpResponse<String> get(java.net.http.HttpClient client, int port, String route, String credential)
             throws Exception {
         var request = java.net.http.HttpRequest.newBuilder(java.net.URI.create("https://127.0.0.1:" + port + route))
                 .header("Authorization", "Bearer " + credential).timeout(Duration.ofSeconds(8)).GET().build();
         return client.send(request, java.net.http.HttpResponse.BodyHandlers.ofString());
     }
 
-    private static String hash(String credential) throws Exception {
+    static String hash(String credential) throws Exception {
         return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
                 .digest(credential.getBytes(StandardCharsets.US_ASCII)));
     }
@@ -765,7 +771,7 @@ class OperationalQuotePostgresTest {
         }
     }
 
-    private static Edition edition(Instant source, String nativeEdition, String predecessor, Observation.Change action, String amount) {
+    static Edition edition(Instant source, String nativeEdition, String predecessor, Observation.Change action, String amount) {
         var received = Instant.now();
         return new Edition(source, received, received, nativeEdition, Optional.ofNullable(predecessor), action,
                 Optional.ofNullable(amount).map(BigDecimal::new));
@@ -783,7 +789,7 @@ class OperationalQuotePostgresTest {
         return quote(source, value, KEY);
     }
 
-    private static ProviderAcquisition.WireResponse quote(Instant source, String value, String instrument) {
+    static ProviderAcquisition.WireResponse quote(Instant source, String value, String instrument) {
         var body = """
                 {"status":"success","data":{"invented":{"instrument_token":"%s","last_price":%s,
                 "last_trade_time":"%d","timestamp":"%s"}}}
@@ -843,20 +849,24 @@ class OperationalQuotePostgresTest {
         return OperationalRepository.open(db("runtime"), marker, Environment.VERIFICATION);
     }
 
-    private static PGSimpleDataSource db(String role) {
+    private static PGSimpleDataSource db(String role) { return db(role, "GMIE_OPS_IT_"); }
+
+    static PGSimpleDataSource db(String role, String fixture) {
         var data = new PGSimpleDataSource();
         data.setServerNames(new String[]{"127.0.0.1"});
-        data.setPortNumbers(new int[]{operationalPort});
+        data.setPortNumbers(new int[]{"GMIE_OPS_IT_".equals(fixture) ? operationalPort : Integer.parseInt(System.getenv(fixture + "PORT"))});
         data.setDatabaseName("gmie_operational");
         data.setUser("gmie_ops_" + role);
-        data.setPassword(System.getenv("GMIE_OPS_IT_" + role.toUpperCase(java.util.Locale.ROOT)));
+        data.setPassword(System.getenv(fixture + role.toUpperCase(java.util.Locale.ROOT)));
         data.setConnectTimeout(3);
         return data;
     }
 
-    private static void admin(String sql) throws Exception {
-        String container = System.getenv("GMIE_OPS_IT_CONTAINER");
-        String label = System.getenv("GMIE_OPS_IT_LABEL");
+    private static void admin(String sql) throws Exception { admin(sql, "GMIE_OPS_IT_"); }
+
+    static void admin(String sql, String fixture) throws Exception {
+        String container = System.getenv(fixture + "CONTAINER");
+        String label = System.getenv(fixture + "LABEL");
         assertTrue(container.matches("[a-f0-9]{64}") && label.matches("[a-f0-9]{32}"));
         var inspect = new ProcessBuilder("docker", "ps", "-q", "--no-trunc", "--filter", "id=" + container,
                 "--filter", "label=gmie.fixture=" + label).start();

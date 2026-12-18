@@ -1,0 +1,239 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "GMIE approved operational intelligence v2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "mode",
+    "audience",
+    "recipient",
+    "policy",
+    "underlying",
+    "decision",
+    "horizon",
+    "comparison",
+    "scope",
+    "decisionId",
+    "assessmentId",
+    "attempt",
+    "generated",
+    "expires",
+    "state",
+    "rows"
+  ],
+  "properties": {
+    "schema": {
+      "const": "gmie-intelligence-v2"
+    },
+    "mode": {
+      "enum": [
+        "OPERATIONAL",
+        "SYNTHETIC"
+      ]
+    },
+    "audience": {
+      "enum": [
+        "SERVICE_3",
+        "CONSTITUENT_ENGINE"
+      ]
+    },
+    "recipient": {
+      "$ref": "#/$defs/id"
+    },
+    "policy": {
+      "$ref": "#/$defs/id"
+    },
+    "underlying": {
+      "const": "NIFTY"
+    },
+    "decision": {
+      "$ref": "#/$defs/instant"
+    },
+    "horizon": {
+      "$ref": "#/$defs/id"
+    },
+    "comparison": {
+      "type": "null"
+    },
+    "scope": {
+      "$ref": "#/$defs/id"
+    },
+    "decisionId": {
+      "$ref": "#/$defs/id"
+    },
+    "assessmentId": {
+      "$ref": "#/$defs/id"
+    },
+    "attempt": {
+      "$ref": "#/$defs/id"
+    },
+    "generated": {
+      "$ref": "#/$defs/instant"
+    },
+    "expires": {
+      "$ref": "#/$defs/optionalInstant"
+    },
+    "state": {
+      "enum": [
+        "AVAILABLE",
+        "DEGRADED",
+        "INCOMPATIBLE",
+        "AUTHORIZATION_DENIED",
+        "LIMIT_EXCEEDED"
+      ]
+    },
+    "rows": {
+      "type": "array",
+      "maxItems": 256,
+      "items": {
+        "$ref": "#/$defs/row"
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "state": {
+            "enum": [
+              "INCOMPATIBLE",
+              "AUTHORIZATION_DENIED",
+              "LIMIT_EXCEEDED"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "expires": {
+            "type": "null"
+          },
+          "rows": {
+            "maxItems": 0
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "expires": {
+            "$ref": "#/$defs/instant"
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "id": {
+      "type": "string",
+      "maxLength": 120,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$"
+    },
+    "instant": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "optionalInstant": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/instant"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "attributes": {
+      "type": "object",
+      "maxProperties": 125,
+      "additionalProperties": {
+        "type": "string",
+        "maxLength": 600
+      }
+    },
+    "row": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "family",
+        "subject",
+        "revision",
+        "predecessor",
+        "state",
+        "fields",
+        "evidence"
+      ],
+      "properties": {
+        "family": {
+          "$ref": "#/$defs/id"
+        },
+        "subject": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "revision": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "predecessor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 200
+        },
+        "state": {
+          "$ref": "#/$defs/id"
+        },
+        "fields": {
+          "$ref": "#/$defs/attributes"
+        },
+        "evidence": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "$ref": "#/$defs/evidence"
+          }
+        }
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "revision",
+        "predecessor",
+        "lineage",
+        "committed",
+        "clocks"
+      ],
+      "properties": {
+        "revision": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "predecessor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 200
+        },
+        "lineage": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "type": "string",
+            "maxLength": 200
+          }
+        },
+        "committed": {
+          "$ref": "#/$defs/optionalInstant"
+        },
+        "clocks": {
+          "$ref": "#/$defs/attributes"
+        }
+      }
+    }
+  }
+}

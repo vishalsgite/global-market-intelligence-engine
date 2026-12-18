@@ -6,7 +6,12 @@ import com.zerored.gmie.storage.OperationalRepository;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Properties;
@@ -23,7 +28,8 @@ import org.apache.kafka.common.serialization.StringDeserializer;
 public final class MbdcBrokerInput implements AutoCloseable {
     private static final Duration IO = Duration.ofSeconds(4);
     private static final int MAX_BYTES = 65_536;
-    public enum Status { IDLE, STORED, UNQUALIFIED, SCOPE_CHANGED, UNAVAILABLE }
+    public enum Status { IDLE, STORED, EXCLUDED, UNQUALIFIED, CONTRADICTORY, UNAUTHORIZED, MISSING_PREDECESSOR,
+        GAP, RETENTION_LOST, SCOPE_CHANGED, UNAVAILABLE }
 
     @FunctionalInterface
     public interface Decoder {
@@ -36,17 +42,24 @@ public final class MbdcBrokerInput implements AutoCloseable {
     private final TopicPartition partition;
     private final Decoder decoder;
     private final Clock clock;
+    private final Set<String> brokerAddresses;
+    private final String sourceProvider;
+    private final boolean live;
     private final Admin admin;
     private final KafkaConsumer<String, byte[]> consumer;
 
     private MbdcBrokerInput(OperationalEvidenceJournal journal, OperationalEvidenceJournal.Stream stream,
-                           OperationalEvidenceJournal.BrokerPin pin, Properties config, Decoder decoder, Clock clock) {
+                           OperationalEvidenceJournal.BrokerPin pin, Properties config, Decoder decoder, Clock clock,
+                           Set<String> brokerAddresses, String sourceProvider, boolean live) {
         this.journal = Objects.requireNonNull(journal);
         this.stream = Objects.requireNonNull(stream);
         this.pin = Objects.requireNonNull(pin);
         this.partition = new TopicPartition(pin.topic(), pin.partition());
         this.decoder = Objects.requireNonNull(decoder);
         this.clock = Objects.requireNonNull(clock);
+        this.brokerAddresses = Set.copyOf(brokerAddresses);
+        this.sourceProvider = Objects.requireNonNull(sourceProvider);
+        this.live = live;
         var reader = new KafkaConsumer<>(config, new StringDeserializer(), new ByteArrayDeserializer());
         try {
             this.admin = Admin.create(config);
@@ -64,16 +77,68 @@ public final class MbdcBrokerInput implements AutoCloseable {
                 || !bootstrap.matches("127\\.0\\.0\\.1:[0-9]{1,5}") || jaas == null || jaas.length() > 4096) {
             throw new IllegalArgumentException("MBDC broker fixture requires an authenticated loopback verification installation");
         }
+        var settings = boundedSettings(bootstrap);
+        settings.setProperty("security.protocol", "SASL_PLAINTEXT");
+        settings.setProperty("sasl.mechanism", "PLAIN");
+        settings.setProperty("sasl.jaas.config", jaas);
+        return new MbdcBrokerInput(journal, stream, pin, settings, decoder, clock, Set.of(bootstrap), "KITE", false);
+    }
+
+    public enum Authentication { PLAIN, SCRAM_SHA_512 }
+
+    public record TlsPolicy(List<String> bootstrap, Set<String> advertised, Path trustPem, String sourceProvider,
+                            Authentication authentication) {
+        public TlsPolicy {
+            bootstrap = List.copyOf(bootstrap);
+            advertised = Set.copyOf(advertised);
+            if (bootstrap.isEmpty() || bootstrap.size()>8 || advertised.isEmpty() || advertised.size()>16
+                    || !advertised.containsAll(bootstrap) || advertised.stream().anyMatch(address -> !allowedAddress(address))
+                    || trustPem == null || !trustPem.isAbsolute() || !trustPem.normalize().equals(trustPem)
+                    || !Files.isRegularFile(trustPem, LinkOption.NOFOLLOW_LINKS)
+                    || sourceProvider == null || !sourceProvider.matches("[A-Z][A-Z0-9_-]{0,31}") || authentication == null) {
+                throw new IllegalArgumentException("Invalid MBDC authenticated broker references");
+            }
+        }
+    }
+
+    /** The same TLS transport is used by the isolated broker and by explicitly provisioned live installations. */
+    public static MbdcBrokerInput authenticated(OperationalEvidenceJournal journal, OperationalEvidenceJournal.Stream stream,
+                                                OperationalEvidenceJournal.BrokerPin pin, TlsPolicy policy,
+                                                String principal, String credential, Decoder decoder, Clock clock) {
+        if (principal == null || !principal.matches("[A-Za-z0-9_-]{1,80}") || credential == null
+                || !credential.matches("[A-Za-z0-9_-]{20,160}") || journal.nextPosition(stream,pin).isEmpty()) {
+            throw new IllegalArgumentException("No eligible MBDC subscription or restricted credential");
+        }
+        var settings = boundedSettings(String.join(",", policy.bootstrap()));
+        var mechanism = policy.authentication() == Authentication.PLAIN ? "PLAIN" : "SCRAM-SHA-512";
+        var module = policy.authentication() == Authentication.PLAIN ? "org.apache.kafka.common.security.plain.PlainLoginModule"
+                : "org.apache.kafka.common.security.scram.ScramLoginModule";
+        settings.setProperty("security.protocol", "SASL_SSL");
+        settings.setProperty("ssl.endpoint.identification.algorithm", "https");
+        settings.setProperty("ssl.truststore.location", policy.trustPem().toString());
+        settings.setProperty("ssl.truststore.type", "PEM");
+        settings.setProperty("sasl.mechanism", mechanism);
+        settings.setProperty("sasl.jaas.config", module + " required username=\"" + principal + "\" password=\"" + credential + "\";");
+        return new MbdcBrokerInput(journal, stream, pin, settings, decoder, clock, policy.advertised(), policy.sourceProvider(),
+                journal.environment() == OperationalRepository.Environment.PRODUCTION);
+    }
+
+    private static boolean allowedAddress(String address) {
+        if (!address.matches("[A-Za-z0-9][A-Za-z0-9.-]{0,252}:[0-9]{1,5}")) return false;
+        var port = Integer.parseInt(address.substring(address.lastIndexOf(':') + 1));
+        return port > 0 && port <= 65535;
+    }
+
+    private static Properties boundedSettings(String bootstrap) {
         var settings = new Properties();
-        settings.putAll(Map.ofEntries(Map.entry("bootstrap.servers", bootstrap), Map.entry("security.protocol", "SASL_PLAINTEXT"),
-                Map.entry("sasl.mechanism", "PLAIN"), Map.entry("sasl.jaas.config", jaas),
+        settings.putAll(Map.ofEntries(Map.entry("bootstrap.servers", bootstrap),
                 Map.entry("enable.auto.commit", "false"), Map.entry("auto.offset.reset", "none"),
                 Map.entry("isolation.level", "read_committed"), Map.entry("max.poll.records", "16"),
                 Map.entry("fetch.max.bytes", Integer.toString(MAX_BYTES * 16)),
                 Map.entry("max.partition.fetch.bytes", Integer.toString(MAX_BYTES)),
                 Map.entry("request.timeout.ms", "3500"), Map.entry("default.api.timeout.ms", "4000"),
                 Map.entry("allow.auto.create.topics", "false")));
-        return new MbdcBrokerInput(journal, stream, pin, settings, decoder, clock);
+        return settings;
     }
 
     /** Database position controls each bounded poll. A Kafka group commit alone cannot advance evidence. */
@@ -81,28 +146,63 @@ public final class MbdcBrokerInput implements AutoCloseable {
         if (wait.isNegative() || wait.compareTo(IO) > 0) throw new IllegalArgumentException("Invalid MBDC polling bound");
         try {
             var position = journal.nextPosition(stream, pin);
-            if (position.isEmpty()) return Status.UNQUALIFIED;
+            if (position.isEmpty()) return Status.UNAUTHORIZED;
             if (!pinnedTopic()) return Status.SCOPE_CHANGED;
             journal.witness(stream);
             if (!consumer.assignment().contains(partition)) consumer.assign(java.util.List.of(partition));
-            consumer.seek(partition, position.orElseThrow());
+            long next = position.orElseThrow();
+            if (consumer.beginningOffsets(java.util.List.of(partition), IO).get(partition) > next) return Status.RETENTION_LOST;
+            consumer.seek(partition, next);
             Status state = Status.IDLE;
             for (var record : consumer.poll(wait).records(partition)) {
+                if (record.offset() != next) return Status.GAP;
                 var received = clock.instant();
                 if (!pinnedTopic()) return Status.SCOPE_CHANGED;
                 if (record.value() == null || record.value().length > MAX_BYTES || !canonicalKey(record)) return Status.UNQUALIFIED;
-                var delivery = new MbdcInput.Delivery(MbdcInput.DeliveryLane.ACCEPTED_STREAM_FIXTURE, "KITE",
+                var delivery = new MbdcInput.Delivery(live ? MbdcInput.DeliveryLane.AUTHENTICATED_BROKER
+                        : MbdcInput.DeliveryLane.ACCEPTED_STREAM_FIXTURE, sourceProvider,
                         record.topic(), record.key(), record.partition(), record.offset());
-                var qualified = decoder.decode(record.value(), delivery, received);
-                if (qualified.isEmpty()) return Status.UNQUALIFIED;
-                var result = journal.appendBroker(stream, qualified.orElseThrow(), pin, record.offset());
-                if (result != OperationalRepository.Admission.STORED && result != OperationalRepository.Admission.DUPLICATE) {
-                    return Status.UNQUALIFIED;
+                var boundIdentity = live ? MbdcInput.authorizationKey(record.value(), delivery, received) : Optional.<MbdcInput.ExclusionKey>empty();
+                if (live && boundIdentity.isEmpty()) return Status.UNQUALIFIED;
+                var authority = boundIdentity.map(identity -> journal.brokerScope(stream,pin,sourceProvider,identity.instrument(),
+                        identity.token(),identity.observed(),received));
+                if (authority.filter(scope -> scope==OperationalEvidenceJournal.BrokerScope.CONTRADICTORY).isPresent()) {
+                    return Status.CONTRADICTORY;
                 }
-                journal.witness(stream);
-                state = Status.STORED;
+                if (live && authority.filter(scope -> scope==OperationalEvidenceJournal.BrokerScope.UNKNOWN).isPresent()) return Status.UNAUTHORIZED;
+                var qualified = !live || authority.filter(scope -> scope==OperationalEvidenceJournal.BrokerScope.INCLUDED).isPresent()
+                        ? decoder.decode(record.value(), delivery, received) : Optional.<Observation>empty();
+                if (qualified.isEmpty()) {
+                    var excluded = MbdcInput.exclusionKey(record.value(), delivery, received);
+                    if (excluded.isEmpty()) return Status.UNQUALIFIED;
+                    var identity = excluded.orElseThrow();
+                    var scope = journal.brokerScope(stream, pin, delivery.provider(), identity.instrument(), identity.token(),
+                            identity.observed(), received);
+                    if (scope == OperationalEvidenceJournal.BrokerScope.CONTRADICTORY) return Status.CONTRADICTORY;
+                    if (scope != OperationalEvidenceJournal.BrokerScope.EXCLUDED) return live && scope==OperationalEvidenceJournal.BrokerScope.UNKNOWN
+                            ? Status.UNAUTHORIZED : Status.UNQUALIFIED;
+                    if (!journal.excludeBroker(stream, pin, record.offset(), delivery.provider(), identity.instrument(), identity.token(),
+                            identity.observed(), received)) return Status.UNAUTHORIZED;
+                    state = Status.EXCLUDED;
+                } else {
+                    var result = live ? journal.appendAuthenticatedBroker(stream,qualified.orElseThrow(),pin,record.offset(),
+                            new OperationalEvidenceJournal.BrokerMarketIdentity(sourceProvider,boundIdentity.orElseThrow().instrument(),
+                                    boundIdentity.orElseThrow().token(),received))
+                            : journal.appendBroker(stream, qualified.orElseThrow(), pin, record.offset());
+                    state = switch (result) {
+                        case STORED, DUPLICATE -> Status.STORED;
+                        case CONFLICT -> Status.CONTRADICTORY;
+                        case DENIED -> Status.UNAUTHORIZED;
+                        default -> Status.UNQUALIFIED;
+                    };
+                    if (state != Status.STORED) return state;
+                    journal.witness(stream);
+                }
+                next++;
             }
-            return state;
+            return consumer.position(partition, IO) > next ? Status.GAP : state;
+        } catch (org.apache.kafka.clients.consumer.OffsetOutOfRangeException lost) {
+            return Status.RETENTION_LOST;
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             return Status.UNAVAILABLE;
@@ -113,8 +213,11 @@ public final class MbdcBrokerInput implements AutoCloseable {
     }
 
     private boolean pinnedTopic() throws InterruptedException, java.util.concurrent.ExecutionException, java.util.concurrent.TimeoutException {
-        var actualCluster = admin.describeCluster().clusterId().get(IO.toMillis(), TimeUnit.MILLISECONDS);
+        var cluster = admin.describeCluster();
+        var actualCluster = cluster.clusterId().get(IO.toMillis(), TimeUnit.MILLISECONDS);
         if (!pin.cluster().equals(actualCluster)) return false;
+        var nodes = cluster.nodes().get(IO.toMillis(), TimeUnit.MILLISECONDS);
+        if (nodes.isEmpty() || nodes.stream().anyMatch(node -> !brokerAddresses.contains(node.host() + ":" + node.port()))) return false;
         var description = admin.describeTopics(java.util.List.of(pin.topic())).allTopicNames()
                 .get(IO.toMillis(), TimeUnit.MILLISECONDS).get(pin.topic());
         return pin.topicId().equals(description.topicId().toString()) && description.partitions().size() > pin.partition();

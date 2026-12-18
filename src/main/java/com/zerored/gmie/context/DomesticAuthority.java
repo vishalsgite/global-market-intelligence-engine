@@ -34,19 +34,22 @@ public record DomesticAuthority(String version, DatasetId marketDataset, Instrum
         Objects.requireNonNull(effective);
         Objects.requireNonNull(proof);
         permittedRoles = Set.copyOf(permittedRoles);
-        var permitted = switch (origin) {
-            case S1_NIFTY_SPOT -> underlying == Underlying.NIFTY_50 && instrument.basis() == Basis.CASH_INDEX;
-            case S1_NIFTY_FUTURES -> underlying == Underlying.NIFTY_50 && instrument.basis() == Basis.FUTURES_CONTRACT;
-            case S1_INDIA_VIX -> underlying == Underlying.INDIA_VIX && instrument.basis() == Basis.CASH_INDEX;
-            case EXTERNAL -> false;
-        };
-        if (!permitted || !marketDataset.provider().synthetic() || !calendarDataset.provider().synthetic()
+        if (!matches(underlying, origin, instrument) || !marketDataset.provider().synthetic() || !calendarDataset.provider().synthetic()
                 || proof.category() != Category.PUBLICATION || proof.role().isPresent()
                 || proof.key().dataset().equals(marketDataset) || permittedRoles.isEmpty()
                 || !Set.of(Role.CURRENT_MARKET, Role.OVERNIGHT, Role.LAST_VERIFIED_CLOSE, Role.HISTORICAL_RESEARCH)
                         .containsAll(permittedRoles)) {
             throw new IllegalArgumentException("Invalid synthetic domestic instrument authority");
         }
+    }
+
+    public static boolean matches(Underlying underlying, MarketOrigin origin, Instrument instrument) {
+        return switch (origin) {
+            case S1_NIFTY_SPOT -> underlying == Underlying.NIFTY_50 && instrument.basis() == Basis.CASH_INDEX;
+            case S1_NIFTY_FUTURES -> underlying == Underlying.NIFTY_50 && instrument.basis() == Basis.FUTURES_CONTRACT;
+            case S1_INDIA_VIX -> underlying == Underlying.INDIA_VIX && instrument.basis() == Basis.CASH_INDEX;
+            case EXTERNAL -> false;
+        };
     }
 
     public String reference() {

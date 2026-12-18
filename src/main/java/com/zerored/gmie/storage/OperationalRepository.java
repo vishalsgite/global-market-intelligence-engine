@@ -261,6 +261,35 @@ public final class OperationalRepository {
                         row.getString("clock_authority")), route, sqlTime(cutoff));
     }
 
+    public record PlanQuote(String recipient, String policy, Instant planExpiry, String cell, String state, String revision,
+                            String predecessor, BigDecimal amount, String unit, String basis, Instant source, Instant generated,
+                            Instant received, Instant committed, Instant visible, Instant expires, String calendar,
+                            String definition, boolean discloseValue) { }
+
+    public List<PlanQuote> intelligenceQuotes(UUID plan, UUID edition, String audience, String digest, Instant cutoff, int horizon) {
+        if (digest == null || !digest.matches("[0-9a-f]{64}")) return List.of();
+        var quotes = queryMany("SELECT * FROM gmie_operational.intelligence_quote_view(?,?,?,?,?,?)", row -> {
+            var state = row.getString("state");
+            var amount = row.getBigDecimal("amount");
+            var source = optionalTime(row, "source_at");
+            if (state.equals("QUALIFIED") || state.equals("CORRECTED")) {
+                var freshness = new Eligibility.RolePolicy(Duration.ZERO, Optional.of(Duration.ofSeconds(row.getInt("fresh_seconds"))));
+                var eligibility = current(window(row), source, cutoff, freshness);
+                if (eligibility != MarketContext.Current.QUALIFIED) {
+                    state = eligibility == MarketContext.Current.TEMPORAL ? "UNAVAILABLE" : eligibility.name();
+                    amount = null;
+                }
+            }
+            return new PlanQuote(row.getString("recipient"), row.getString("policy"), time(row, "plan_expiry"),
+                    row.getString("cell"), state, row.getString("revision"), row.getString("predecessor"), amount,
+                    row.getString("unit"), row.getString("basis"), source, optionalTime(row, "generated_at"),
+                    optionalTime(row, "received_at"), optionalTime(row, "committed_at"), optionalTime(row, "visible_at"),
+                    optionalTime(row, "expires_at"), row.getString("calendar"), row.getString("definition"), row.getBoolean("disclose_value"));
+        }, plan, edition, audience, digest, sqlTime(cutoff), horizon);
+        if (quotes.size() > 32) throw new Unavailable("approved intelligence quote bound", null);
+        return quotes;
+    }
+
     public record IntelligenceGrant(String recipient, Instant expires) { }
 
     public Optional<IntelligenceGrant> intelligenceAccess(UUID plan, String audience, String digest) {

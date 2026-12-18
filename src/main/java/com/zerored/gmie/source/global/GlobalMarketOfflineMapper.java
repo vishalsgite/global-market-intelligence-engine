@@ -185,15 +185,30 @@ public final class GlobalMarketOfflineMapper {
     private final SourceCatalog.Dataset dataset;
     private final Map<String, Instrument> instruments;
     private final Map<String, GlobalSession> sessions;
+    private final boolean live;
 
     public GlobalMarketOfflineMapper(SourceCatalog.Dataset dataset, Map<String, Instrument> instruments,
             Map<String, GlobalSession> sessions) {
-        if (!dataset.id().provider().synthetic() || dataset.route() != SourceCatalog.Route.IN_MEMORY
-                || dataset.qualification() != SourceCatalog.Qualification.QUALIFIED
-                || !dataset.categories().contains(SourceCatalog.Category.MARKET)
+        this(dataset, instruments, sessions, false);
+    }
+
+    /** Native MBDC normalization. Broker, calendar and storage authority are separately checked at the input boundary. */
+    public static GlobalMarketOfflineMapper mbdc(SourceCatalog.Dataset dataset, Map<String, Instrument> instruments,
+                                                 Map<String, GlobalSession> sessions) {
+        return new GlobalMarketOfflineMapper(dataset, instruments, sessions, true);
+    }
+
+    private GlobalMarketOfflineMapper(SourceCatalog.Dataset dataset, Map<String, Instrument> instruments,
+                                     Map<String, GlobalSession> sessions, boolean live) {
+        boolean supported = live ? dataset.id().provider().family() == SourceCatalog.Family.MBDC
+                && dataset.route() == SourceCatalog.Route.STREAM && dataset.qualification() == SourceCatalog.Qualification.CONDITIONAL
+                : dataset.id().provider().synthetic() && dataset.route() == SourceCatalog.Route.IN_MEMORY
+                    && dataset.qualification() == SourceCatalog.Qualification.QUALIFIED;
+        if (!supported || !dataset.categories().contains(SourceCatalog.Category.MARKET)
                 || !dataset.definitionVersion().equals(SCHEMA) || !dataset.id().name().endsWith("-v2")) {
-            throw new IllegalArgumentException("Global mapper requires the configured synthetic market dataset");
+            throw new IllegalArgumentException("Market mapper requires its configured source contract");
         }
+        this.live = live;
         this.dataset = dataset;
         this.instruments = Map.copyOf(instruments);
         this.sessions = Map.copyOf(sessions);
@@ -231,7 +246,7 @@ public final class GlobalMarketOfflineMapper {
         if (sample.coverage() != Observation.Coverage.OBSERVED) {
             return withheld(sample, Disposition.COVERAGE_WITHHELD);
         }
-        if (!sample.clocks().knownAndSynthetic()) {
+        if (!sample.clocks().knownWithOrigin(origin())) {
             return withheld(sample, Disposition.MISSING_CLOCK);
         }
         if (!sample.clocks().consistent()) {
@@ -267,11 +282,11 @@ public final class GlobalMarketOfflineMapper {
     }
 
     private Observation project(Sample sample, Instrument instrument, GlobalSession session, TemporalEvidence.Window window) {
-        var scope = new ObservationIdentity.Scope(dataset.id(), ObservationIdentity.Namespace.SYNTHETIC);
+        var scope = new ObservationIdentity.Scope(dataset.id(), live ? ObservationIdentity.Namespace.LIVE : ObservationIdentity.Namespace.SYNTHETIC);
         var subject = new NativeBinding(instrument, session, sample.category(), sample.sourceEvent(), sample.candle()).subject();
         var edition = sample.edition();
         var claim = new Observation.Claim(new Observation.RevisionRef(scope, subject, edition.id()), edition.change(),
-                edition.predecessor().map(id -> new Observation.RevisionRef(scope, subject, id)), "fixture-global-edition");
+                edition.predecessor().map(id -> new Observation.RevisionRef(scope, subject, id)), live ? "mbdc-native-edition" : "fixture-global-edition");
         var role = switch (sample.use()) {
             case CURRENT -> Observation.Role.CURRENT_MARKET;
             case OVERNIGHT -> Observation.Role.OVERNIGHT;
@@ -284,14 +299,18 @@ public final class GlobalMarketOfflineMapper {
             var candle = sample.candle().orElseThrow();
             var stamps = new EnumMap<TemporalEvidence.Field, TemporalEvidence.Stamp>(TemporalEvidence.Field.class);
             stamps.putAll(temporal.clocks());
-            stamps.put(CANDLE_START, TemporalEvidence.Stamp.exact(candle.start(), TemporalEvidence.Origin.SYNTHETIC, session.id()));
-            stamps.put(CANDLE_END, TemporalEvidence.Stamp.exact(candle.end(), TemporalEvidence.Origin.SYNTHETIC, session.id()));
+            stamps.put(CANDLE_START, TemporalEvidence.Stamp.exact(candle.start(), origin(), session.id()));
+            stamps.put(CANDLE_END, TemporalEvidence.Stamp.exact(candle.end(), origin(), session.id()));
             temporal = new TemporalEvidence(stamps, temporal.valid(), temporal.effective());
         }
-        var provenance = new Observation.Provenance(SourceCatalog.Route.IN_MEMORY, Optional.of(session.id()), SCHEMA,
-                "fixture-global-market", Optional.of(SCHEMA));
+        var provenance = new Observation.Provenance(dataset.route(), Optional.of(session.id()), SCHEMA,
+                live ? "mbdc-native-market" : "fixture-global-market", Optional.of(SCHEMA));
         return new Observation(claim, SourceCatalog.Category.MARKET, role, Optional.of(value), temporal,
                 Optional.of(provenance), new Observation.Quality(Set.of()), sample.coverage());
+    }
+
+    private TemporalEvidence.Origin origin() {
+        return live ? TemporalEvidence.Origin.CONTEMPORANEOUS : TemporalEvidence.Origin.SYNTHETIC;
     }
 
     private static Result withheld(Sample sample, Disposition disposition) {

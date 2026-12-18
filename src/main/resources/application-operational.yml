@@ -15,4 +15,5 @@ gmie-operational:
   enabled: false
   quote-enabled: false
   output-enabled: false
+  intelligence-v2-enabled: false
   current-quote-age-seconds: 60

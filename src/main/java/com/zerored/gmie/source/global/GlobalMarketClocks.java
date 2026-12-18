@@ -23,9 +23,9 @@ public record GlobalMarketClocks(Optional<Stamp> observed, Optional<Stamp> revis
         Objects.requireNonNull(qualified);
     }
 
-    boolean knownAndSynthetic() {
+    boolean knownWithOrigin(TemporalEvidence.Origin origin) {
         return observed.isPresent() && sourceOrder().stream().allMatch(stamp ->
-                stamp.origin() == TemporalEvidence.Origin.SYNTHETIC && stamp.bounds().isPresent());
+                stamp.origin() == origin && stamp.bounds().isPresent());
     }
 
     boolean consistent() {

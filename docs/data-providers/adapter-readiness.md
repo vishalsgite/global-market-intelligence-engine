@@ -15,6 +15,26 @@ Documentation checked 2026-12-17. The adapter exercised invented HTTP messages o
 | **NSE** | No adapter or configurable route. Public-site automation remains prohibited. Licensed delivery requires a separate agreement, entitlement and verified product contract. [Terms](https://www.nseindia.in/static/nse-terms-of-use) · [Market data policy](https://www.nseindia.in/static/market-data/nse-data-policy) | Verify specific licensed cost and rights, timestamp and correction semantics, per-account limits and coverage. An Upstox instrument tag is not evidence of a licensed NSE file or archive. |
 | **NSDL** | No adapter or configurable route. SEBI lists public daily and fortnightly FPI reports. No approved operational machine contract or credentials established. [Official report directory](https://www.sebi.gov.in/curation/fpi.html) | Preserve delayed context only. Verify account, report timing, publication and revisions, quota, archive, automation, retention, ML rights and cost. Aggregate reports do not establish intraday or NIFTY-specific flow. |
 
+
+## Phase 4.4A-R.3 operational disposition
+
+| Family or route | Engineering disposition | Basis and remaining dependency |
+| --- | --- | --- |
+| Upstox Global Full Quote V3 | Engineering complete — awaits external authorization/live qualification for the tested scoped quote context | The operational worker's native committed quote is read by an approved v2 plan. Effective route, audience, price basis, calendar, decision cut and field permission are checked separately. Verify the chosen contract, actual account rights and live behavior. |
+| Upstox global history | Engineering incomplete — operational historical source/session qualification and approved-plan integration | The documented subsets and existing offline parser remain available. Rights, retention and actual symbol history require independent qualification. |
+| Upstox recent instrument news | Engineering incomplete — operational effective-membership routing, discovery admission and approved interpretation | The documented parser and offline scope rules are reusable. News feed metadata supplies no verified publisher edition, revision, relationship or sentiment. |
+| RBI | Engineering incomplete — operational discovery and qualified MPC source bindings | The RSS and structured interfaces are separate. The numerical route and actual editions remain unverified. |
+| MoSPI | Unsupported current headline CPI route, engineering incomplete for the existing structured qualification interface | The older format is not a verified current-base source. A policy-authorized current release and earlier independent expectation are separate evidence. |
+| PIB | Engineering incomplete — operational document discovery and grant binding | The documented English RSS route has an offline parser. Discovery must remain distinct from a factual release. Automation and reuse rights remain external gates. |
+| SEBI | Engineering incomplete — operational notice discovery and grant binding | The documented feed has an offline parser. Actual reproduction permission and notice editions remain external gates. |
+| FRED/ALFRED | Unsupported or prohibited route under the current lawful-use gate | Written series-specific permission is required for any future proposal. |
+| NSE public automation | Unsupported or prohibited route | Keep public automation disabled. Any licensed route depends on an approved product and contract. |
+| NSDL | Unsupported operational route | No independently released and verified machine interface for the delayed reports has been qualified. |
+| MBDC | Engineering incomplete — integrated operational scheduling, durable correction predecessor resolution and market-plan projection | TLS Kafka consumption, scoped cursor handling and the verified-calendar GET have separate controlled technical paths. The pinned upstream contract, actual ACLs, exact route rights and deployment remain separate. |
+| QFAE | Optional dependency | A separately released summary may be approved later. Private shadow access remains disabled. |
+
+All actual provider routes remain disabled. Structured source authority, recipient disclosure, and empirical qualification are separately governed. [R.3 verification ledger](../status/phase-4.4a-r.3.md).
+
 ## Phase 4.4A-R.2 operational candidate
 
 Upstox Global Full Quote V3 has a separate default-disabled operational worker. Invented documented-schema responses passed injected transport, normalized evidence admission, route-scoped recovery and the authorized context output. The account requires an approved Analytics Token or other separately verified read-only credential accepted for the route, exact documented global keys, current processing and storage permissions, an owner-approved launch scope and bounded quotas. Actual global coverage, timestamp fields, fees, account-level quotas and the credential's acceptance require verification with the owner and provider in a separately authorized live phase. [Full Quote V3](https://upstox.com/developer/api-documentation/get-full-market-quote/), [Analytics Token](https://upstox.com/developer/api-documentation/analytics-token/).

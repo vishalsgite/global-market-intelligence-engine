@@ -39,6 +39,12 @@ Set `output-enabled` only with Spring TLS configured and exact recipient and sou
 
 The exclusive `operational-maintenance` profile has separate `migrate-enabled` and `purge-enabled` settings. One job may be selected at a time. Use distinct mounted `migrator` or `janitor` password files and the installed operational UUID and TLS settings. Purge uses either an exact `purge-route` UUID for quote evidence or `purge-stream` for a normalized stream. The janitor role applies the corresponding scope and bounded deletion. Checkpoint rights are independently provisioned in the operational database.
 
+## Approved operational intelligence v2
+
+The disabled `gmie-operational.intelligence-v2-enabled` gate also requires the operational and output gates. `gmie-operational.approved-plans` is a comma-separated deployment list of canonical `plan-uuid:audience:edition-uuid` entries. Each points to an independently installed, sealed database authority. Exact source scope precedes sealing. Recipient grants are tied to that audience and edition. These properties grant neither a provider subscription nor permission to acquire data.
+
+MBDC TLS configuration binds bootstrap and approved advertised endpoints, cluster and topic identities, and explicit partitions. The calendar GET requires its own approved HTTPS origin and credential edition. Real application scheduling and durable candle correction resolution remain open. [R.3 contract](../contracts/operational-intelligence.md).
+
 ## Isolated verification profile
 
 Use this profile only with a dedicated PostgreSQL 16 GMIE fixture provisioned by the verification script. It requires the `gmie-fixture` port, instance UUID, migration and runtime secret values, maximum batch, statement timeout, retention and attempts. The fixture repository verifies all connection coordinates before any migration or read. Supply secrets through an access-restricted external Spring configuration source. The runtime accepts only its expected loopback address and fixture database and roles.

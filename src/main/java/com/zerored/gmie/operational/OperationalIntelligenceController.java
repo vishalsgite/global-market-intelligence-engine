@@ -32,14 +32,16 @@ final class OperationalIntelligenceController {
     private static final Set<String> PARAMETERS = Set.of("schema", "plan", "decision", "horizon", "attempt");
     private final OperationalRepository repository;
     private final ObjectProvider<OperationalIntelligencePlans> plans;
+    private final ObjectProvider<ApprovedIntelligencePlans> approved;
     private final GmieProperties settings;
     private final Clock clock = Clock.systemUTC();
     private final Semaphore parallel = new Semaphore(4);
 
     OperationalIntelligenceController(OperationalRepository repository, ObjectProvider<OperationalIntelligencePlans> plans,
-                                       GmieProperties settings) {
+                                       ObjectProvider<ApprovedIntelligencePlans> approved, GmieProperties settings) {
         this.repository = repository;
         this.plans = plans;
+        this.approved = approved;
         this.settings = settings;
     }
 
@@ -62,8 +64,11 @@ final class OperationalIntelligenceController {
                 return error(400, "INVALID_REQUEST");
             }
             var parameters = request.getParameterMap();
+            var schema = request.getParameter("schema");
             if (!parameters.keySet().equals(PARAMETERS) || parameters.values().stream().anyMatch(values -> values.length != 1)
-                    || !IntelligenceWire.VERSION.equals(request.getParameter("schema"))) return error(400, "INVALID_REQUEST");
+                    || !(IntelligenceWire.VERSION.equals(schema) || IntelligenceWire.APPROVED_VERSION.equals(schema))) {
+                return error(400, "INVALID_REQUEST");
+            }
             var planId = UUID.fromString(request.getParameter("plan"));
             if (!request.getParameter("plan").equals(planId.toString())) return error(400, "INVALID_REQUEST");
             var cut = Instant.parse(request.getParameter("decision"));
@@ -71,6 +76,16 @@ final class OperationalIntelligenceController {
             var attempt = com.zerored.gmie.source.SourceCatalog.identifier(request.getParameter("attempt"));
             if (cut.isAfter(clock.instant()) || !settings.forecastMinutes().contains(horizon)) return error(400, "INVALID_REQUEST");
             var digest = OperationalContextController.digest(bearer.getFirst().substring(7));
+            if (IntelligenceWire.APPROVED_VERSION.equals(schema)) {
+                var approvedPlans = approved.getIfAvailable();
+                var frame = approvedPlans == null ? Optional.<IntelligenceWire.Frame>empty()
+                        : approvedPlans.evaluate(planId, audience, digest, cut, horizon, attempt);
+                if (frame.isEmpty()) return error(403, "APPROVED_PLAN_UNAVAILABLE");
+                var result = frame.orElseThrow();
+                if (!clock.instant().isBefore(Instant.parse(result.expires()))) return error(403, "APPROVED_PLAN_UNAVAILABLE");
+                return ResponseEntity.ok().cacheControl(CacheControl.noStore()).contentType(MediaType.APPLICATION_JSON)
+                        .body(IntelligenceWire.encode(result));
+            }
             var grant = repository.intelligenceAccess(planId, audience.name(), digest);
             if (grant.isEmpty()) return error(401, "AUTHORIZATION_DENIED");
 

@@ -33,6 +33,13 @@ class OperationalRuntimeConfiguration {
                 OperationalRepository.Environment.PRODUCTION);
     }
 
+    @Bean
+    @Profile("operational")
+    @ConditionalOnProperty(prefix = "gmie-operational", name = {"enabled", "output-enabled", "intelligence-v2-enabled"}, havingValue = "true")
+    ApprovedIntelligencePlans approvedIntelligencePlans(OperationalRepository repository, Environment settings) {
+        return new ApprovedIntelligencePlans(repository, Clock.systemUTC(), required(settings, "approved-plans"));
+    }
+
     private static PGSimpleDataSource operationalDatasource(Environment settings, String role) {
         var host = required(settings, "database-host");
         int port = settings.getRequiredProperty(PREFIX + "database-port", Integer.class);

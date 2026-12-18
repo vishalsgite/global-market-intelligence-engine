@@ -46,8 +46,9 @@ public abstract sealed class EventEvidence permits EventEvidence.Memory, EventEv
             Objects.requireNonNull(revision);
             Objects.requireNonNull(category);
             Objects.requireNonNull(role);
-            if (!revision.scope().dataset().provider().synthetic()) {
-                throw new IllegalArgumentException("Phase 4.2A requires synthetic evidence");
+            if (!revision.scope().dataset().provider().synthetic()
+                    && revision.scope().dataset().provider().family() != SourceCatalog.Family.MBDC) {
+                throw new IllegalArgumentException("Unsupported reference identity");
             }
         }
 

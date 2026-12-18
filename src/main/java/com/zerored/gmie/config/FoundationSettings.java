@@ -83,7 +83,7 @@ public record FoundationSettings(
             throw new IllegalArgumentException("Dataset configuration exceeds foundation limit");
         }
         var configuredDatasets = datasets.stream().map(ConfiguredDataset::definition).toList();
-        return new SourceCatalog(Arrays.stream(Family.values()).filter(family -> family != Family.SYNTHETIC)
+        return new SourceCatalog(Arrays.stream(Family.values()).filter(family -> family != Family.SYNTHETIC && family != Family.MBDC)
                 .map(family -> new ProviderDefinition(providerId(family), qualification(family),
                         configuredDatasets.stream().anyMatch(dataset -> dataset.id().provider().family() == family), false))
                 .toList(), configuredDatasets);
