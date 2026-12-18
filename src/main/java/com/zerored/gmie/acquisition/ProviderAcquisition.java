@@ -220,6 +220,13 @@ public final class ProviderAcquisition implements AutoCloseable {
         return fixtureRuntime(settings, catalog, rights, clock, transport, Thread::sleep);
     }
 
+    public static ProviderAcquisition fixtures(Settings settings, SourceCatalog catalog, Entitlement rights, Clock clock,
+            Transport transport, io.micrometer.core.instrument.MeterRegistry meters) {
+        return fixtureRuntime(settings, catalog, rights, clock, transport, Thread::sleep,
+                (request, response, maximum, receipt, permissions) -> meters.timer("gmie.verification.parsing", "route", request.product().name())
+                        .record(() -> ProviderPayloads.decode(request, response, maximum, receipt, permissions)));
+    }
+
     static ProviderAcquisition fixtureRuntime(Settings settings, SourceCatalog catalog, Entitlement rights, Clock clock,
             Transport transport, Delay delay) {
         return fixtureRuntime(settings, catalog, rights, clock, transport, delay, ProviderPayloads::decode);

@@ -130,3 +130,7 @@ The complete isolated command `mvn -B -ntp -Dgmie.fixture.it=true -o clean verif
 ## Phase 4.3C standalone upstream and consumer readiness
 
 Phase 4.1E was independently accepted at `f18d5599ead9522a88fbdc63e71003252fbdaf4e` (GMIE-4.1E-IR-001). The phase preserved all 493 baseline cases and added five offline and two PostgreSQL cases. Final `mvn -B -ntp -Dgmie.fixture.it=true -o clean verify` passed 500 tests, including 75 PostgreSQL tests, with zero failures, errors or skips. The [phase ledger](../status/phase-4.3c.md) records the pinned upstream revisions, mock consumer checks, startup and outage behavior, unchanged migrations and exact-label cleanup.
+
+## Phase 4.4A standalone operational verification
+
+`VerificationRuntimeTest.standaloneRuntimeServesBothAudiencesAndReopensQualifiedHistoryWithANewOwner` exercises the Spring fixture lifecycle, scheduled acquisition, authenticated HTTP and actual PostgreSQL restart. `ContextAlignmentTest.mbdcWireCalendarTickAndCandleEditionsEnterExactDomesticCuts` checks the accepted-stream, replay and legacy distinction. The final `mvn -B -ntp -Dgmie.fixture.it=true -o clean verify` passed 501 cases, including 76 PostgreSQL cases, with zero failures, errors or skips. All 500 baseline cases ran. The [phase ledger](../status/phase-4.4a.md) records the command, fixture setup fixes, package check, isolated cleanup, measured performance and remaining implementation blockers.

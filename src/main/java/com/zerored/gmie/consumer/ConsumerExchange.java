@@ -44,9 +44,18 @@ public final class ConsumerExchange {
     private final NewsEngine news;
     private final Entitlement rights;
     private final Map<EventEvidence.Key, EventEvidence> readers;
+    private final java.util.function.BiPredicate<NewsModel.Delivery, Cut> admitted;
 
     public ConsumerExchange(GmieProperties settings, ConsumerPolicy policy, ConsumerFixture fixture,
             ConstituentPlanner authority, NewsEngine news, Entitlement rights) {
+        this(settings, policy, fixture, authority, news, rights, (delivery, cut) -> true);
+    }
+
+    /** An upstream selector can omit delivery plans that were not yet offered at the requested cut. */
+    public ConsumerExchange(GmieProperties settings, ConsumerPolicy policy, ConsumerFixture fixture,
+            ConstituentPlanner authority, NewsEngine news, Entitlement rights,
+            java.util.function.BiPredicate<NewsModel.Delivery, Cut> admitted) {
+        this.admitted = Objects.requireNonNull(admitted);
         this.settings = Objects.requireNonNull(settings);
         this.policy = Objects.requireNonNull(policy);
         this.fixture = Objects.requireNonNull(fixture);
@@ -95,7 +104,7 @@ public final class ConsumerExchange {
     private Optional<NewsModel.Assessment> assessment(Request request, Set<Scope> scopes, Cut cut, Optional<Cut> comparison) {
         if (scopes.isEmpty()) return Optional.empty();
         return Optional.of(news.assess(new NewsModel.Request(cut, comparison, request.horizon(),
-                fixture.deliveries().stream().filter(input -> scopes.contains(input.scope())).toList(), scopes,
+                fixture.deliveries().stream().filter(input -> scopes.contains(input.scope()) && admitted.test(input, cut)).toList(), scopes,
                 fixture.monitors().stream().filter(monitor -> scopes.contains(monitor.scope())).toList())));
     }
 

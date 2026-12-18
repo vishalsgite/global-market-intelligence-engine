@@ -53,6 +53,21 @@ public final class MbdcInput {
         }
     }
 
+    public enum DeliveryLane { ACCEPTED_STREAM_FIXTURE, HISTORICAL_REPLAY, LEGACY }
+
+    /** Separately attested transport coordinates. Only the isolated fixture harness is a caller in this phase. */
+    public record Delivery(DeliveryLane lane, String provider, String topic, String key, int partition, long offset) { }
+
+    public static Market acceptedFixture(byte[] bytes, Delivery delivery, Binding binding, Arrival arrival,
+            GlobalMarketOfflineMapper mapper, Optional<Market> previous) {
+        if (delivery.lane() != DeliveryLane.ACCEPTED_STREAM_FIXTURE || !"KITE".equals(delivery.provider())
+                || delivery.partition() < 0 || delivery.offset() < 0 || !binding.canonical().toString().equals(delivery.key())) {
+            return withheld(State.INCOMPATIBLE);
+        }
+        // The detached decoder verifies exact topic, token, instrument, edition and correction predecessor.
+        return market(bytes, delivery.topic(), binding, arrival, mapper, previous);
+    }
+
     public record CalendarResult(ContextModel.Calendar calendar, Observation proof) { }
     public record Market(State state, Optional<Normalized> decoded, Optional<Observation> fact, Optional<Bar> bar, int sequence) {
         public ContextModel.Recipe recipe(String key, DomesticAuthority authority) {

@@ -7,6 +7,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.FlywayException;
@@ -149,6 +150,28 @@ public class FixtureDatabase {
 
         Settings settings() { return settings; }
 
+        /** One synthetic scheduler per qualified GMIE database. A disconnected owner never reacquires implicitly. */
+        public Optional<AcquisitionOwner> tryAcquisitionOwner() {
+            Connection connection = null;
+            try {
+                connection = source.getConnection();
+                verifyInstance(connection, settings.instance(), RUNTIME);
+                try (var statement = connection.prepareStatement("SELECT pg_try_advisory_lock(1196247365, 44)")) {
+                    statement.setQueryTimeout(3);
+                    try (var row = statement.executeQuery()) {
+                        if (row.next() && row.getBoolean(1)) return Optional.of(new AcquisitionOwner(connection));
+                    }
+                }
+                connection.close();
+                return Optional.empty();
+            } catch (SQLException | RuntimeException failure) {
+                if (connection != null) {
+                    try { connection.close(); } catch (SQLException ignored) { }
+                }
+                throw new StorageUnavailable("acquisition ownership", failure instanceof SQLException sql ? sql.getSQLState() : null);
+            }
+        }
+
         <T> T write(Transaction<T> operation) {
             return transact(true, operation);
         }
@@ -197,6 +220,30 @@ public class FixtureDatabase {
             } catch (SQLException failure) {
                 throw new StorageUnavailable("transaction", failure.getSQLState());
             }
+        }
+    }
+
+    public static final class AcquisitionOwner implements AutoCloseable {
+        private final Connection connection;
+        private boolean lost;
+
+        private AcquisitionOwner(Connection connection) { this.connection = connection; }
+
+        public synchronized boolean held() {
+            if (lost) return false;
+            try {
+                if (connection.isValid(2)) return true;
+            } catch (SQLException ignored) {
+                // A failed liveness check cannot authorize another attempt.
+            }
+            close();
+            return false;
+        }
+
+        @Override public synchronized void close() {
+            if (lost) return;
+            lost = true;
+            try { connection.close(); } catch (SQLException ignored) { }
         }
     }
 

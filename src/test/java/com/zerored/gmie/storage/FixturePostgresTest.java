@@ -386,8 +386,11 @@ class FixturePostgresTest {
         long delta = scalar("SELECT pg_total_relation_size('gmie_fixture.evidence')") - priorSize;
         assertEquals(96, fixture.countEvidence());
         var original = fixture.original("invented-48");
+        // Take the cut after PostgreSQL has recorded visibility for the completed batches.
+        var observedAt = Instant.ofEpochSecond(0, scalar("SELECT gmie_fixture.fixture_now_ns()")).plusNanos(1);
+        fixture.clock.move(observedAt);
         assertEquals(FixtureJournal.QueryStatus.ELIGIBLE,
-                fixture.journal.asOf(fixture.policy(), fixture.query(original, fixture.advance())).status());
+                fixture.journal.asOf(fixture.policy(), fixture.query(original, observedAt)).status());
         System.out.printf("GMIE fixture measurement: 96 observations in %d ms, evidence relation growth %d bytes%n", milliseconds, delta);
         try (var connection = database(); var statement = connection.prepareStatement("""
                 EXPLAIN (ANALYZE, BUFFERS)
@@ -2701,6 +2704,8 @@ class FixturePostgresTest {
         assertEquals(ConsumerContract.ResponseState.AUTHORIZATION_DENIED,
                 news.consumer(fixture.journal, false, story).retrieve(request).state());
 
+        // Clear any earlier case that expired during this assessment before expiring the selected dataset.
+        fixture.journal.purgeExpired(256);
         reviewExpire("evidence", fixture.dataset.name(), "0");
         var expired = exchange.retrieve(request).items().getFirst();
         assertEquals(ConsumerContract.State.HISTORICAL_EVIDENCE_UNAVAILABLE, expired.state());

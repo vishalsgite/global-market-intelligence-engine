@@ -1,0 +1,28 @@
+server:
+  address: 127.0.0.1
+  shutdown: graceful
+  tomcat:
+    connection-timeout: 5s
+    max-connections: 32
+    accept-count: 8
+    threads:
+      max: 12
+      min-spare: 2
+spring:
+  lifecycle:
+    timeout-per-shutdown-phase: 10s
+management:
+  metrics:
+    distribution:
+      percentiles:
+        gmie.verification: [0.50, 0.95, 0.99]
+  endpoint:
+    health:
+      group:
+        readiness:
+          include: readinessState,verificationOperational
+gmie-verification:
+  acquisition-enabled: false
+  poll-interval: 5s
+  news-poll-interval: 15s
+  news-batch-size: 20

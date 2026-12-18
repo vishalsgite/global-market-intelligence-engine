@@ -21,6 +21,10 @@ GMIE's remit excludes domestic market collection, pricing and Greeks, final feat
 | R09 | Async interoperability, urgent evidence and domestic fallback | [Contracts](../contracts/integration.md), 4.0B, 4.3C and 4.4B | Owner-approved schemas, contract tests, S7 risk drills and S3/S5 fallback qualification |
 | R10 | Resource, rights and security isolation | [Runbook](../operations/runbook.md), [security](../../SECURITY.md), 4.1A-R.1, 4.1D and 4.4A/4.4B | Local infra evidence, future quota, blast radius, failure and capacity tests |
 
+## Phase 4.4A operational trace
+
+R01, R07, R09, R10 and R11 have scoped evidence in the [standalone acceptance ledger](../status/phase-4.4a.md) for a Spring-managed synthetic lifecycle, a guarded acquisition owner, retained point-in-time reads and separate authenticated consumer routes. Real storage, production transport and rights, actual coverage and empirical evaluation remain separate gates.
+
 ## Phase 4.1A foundation trace
 
 The [phase trace](../status/phase-4.1a.md#implementation-and-verification-trace) maps provider abstraction, entitlement, temporal precision, identity, quality, coverage, configuration and synthetic processing to classes and behavioral tests. At 4.1A, a positive result applies only to bounded synthetic evidence. No provider, prediction, publication or durable storage capability is granted by this phase.

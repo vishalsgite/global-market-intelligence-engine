@@ -1,5 +1,21 @@
 # Configuration
 
+## Isolated verification profile
+
+Use this profile only with a dedicated PostgreSQL 16 GMIE fixture provisioned by the verification script. It requires the `gmie-fixture` port, instance UUID, migration and runtime secret values, maximum batch, statement timeout, retention and attempts. The fixture repository verifies all connection coordinates before any migration or read. Supply secrets through an access-restricted external Spring configuration source. The runtime accepts only its expected loopback address and fixture database and roles.
+
+| Property | Purpose |
+| --- | --- |
+| `gmie-verification.anchor` | Stable near-current UTC instant for the invented scenario. Preserve it across a verification restart. |
+| `gmie-verification.acquisition-enabled` | Explicit fixture worker activation. Default false. |
+| `gmie-verification.poll-interval` | Fixed delay, default 5 seconds, range 1–60 seconds. Each fixture request also consumes provider and route quotas. |
+| `gmie-verification.news-poll-interval` | Fixed delay for the independent news lane, default 15 seconds. |
+| `gmie-verification.news-batch-size` | Effective constituent batch, default 20, maximum 30. |
+| `gmie-verification.feature-token-hash` and `gmie-verification.constituent-token-hash` | Distinct lowercase SHA-256 hex digests of independently generated 64-character lowercase hex bearer tokens. Provision the tokens separately to the two mock recipients. |
+| `server.address` | Exactly `127.0.0.1` in verification mode. |
+
+The verification role hashes and fixture database secrets belong to GMIE. Preserve the safe default when running the application without a fixture. Rotation or revocation is applied by replacing the affected verifier and restarting the bounded verification application. Production credentials and real dataset routes remain unbound. [Standalone contract](../architecture/lld/standalone-verification.md).
+
 [Staged acquisition properties and disabled placeholder configuration](#phase-41b1--41c1-staged-acquisition)
 
 Spring Boot binds `gmie.*` with Bean Validation and rejects unknown settings under that prefix. Environment variables replace the explicit placeholders shown below. Use either the local profile, the integration profile or the baseline mode. GMIE rejects concurrent local and integration profiles and a mode override inconsistent with the selected profile.

@@ -2,6 +2,8 @@
 
 ## 0.1.0-SNAPSHOT
 
+- Added a Spring-managed isolated verification runtime, a PostgreSQL acquisition owner and bounded per-recipient loopback HTTP contracts. Wired invented global, domestic, company and sector evidence into the accepted journal and cutoff engines. The real-operation gates remain closed.
+
 - Added detached MBDC v1 input qualification, an optional released-analytics fixture port and independent Service 3 and constituent-engine response schemas. The GMIE fixture exchange verifies recipient-scoped disclosure, exact cuts, withdrawal, expiry and replay without either downstream service. Quote acquisition now reserves processing ahead of wire requests and restricts checkpoint progress to the full configured quote scope.
 
 - Added fixture-only operational ingestion, scheduled payload handoff, journal-backed quote progress and an internal intelligence assessment boundary. Provider routes, production storage and publication remain disabled.

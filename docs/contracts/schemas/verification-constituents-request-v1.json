@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "GMIE isolated constituent request",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "attempt",
+    "decision",
+    "effectiveFrom",
+    "horizon",
+    "targets"
+  ],
+  "properties": {
+    "schema": {
+      "const": "gmie-intelligence-v1"
+    },
+    "attempt": {
+      "type": "string",
+      "maxLength": 120,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$"
+    },
+    "decision": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "effectiveFrom": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "comparison": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "horizon": {
+      "enum": [
+        "MINUTES:1",
+        "MINUTES:3",
+        "MINUTES:5",
+        "MINUTES:10",
+        "MINUTES:15",
+        "MINUTES:25",
+        "LONGER_INTRADAY",
+        "REMAINING_SESSION",
+        "NEXT_SESSION_OPEN",
+        "ONE_TRADING_DAY"
+      ]
+    },
+    "targets": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 2,
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "company",
+          "sector"
+        ]
+      }
+    }
+  }
+}

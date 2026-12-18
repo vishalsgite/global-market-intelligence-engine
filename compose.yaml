@@ -1,5 +1,25 @@
 name: gmie-local
 services:
+  app:
+    profiles: [app]
+    build: .
+    environment:
+      GMIE_BIND_ADDRESS: 0.0.0.0
+    ports:
+      - "127.0.0.1:${GMIE_HTTP_PORT:-18084}:18084"
+    networks: [dev]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    cpus: 1
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/18084 && printf 'GET /actuator/health/liveness HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q '200' <&3"]
+      interval: 10s
+      timeout: 3s
+      retries: 4
+      start_period: 30s
   postgres:
     profiles: [standalone]
     image: postgres:16-alpine@sha256:74da1b01945a2d0fa0970e7fdcb172e5b8efc45f87d0ead19be6f95f0c0e663d

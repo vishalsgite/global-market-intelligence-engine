@@ -11,12 +11,19 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.TreeMap;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.core.StreamReadFeature;
 
 /** Bounded synthetic request/reply protocol. No connector, outbox, raw text or assertion digest. */
 public final class IntelligenceWire {
     public static final String VERSION = "gmie-intelligence-v1";
     private static final int MAX_BYTES = 262_144;
-    private static final JsonMapper JSON = JsonMapper.builder().build();
+    private static final JsonMapper JSON = JsonMapper.builder()
+            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+            .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES,
+                    DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .disable(tools.jackson.databind.MapperFeature.ALLOW_COERCION_OF_SCALARS)
+            .build();
     private IntelligenceWire() { }
 
     public enum Audience { SERVICE_3, CONSTITUENT_ENGINE }
@@ -26,16 +33,27 @@ public final class IntelligenceWire {
     /** Null predecessor and committed time mean the corresponding evidence is absent. */
     public record Evidence(String revision, String predecessor, List<String> lineage, String committed, Map<String, String> clocks) {
         public Evidence {
+            text(revision, 200);
+            if (predecessor != null) text(predecessor, 200);
+            if (committed != null) Instant.parse(committed);
             lineage = List.copyOf(lineage);
-            clocks = Collections.unmodifiableMap(new TreeMap<>(clocks));
+            if (lineage.size() > 256) throw new IllegalArgumentException("Excessive lineage");
+            lineage.forEach(value -> text(value, 200));
+            clocks = attributes(clocks);
         }
     }
 
     public record Row(String family, String subject, String revision, String predecessor, String state,
             Map<String, String> fields, List<Evidence> evidence) {
         public Row {
-            fields = Collections.unmodifiableMap(new TreeMap<>(fields));
+            identifier(family);
+            identifier(state);
+            text(subject, 200);
+            text(revision, 200);
+            if (predecessor != null) text(predecessor, 200);
+            fields = attributes(fields);
             evidence = List.copyOf(evidence);
+            if (evidence.size() > 256) throw new IllegalArgumentException("Excessive evidence");
         }
     }
 
@@ -47,6 +65,7 @@ public final class IntelligenceWire {
             if (!VERSION.equals(schema) || !"SYNTHETIC".equals(mode) || !"NIFTY".equals(underlying)
                     || rows.size() > 256 || audience == null || state == null) throw new IllegalArgumentException("Unsupported intelligence frame");
             identifier(recipient); identifier(policy); identifier(attempt); identifier(scope);
+            identifier(horizon); identifier(decisionId); identifier(assessmentId);
             if (Instant.parse(generated).isBefore(Instant.parse(decision))
                     || comparison != null && !Instant.parse(comparison).isBefore(Instant.parse(decision))
                     || ((state == State.AVAILABLE || state == State.DEGRADED) != (expires != null))
@@ -56,6 +75,18 @@ public final class IntelligenceWire {
                     || !assessmentKey(decisionId, state, rows, expires).equals(assessmentId)) {
                 throw new IllegalArgumentException("Invalid assessment identity");
             }
+        }
+    }
+
+    private static Map<String, String> attributes(Map<String, String> values) {
+        if (values.size() > 125) throw new IllegalArgumentException("Excessive attributes");
+        values.values().forEach(value -> text(value, 600));
+        return Collections.unmodifiableMap(new TreeMap<>(values));
+    }
+
+    private static void text(String value, int maximum) {
+        if (value == null || value.codePointCount(0, value.length()) > maximum) {
+            throw new IllegalArgumentException("Invalid wire string");
         }
     }
 

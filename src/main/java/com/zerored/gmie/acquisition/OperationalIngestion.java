@@ -117,6 +117,7 @@ public final class OperationalIngestion implements AutoCloseable {
 
     private final ProviderAcquisition runtime;
     private final FixtureJournal journal;
+    private final Optional<io.micrometer.core.instrument.MeterRegistry> meters;
     private final Map<Product, MarketLane> market;
     private final List<NewsLink> news;
     private final Map<Product, ReentrantLock> dispatch = new EnumMap<>(Product.class);
@@ -129,6 +130,12 @@ public final class OperationalIngestion implements AutoCloseable {
 
     public OperationalIngestion(ProviderAcquisition runtime, FixtureJournal journal, Map<Product, MarketLane> market,
             List<NewsLink> news) {
+        this(runtime, journal, market, news, Optional.empty());
+    }
+
+    public OperationalIngestion(ProviderAcquisition runtime, FixtureJournal journal, Map<Product, MarketLane> market,
+            List<NewsLink> news, Optional<io.micrometer.core.instrument.MeterRegistry> meters) {
+        this.meters = Objects.requireNonNull(meters);
         this.runtime = Objects.requireNonNull(runtime);
         this.journal = Objects.requireNonNull(journal);
         this.market = Map.copyOf(market);
@@ -279,7 +286,8 @@ public final class OperationalIngestion implements AutoCloseable {
                 items.add(simple(ordinal, State.MISSING_AUTHORITY));
             } else {
                 try {
-                    var outcome = marketLane.mapping().map(plan.dataset(), plan.request(), payload, runtime.fixtureTime());
+                    var outcome = timed("normalization", product,
+                            () -> marketLane.mapping().map(plan.dataset(), plan.request(), payload, runtime.fixtureTime()));
                     if (outcome.normalized().isPresent()) {
                         var normalized = outcome.normalized().orElseThrow();
                         candidates.add(new Candidate(ordinal, normalized.observation(), Optional.of(normalized.binding())));
@@ -302,8 +310,13 @@ public final class OperationalIngestion implements AutoCloseable {
         var qualified = Optional.of(runtime.fixtureTime());
         boolean full = items.isEmpty() && response.diagnostics().state() == ProviderAcquisition.State.COMPLETE
                 && marketLane.mapping().completeQuoteScope(plan.request().keys());
-        var progress = persistMarket(marketLane, candidates, items, full);
+        var progress = timed("journal", product, () -> persistMarket(marketLane, candidates, items, full));
         return report(plan, response.diagnostics(), items, progress, qualified, committed(items), delay);
+    }
+
+    private <T> T timed(String stage, Product route, Supplier<T> work) {
+        if (meters.isEmpty()) return work.get();
+        return meters.orElseThrow().timer("gmie.verification." + stage, "route", route.name()).record(work);
     }
 
     private Progress persistMarket(MarketLane lane, List<Candidate> candidates, List<Item> items, boolean full) {

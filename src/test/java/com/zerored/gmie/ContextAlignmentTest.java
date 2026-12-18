@@ -98,7 +98,14 @@ class ContextAlignmentTest {
                 {"instrumentToken":11,"lastPrice":101.23,"exchangeTimestamp":"%s","systemIngressTimestamp":"%s","timestampSource":"EXCHANGE_WIRE"}
                 """.formatted(instant(31), instant(32));
         var original = envelope(nifty, 11, "TICK_NORMALIZED", instant(34), 11, tick);
-        var quote = MbdcInput.market(wire(original), "marketdata.ticks.normalized", spotBinding, arrival(40), mapper, Optional.empty());
+        for (var lane : List.of(MbdcInput.DeliveryLane.HISTORICAL_REPLAY, MbdcInput.DeliveryLane.LEGACY)) {
+            var replay = new MbdcInput.Delivery(lane, "KITE", "marketdata.ticks.normalized", nifty.toString(), 0, 10);
+            assertEquals(MbdcInput.State.INCOMPATIBLE,
+                    MbdcInput.acceptedFixture(wire(original), replay, spotBinding, arrival(40), mapper, Optional.empty()).state());
+        }
+        var delivery = new MbdcInput.Delivery(MbdcInput.DeliveryLane.ACCEPTED_STREAM_FIXTURE, "KITE",
+                "marketdata.ticks.normalized", nifty.toString(), 0, 10);
+        var quote = MbdcInput.acceptedFixture(wire(original), delivery, spotBinding, arrival(40), mapper, Optional.empty());
         assertEquals(MbdcInput.State.QUALIFIED_FIXTURE, quote.state());
         f.facts.add(quote.fact().orElseThrow());
         f.recipes.add(quote.recipe("mbdc-spot", spot));

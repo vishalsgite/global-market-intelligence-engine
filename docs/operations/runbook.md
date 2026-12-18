@@ -1,5 +1,15 @@
 # Operations runbook
 
+## GMIE-only operational verification
+
+Run `powershell -NoProfile -ExecutionPolicy RemoteSigned -File scripts/verify-phase-4.1d.ps1 -Offline` from the GMIE checkout. The wrapper provisions three dedicated PostgreSQL containers on dynamic loopback ports. The Spring integration test uses a separate journal from the two evidence regression journals, measures mock output requests and checks restart and eligibility. After a fixture restart, the verifier resolves the new loopback binding before reopening the application. The verifier defaults to a one-CPU cap per fixture. On a machine with capacity to spare, `-DatabaseCpus 2` raises that cap for repeatable runs of the real-clock PostgreSQL tests. The wrapper labels and removes only its own containers, networks and volumes.
+
+After the Maven build, run `powershell -NoProfile -ExecutionPolicy RemoteSigned -File scripts/verify-phase-4.4a-package.ps1` to build the pinned application image, probe its default liveness in a networkless container, send SIGTERM and verify label-scoped cleanup. `docker compose --profile app config --quiet` validates the Compose application independently of deployment.
+
+During an isolated verification outage, readiness stops claiming a qualified owning lane. A lost PostgreSQL owner does not silently reacquire. Check the fixture database, role guard, active owner and available evidence. Restart one verification application using the same fixture UUID and scenario anchor. Confirm retained earlier views and new observations at later eligible cutoffs. Change the scenario anchor only to create a separate invented workload and evidence scope. Read-only standby remains available for retained journal assessments.
+
+See [configuration](configuration.md#isolated-verification-profile) and the [owner handover](phase-4.4b-handover.md) for the separately gated controlled live qualification.
+
 Use JDK 21, Maven and Docker Desktop with Linux containers. Work from the GMIE project root. Inspect current listeners and Docker inventory before startup, then override a published port if needed. The foundation app works on its own in either app profile, subject to configuration checks.
 
 ## Standalone development
