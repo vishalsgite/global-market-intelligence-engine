@@ -1,0 +1,17 @@
+server:
+  address: 127.0.0.1
+  tomcat:
+    threads:
+      max: 16
+      min-spare: 2
+    connection-timeout: 5s
+management:
+  endpoint:
+    health:
+      group:
+        readiness:
+          include: readinessState,operationalReadiness
+gmie-operational:
+  enabled: false
+  quote-enabled: false
+  output-enabled: false

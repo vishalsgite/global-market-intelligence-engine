@@ -41,6 +41,10 @@ The Kafka 3.9 line has no release with the required broker parser fixes. Kafka 4
 
 Override Boot 4.1.3's embedded Tomcat patch level from 11.0.27 to 11.0.30 for the newly published Tomcat advisories. All resolved Tomcat artifacts stay on the same patch level. The Boot and Jackson versions remain in place. The Dockerfile makes the application JAR root-owned and read-only to the service user. [Tomcat advisories](https://tomcat.apache.org/security-11.html) · [Closure report](../../status/phase-4.0a-r.1.md)
 
+## ADR-006. Isolate operational evidence and rebuild the patched runtime
+
+Use an independently provisioned `gmie_operational` database for the first real-purpose quote route. Keep fixture evidence separate. Coordinate provider accounts through the operational lease and persisted attempt budget, and verify database commit visibility before an as-of read. Use request-local reads to accelerate the fixture application and recheck current authorization, retention and concurrent commits. Use the pinned linux/amd64 Java runtime and signed, hash-locked Alpine patch inputs. [Operational architecture](../lld/operational-evidence.md), [verification and advisories](../../status/phase-4.4a-r.1.md).
+
 ## Proposed 4.0C decisions
 
 All entries await independent design review. Subsequent production work needs separate owner authorization and scoped gates.

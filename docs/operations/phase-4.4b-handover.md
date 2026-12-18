@@ -1,5 +1,7 @@
 # Phase 4.4B owner handover
 
+Phase 4.4A-R.1 adds the default-disabled exact Upstox quote route, operational database, credential mount, bounded account quota and an HTTPS global-context projection. Use the [candidate configuration](configuration.md#operational-quote-profile) and [remediation ledger](../status/phase-4.4a-r.1.md). The independent review and owner live authorization gates continue to apply. Service 3 and the Constituent Intelligence Engine remain optional for standalone quote testing. Real-data evaluation and empirical predictive qualification retain separate prerequisites.
+
 **Current activation status is closed.** The Phase 4.4A implementation supplies an isolated verification runtime. Real-provider acquisition requires a separately implemented, independently reviewed operational route and storage boundary. The owner should authorize a specific route and rights envelope after those gates are satisfied. No credentials or accounts are needed for the isolated run.
 
 ## Route and rights checklist

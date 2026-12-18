@@ -93,10 +93,14 @@ final class VerificationScenario {
                 """.formatted(canonical, anchor.minusSeconds(10), anchor.minusSeconds(12), anchor.minusSeconds(11));
         var delivery = new MbdcInput.Delivery(MbdcInput.DeliveryLane.ACCEPTED_STREAM_FIXTURE, "KITE", "marketdata.ticks.normalized",
                 canonical.toString(), 0, 11);
-        var mapped = MbdcInput.acceptedFixture(wire.getBytes(StandardCharsets.UTF_8), delivery,
-                new MbdcInput.Binding(authority, canonical, 11, MbdcInput.Segment.NSE_EQUITY, india),
+        var binding = new MbdcInput.Binding(authority, canonical, 11, MbdcInput.Segment.NSE_EQUITY, india);
+        var fixtureCredential = UUID.randomUUID().toString() + UUID.randomUUID();
+        var ingress = new MbdcIngress(clock,
+                List.of(new MbdcIngress.Grant(MbdcIngress.digest(fixtureCredential), Set.of(canonical), Set.of(delivery.topic()),
+                        anchor.minusSeconds(30), anchor.plusSeconds(7200))), Map.of(canonical, binding), domesticMap);
+        var mapped = ingress.receive(fixtureCredential, wire.getBytes(StandardCharsets.UTF_8), delivery, canonical,
                 new MbdcInput.Arrival("verification-mbdc", anchor.minusSeconds(8), anchor.minusSeconds(8), anchor.minusSeconds(7),
-                        anchor.minusSeconds(6)), domesticMap, Optional.empty());
+                        anchor.minusSeconds(6)), Optional.empty()).market().orElseThrow();
         var domesticPolicy = rights.journal(domestic, Category.MARKET);
         seeds.add(new Seed(domesticPolicy, mapped.fact().orElseThrow()));
         var niftyRecipe = mapped.recipe("verification-nifty", authority);
@@ -225,6 +229,8 @@ final class VerificationScenario {
         economics.initialize();
         journal.recoverVisibility(quotePolicy);
     }
+
+    <T> T readSnapshot(java.util.function.Supplier<T> work) { return journal.withReadSnapshot(work); }
 
     ProviderAcquisition.Plan quotePlan() { return quotePlan; }
     Dataset providerNews() { return providerNews; }

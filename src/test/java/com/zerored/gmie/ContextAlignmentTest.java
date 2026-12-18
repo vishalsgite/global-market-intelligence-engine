@@ -9,6 +9,7 @@ import com.zerored.gmie.context.ContextModel;
 import com.zerored.gmie.context.ContextModel.Calendar;
 import com.zerored.gmie.context.DomesticAuthority;
 import com.zerored.gmie.integration.MbdcInput;
+import com.zerored.gmie.integration.MbdcIngress;
 import com.zerored.gmie.integration.QfaeInput;
 import com.zerored.gmie.context.MarketContextEngine;
 import com.zerored.gmie.evidence.Eligibility.RolePolicy;
@@ -112,6 +113,22 @@ class ContextAlignmentTest {
         var vixWire = envelope(vix, 12, "TICK_NORMALIZED", instant(34), 12,
                 tick.replace("101.23", "14.21").replace("Token\":11", "Token\":12"));
         var vixQuote = MbdcInput.market(wire(vixWire), "marketdata.ticks.normalized", vixBinding, arrival(40), mapper, Optional.empty());
+        var authenticated = java.util.UUID.randomUUID().toString() + java.util.UUID.randomUUID();
+        var listener = new MbdcIngress(java.time.Clock.fixed(instant(45), ZoneOffset.UTC),
+                List.of(new MbdcIngress.Grant(MbdcIngress.digest(authenticated), Set.of(nifty, vix), Set.of(delivery.topic()),
+                        instant(0), instant(50))), Map.of(nifty, spotBinding, vix, vixBinding), mapper);
+        var vixDelivery = new MbdcInput.Delivery(delivery.lane(), delivery.provider(), delivery.topic(), vix.toString(), 0, 11);
+        assertEquals(quote.fact(), listener.receive(authenticated, wire(original), delivery, nifty, arrival(40), Optional.empty())
+                .market().orElseThrow().fact());
+        assertEquals(vixQuote.fact(), listener.receive(authenticated, wire(vixWire), vixDelivery, vix, arrival(40), Optional.empty())
+                .market().orElseThrow().fact());
+        assertEquals(MbdcIngress.Status.UNAUTHORIZED,
+                listener.receive(authenticated + "wrong", wire(original), delivery, nifty, arrival(40), Optional.empty()).status());
+        var replay = new MbdcInput.Delivery(MbdcInput.DeliveryLane.HISTORICAL_REPLAY, "KITE", delivery.topic(), nifty.toString(), 0, 10);
+        assertEquals(MbdcIngress.Status.OUTSIDE_SCOPE,
+                listener.receive(authenticated, wire(original), replay, nifty, arrival(40), Optional.empty()).status());
+        assertEquals(MbdcInput.State.INCOMPATIBLE,
+                listener.receive(authenticated, wire(vixWire), delivery, nifty, arrival(40), Optional.empty()).market().orElseThrow().state());
         f.facts.add(vixQuote.fact().orElseThrow());
         f.recipes.add(vixQuote.recipe("mbdc-vix", volatility));
         assertThrows(IllegalArgumentException.class, () -> vixQuote.recipe("bad-spot", spot));

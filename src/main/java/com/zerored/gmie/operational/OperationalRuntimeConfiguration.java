@@ -1,0 +1,115 @@
+package com.zerored.gmie.operational;
+
+import com.zerored.gmie.acquisition.MountedQuoteCredential;
+import com.zerored.gmie.acquisition.OperationalQuoteWorker;
+import com.zerored.gmie.storage.OperationalRepository;
+import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Duration;
+import java.util.UUID;
+import org.postgresql.ds.PGSimpleDataSource;
+import org.springframework.boot.health.contributor.Health;
+import org.springframework.boot.health.contributor.HealthIndicator;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Profile;
+import org.springframework.core.env.Environment;
+
+@Configuration(proxyBeanMethods = false)
+@Profile({"operational", "operational-maintenance"})
+class OperationalRuntimeConfiguration {
+    private static final String PREFIX = "gmie-operational.";
+
+    @Bean
+    @Profile("operational")
+    @ConditionalOnProperty(prefix = "gmie-operational", name = "enabled", havingValue = "true")
+    @ConditionalOnMissingBean(OperationalRepository.class)
+    OperationalRepository operationalRepository(Environment settings) {
+        return OperationalRepository.open(operationalDatasource(settings, "runtime"), installation(settings),
+                OperationalRepository.Environment.PRODUCTION);
+    }
+
+    private static PGSimpleDataSource operationalDatasource(Environment settings, String role) {
+        var host = required(settings, "database-host");
+        int port = settings.getRequiredProperty(PREFIX + "database-port", Integer.class);
+        if (!host.matches("[a-zA-Z0-9](?:[a-zA-Z0-9.-]{0,250}[a-zA-Z0-9])?") || port < 1 || port > 65535) {
+            throw new IllegalArgumentException("Invalid GMIE operational database destination");
+        }
+        var credentials = new MountedQuoteCredential(path(settings, "database-secret-directory"));
+        var datasource = new PGSimpleDataSource();
+        datasource.setServerNames(new String[]{host});
+        datasource.setPortNumbers(new int[]{port});
+        datasource.setDatabaseName("gmie_operational");
+        datasource.setUser("gmie_ops_" + role);
+        datasource.setPassword(credentials.resolve(role).orElseThrow(() -> new IllegalStateException("Operational database secret unavailable")));
+        datasource.setSslMode("verify-full");
+        datasource.setSslRootCert(path(settings, "database-root-certificate").toString());
+        datasource.setConnectTimeout(3);
+        datasource.setSocketTimeout(5);
+        datasource.setApplicationName("gmie-operational");
+        return datasource;
+    }
+
+    @Bean
+    @Profile("operational-maintenance")
+    @ConditionalOnProperty(prefix = "gmie-operational", name = "migrate-enabled", havingValue = "true")
+    org.springframework.boot.ApplicationRunner operationalMigration(Environment settings) {
+        return args -> OperationalRepository.migrate(operationalDatasource(settings, "migrator"), installation(settings),
+                OperationalRepository.Environment.PRODUCTION);
+    }
+
+    @Bean
+    @Profile("operational-maintenance")
+    @ConditionalOnProperty(prefix = "gmie-operational", name = "purge-enabled", havingValue = "true")
+    org.springframework.boot.ApplicationRunner operationalPurge(Environment settings) {
+        return args -> {
+            var route = UUID.fromString(required(settings, "purge-route"));
+            var janitor = operationalDatasource(settings, "janitor");
+            OperationalRepository.purge(janitor, installation(settings), OperationalRepository.Environment.PRODUCTION, route, 256);
+        };
+    }
+
+    private static UUID installation(Environment settings) {
+        return UUID.fromString(required(settings, "installation"));
+    }
+
+    @Bean(initMethod = "start", destroyMethod = "close")
+    @Profile("operational")
+    @ConditionalOnProperty(prefix = "gmie-operational", name = {"enabled", "quote-enabled"}, havingValue = "true")
+    OperationalQuoteWorker operationalQuoteWorker(OperationalRepository repository, Environment settings) {
+        var route = UUID.fromString(required(settings, "quote-route"));
+        var worker = new OperationalQuoteWorker.Settings(route, seconds(settings, "poll-seconds", 10),
+                seconds(settings, "connect-seconds", 2), seconds(settings, "wire-seconds", 5), seconds(settings, "lease-seconds", 15));
+        return OperationalQuoteWorker.production(repository, worker, new MountedQuoteCredential(path(settings, "provider-secret-directory")),
+                Clock.systemUTC());
+    }
+
+    @Bean
+    @Profile("operational")
+    HealthIndicator operationalReadiness(org.springframework.beans.factory.ObjectProvider<OperationalQuoteWorker> worker) {
+        return () -> {
+            var active = worker.getIfAvailable();
+            if (active == null) return Health.outOfService().withDetail("quoteAcquisition", "DISABLED").build();
+            var state = active.state();
+            var health = state == OperationalQuoteWorker.Result.STORED || state == OperationalQuoteWorker.Result.DUPLICATE
+                    ? Health.up() : Health.outOfService();
+            return health.withDetail("quoteAcquisition", state.name()).build();
+        };
+    }
+
+    private static Path path(Environment settings, String key) {
+        var path = Path.of(required(settings, key));
+        if (!path.isAbsolute() || !path.normalize().equals(path)) throw new IllegalArgumentException("Invalid operational mount path");
+        return path;
+    }
+
+    private static String required(Environment settings, String key) {
+        return settings.getRequiredProperty(PREFIX + key);
+    }
+
+    private static Duration seconds(Environment settings, String key, int defaultValue) {
+        return Duration.ofSeconds(settings.getProperty(PREFIX + key, Integer.class, defaultValue));
+    }
+}

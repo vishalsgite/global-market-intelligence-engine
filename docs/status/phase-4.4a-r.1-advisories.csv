@@ -1,0 +1,29 @@
+advisory,alpine_source_package,base_version,vendor_fixed_version,pinned_runtime_version,published_severity,disposition
+CVE-2026-140044,busybox,1.37.0-r31,1.37.0-r32,1.37.0-r35,HIGH 8.7,fixed by pinned vendor package
+CVE-2026-38754,busybox,1.37.0-r31,1.37.0-r33,1.37.0-r35,"HIGH 7.5, MEDIUM 5.1",fixed by pinned vendor package
+CVE-2026-38753,busybox,1.37.0-r31,1.37.0-r34,1.37.0-r35,"HIGH 7.5, MEDIUM 4.9",fixed by pinned vendor package
+CVE-2025-60876,busybox,1.37.0-r31,1.37.0-r35,1.37.0-r35,MEDIUM 6.5,fixed by pinned vendor package
+CVE-2026-124747,busybox,1.37.0-r31,1.37.0-r35,1.37.0-r35,HIGH 7.5,fixed by pinned vendor package
+CVE-2026-38755,busybox,1.37.0-r31,1.37.0-r35,1.37.0-r35,"HIGH 7.5, LOW 2.9",fixed by pinned vendor package
+CVE-2026-124317,expat,2.10.0-r0,2.11.0-r0,2.11.0-r0,"MEDIUM 4.8, MEDIUM 6.3",fixed by pinned vendor package
+CVE-2026-128241,expat,2.10.0-r0,2.11.0-r0,2.11.0-r0,"MEDIUM 4.1, MEDIUM 4.4",fixed by pinned vendor package
+CVE-2026-134703,expat,2.10.0-r0,2.11.0-r0,2.11.0-r0,"LOW 3.7, MEDIUM 6.3",fixed by pinned vendor package
+CVE-2026-84785,openssl,3.5.9-r1,3.5.10-r0,3.5.10-r0,MEDIUM 6.5,fixed by pinned vendor package
+CVE-2026-84786,openssl,3.5.9-r1,3.5.10-r0,3.5.10-r0,HIGH 7.5,fixed by pinned vendor package
+CVE-2026-107494,openssl,3.5.9-r1,3.5.10-r0,3.5.10-r0,HIGH 7.5,fixed by pinned vendor package
+CVE-2026-120666,openssl,3.5.9-r1,3.5.10-r0,3.5.10-r0,MEDIUM 6.5,fixed by pinned vendor package
+CVE-2026-121482,openssl,3.5.9-r1,3.5.10-r0,3.5.10-r0,HIGH 7.5,fixed by pinned vendor package
+CVE-2026-107493,openssl,3.5.9-r1,3.5.9-r2,3.5.10-r0,HIGH 7.7,fixed by pinned vendor package
+CVE-2026-124709,openssl,3.5.9-r1,3.5.9-r2,3.5.10-r0,HIGH 7.5,fixed by pinned vendor package
+CVE-2026-119371,sqlite,3.53.4-r0,3.54.1-r0,3.54.1-r1,"MEDIUM 5.5, MEDIUM 6.8",fixed by pinned vendor package
+CVE-2026-119372,sqlite,3.53.4-r0,3.54.1-r0,3.54.1-r1,"MEDIUM 5.5, MEDIUM 6.8",fixed by pinned vendor package
+CVE-2026-119373,sqlite,3.53.4-r0,3.54.1-r0,3.54.1-r1,"HIGH 7.8, HIGH 8.5",fixed by pinned vendor package
+CVE-2026-119374,sqlite,3.53.4-r0,3.54.1-r0,3.54.1-r1,"HIGH 7.8, HIGH 8.5",fixed by pinned vendor package
+CVE-2026-119375,sqlite,3.53.4-r0,3.54.1-r0,3.54.1-r1,"MEDIUM 5.5, MEDIUM 6.8",fixed by pinned vendor package
+CVE-2026-119376,sqlite,3.53.4-r0,3.54.1-r0,3.54.1-r1,"MEDIUM 5.5, MEDIUM 6.8",fixed by pinned vendor package
+CVE-2026-119377,sqlite,3.53.4-r0,3.54.1-r0,3.54.1-r1,"LOW 2, LOW 2.5",fixed by pinned vendor package
+CVE-2026-119378,sqlite,3.53.4-r0,3.54.1-r0,3.54.1-r1,"MEDIUM 5.5, MEDIUM 6.8",fixed by pinned vendor package
+CVE-2026-119379,sqlite,3.53.4-r0,3.54.1-r0,3.54.1-r1,"HIGH 7.8, HIGH 8.5",fixed by pinned vendor package
+CVE-2026-119591,sqlite,3.53.4-r0,3.54.1-r0,3.54.1-r1,"MEDIUM 5.5, MEDIUM 6.8",fixed by pinned vendor package
+CVE-2026-119586,sqlite,3.53.4-r0,3.54.1-r1,3.54.1-r1,"HIGH 7.8, HIGH 8.5",fixed by pinned vendor package
+CVE-2026-4738,zlib,1.3.2-r1,1.4-r0,1.4-r0,CRITICAL 9.4,fixed by pinned vendor package

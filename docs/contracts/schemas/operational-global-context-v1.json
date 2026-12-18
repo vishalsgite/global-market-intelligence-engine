@@ -1,0 +1,178 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "GMIE operational global context response v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "underlying",
+    "audience",
+    "decision",
+    "horizon",
+    "assessmentId",
+    "generated",
+    "context"
+  ],
+  "properties": {
+    "schema": {
+      "const": "gmie-operational-global-context-v1"
+    },
+    "underlying": {
+      "const": "NIFTY"
+    },
+    "audience": {
+      "enum": [
+        "SERVICE_3",
+        "CONSTITUENT_ENGINE"
+      ]
+    },
+    "decision": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "horizon": {
+      "enum": [
+        1,
+        3,
+        5,
+        10,
+        15,
+        25
+      ]
+    },
+    "assessmentId": {
+      "type": "string",
+      "pattern": "^operational-context-assessment-v1:[0-9a-f]{64}$"
+    },
+    "generated": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "context": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "recipient": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "state": {
+          "enum": [
+            "QUALIFIED",
+            "CORRECTED",
+            "WITHDRAWN",
+            "CONFLICTING",
+            "UNAVAILABLE"
+          ]
+        },
+        "logicalId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "revisionId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "predecessor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 120
+        },
+        "edition": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 120
+        },
+        "amount": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "exclusiveMinimum": 0
+        },
+        "unit": {
+          "enum": [
+            "INDEX_POINTS",
+            null
+          ]
+        },
+        "basis": {
+          "enum": [
+            "CASH_INDEX",
+            "INDICATIVE_INDEX",
+            null
+          ]
+        },
+        "source": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "generated": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "received": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "committed": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "visible": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "expires": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "recipient",
+        "state",
+        "logicalId",
+        "revisionId",
+        "predecessor",
+        "edition",
+        "amount",
+        "unit",
+        "basis",
+        "source",
+        "generated",
+        "received",
+        "committed",
+        "visible",
+        "expires"
+      ]
+    }
+  }
+}

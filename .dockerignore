@@ -3,3 +3,8 @@
 !target/
 target/*
 !target/gmie.jar
+!target/runtime-apk/
+!target/runtime-apk/*.apk
+!docker/
+docker/*
+!docker/runtime-apk.sha256

@@ -8,6 +8,34 @@ Use the [disabled route example](#phase-41b1--41c1-staged-acquisition) to rehear
 
 A validated draft establishes consistency of the configuration. Actual account ownership, source and recipient authority, provider secrets, real retention, and authorization for a live attempt each require independent qualification. Supply no provider token to the pre-live process. Any later authorized binding must resolve a GMIE-only mounted secret or approved external supplier after the route and acquisition gates have passed. [Full Quote V3](https://upstox.com/developer/api-documentation/get-full-market-quote-v3/) · [Analytics Token](https://upstox.com/developer/api-documentation/analytics-token/).
 
+## Operational quote profile
+
+`operational` is exclusive and defaults to disabled. It accepts an external Spring configuration file. The following example describes configuration names with invented host and installation coordinates.
+
+```yaml
+gmie-operational:
+  enabled: false
+  quote-enabled: false
+  output-enabled: false
+  database-host: gmie-db.invalid
+  database-port: 5432
+  database-root-certificate: /run/gmie-ca/postgresql.pem
+  database-secret-directory: /run/gmie-db-secret
+  installation: 00000000-0000-0000-0000-000000000001
+  quote-route: 00000000-0000-0000-0000-000000000002
+  provider-secret-directory: /run/gmie-provider-secret
+  poll-seconds: 10
+  connect-seconds: 2
+  wire-seconds: 5
+  lease-seconds: 15
+```
+
+Set the approved PostgreSQL server identity and mount its CA certificate. A runtime connects with TLS hostname verification using the mounted `runtime` password file. Credentials must use regular files on a POSIX mount, without group or other write, without public read, and without symlink traversal. A route's provider secret filename is the opaque credential edition authorized in the database. Rotate by provisioning a fresh file and credential edition, then retiring the prior grant. The database stores edition names and assertion provenance, while the provider token stays in the mount. Quote acquisition requires the current independently recorded owner and source permissions in the [operational schema](../architecture/lld/operational-evidence.md).
+
+Set `output-enabled` only with Spring TLS configured and exact recipient and source disclosure records. The HTTPS response is limited to authorized quote context. Existing Service 3 and constituent fixture endpoints use independent configuration. [Operational output schema](../contracts/operational-global-context.md).
+
+The exclusive `operational-maintenance` profile has separate `migrate-enabled` and `purge-enabled` settings. One job may be selected at a time. Use distinct mounted `migrator` or `janitor` password files and the installed operational UUID and TLS settings. Purge uses the configured `purge-route` UUID.
+
 ## Isolated verification profile
 
 Use this profile only with a dedicated PostgreSQL 16 GMIE fixture provisioned by the verification script. It requires the `gmie-fixture` port, instance UUID, migration and runtime secret values, maximum batch, statement timeout, retention and attempts. The fixture repository verifies all connection coordinates before any migration or read. Supply secrets through an access-restricted external Spring configuration source. The runtime accepts only its expected loopback address and fixture database and roles.

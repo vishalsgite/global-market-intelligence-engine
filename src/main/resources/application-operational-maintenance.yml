@@ -1,0 +1,6 @@
+spring:
+  main:
+    web-application-type: none
+gmie-operational:
+  migrate-enabled: false
+  purge-enabled: false

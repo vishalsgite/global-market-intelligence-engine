@@ -6,9 +6,12 @@ import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Supplier;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.FlywayException;
 import org.postgresql.ds.PGSimpleDataSource;
@@ -142,6 +145,7 @@ public class FixtureDatabase {
     public static final class Session {
         private final PGSimpleDataSource source;
         private final Settings settings;
+        private final ThreadLocal<ReadWindow> window = new ThreadLocal<>();
 
         private Session(PGSimpleDataSource source, Settings settings) {
             this.source = source;
@@ -177,7 +181,103 @@ public class FixtureDatabase {
         }
 
         <T> T read(Transaction<T> operation) {
-            return transact(false, operation);
+            var active = window.get();
+            if (active == null) return transact(false, operation);
+            try {
+                return operation.run(active.connection);
+            } catch (SQLException failure) {
+                throw new StorageUnavailable("snapshot read", failure.getSQLState());
+            }
+        }
+
+        public <T> T withReadSnapshot(Supplier<T> work) {
+            if (window.get() != null) return work.get();
+            for (int attempt = 0; attempt < 3; attempt++) {
+                try (var connection = source.getConnection()) {
+                    connection.setSchema(SCHEMA);
+                    connection.setAutoCommit(false);
+                    connection.setReadOnly(true);
+                    connection.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+                    timeouts(connection);
+                    verifyInstance(connection, settings.instance(), RUNTIME);
+                    var initial = version(connection);
+                    var active = new ReadWindow(connection, initial.time());
+                    window.set(active);
+                    T result;
+                    try {
+                        result = work.get();
+                    } finally {
+                        window.remove();
+                    }
+                    connection.commit();
+                    // A fresh transaction detects committed journal changes since the repeatable-read snapshot.
+                    var current = version(connection);
+                    connection.rollback();
+                    if (initial.snapshot().equals(current.snapshot())
+                            && (active.deadline == null || current.time().isBefore(active.deadline))) return result;
+                } catch (SQLException failure) {
+                    throw new StorageUnavailable("snapshot verification", failure.getSQLState());
+                }
+            }
+            throw new StorageUnavailable("snapshot changed during assessment", null);
+        }
+
+        private static ReadVersion version(Connection connection) throws SQLException {
+            try (var statement = connection.createStatement();
+                    var row = statement.executeQuery("SELECT pg_current_snapshot()::text, fixture_now_ns()")) {
+                row.next();
+                return new ReadVersion(row.getString(1), FixtureRetention.instant(row.getBigDecimal(2)));
+            }
+        }
+
+        Instant readTime(Connection connection) throws SQLException {
+            var active = window.get();
+            return active == null || active.connection != connection ? FixtureRetention.storageNow(connection) : active.time;
+        }
+
+        void expireReadAt(Connection connection, Instant expiry) {
+            var active = window.get();
+            if (active != null && active.connection == connection && expiry.isAfter(active.time)
+                    && (active.deadline == null || expiry.isBefore(active.deadline))) active.deadline = expiry;
+        }
+
+        @SuppressWarnings("unchecked")
+        <T> T readMemo(Connection connection, Object key, Transaction<T> supplier) throws SQLException {
+            var active = window.get();
+            if (active == null || active.connection != connection) return supplier.run(connection);
+            if (active.memo.containsKey(key)) return (T) active.memo.get(key);
+            T value = supplier.run(connection);
+            if (active.memo.size() < 256) active.memo.put(key, value);
+            return value;
+        }
+
+        boolean inReadSnapshot(Connection connection) {
+            var active = window.get();
+            return active != null && active.connection == connection;
+        }
+
+        private record ReadVersion(String snapshot, Instant time) { }
+
+        private static final class ReadWindow {
+            final Connection connection;
+            final Instant time;
+            final Map<Object, Object> memo = new HashMap<>();
+            Instant deadline;
+
+            ReadWindow(Connection connection, Instant time) {
+                this.connection = connection;
+                this.time = time;
+            }
+        }
+
+        private void timeouts(Connection connection) throws SQLException {
+            try (var statement = connection.prepareStatement("""
+                    SELECT set_config('statement_timeout', ?, true), set_config('lock_timeout', ?, true)
+                    """)) {
+                statement.setString(1, settings.statementTimeoutMillis() + "ms");
+                statement.setString(2, settings.statementTimeoutMillis() + "ms");
+                statement.execute();
+            }
         }
 
         private <T> T transact(boolean write, Transaction<T> operation) {
@@ -189,13 +289,7 @@ public class FixtureDatabase {
                     connection.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
                 }
                 try {
-                    try (var statement = connection.prepareStatement("""
-                            SELECT set_config('statement_timeout', ?, true), set_config('lock_timeout', ?, true)
-                            """)) {
-                        statement.setString(1, settings.statementTimeoutMillis() + "ms");
-                        statement.setString(2, settings.statementTimeoutMillis() + "ms");
-                        statement.execute();
-                    }
+                    timeouts(connection);
                     verifyInstance(connection, settings.instance(), RUNTIME);
                     if (write) {
                         try (var statement = connection.createStatement()) {

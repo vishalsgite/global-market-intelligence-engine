@@ -134,6 +134,12 @@ class VerificationRuntimeTest {
                 var readiness = HttpRequest.newBuilder(uri(port(standby), "/actuator/health/readiness")).GET().build();
                 assertEquals(503, http.send(readiness, HttpResponse.BodyHandlers.discarding()).statusCode());
             }
+            int additional = Integer.getInteger("gmie.fixture.benchmark.requests", 0);
+            if (additional > 0) {
+                assertTrue(additional >= 50 && additional <= 500, "Benchmark must remain bounded");
+                benchmark(port, anchor, before, additional, 2, false);
+                benchmark(port, anchor, before, additional, 4, true);
+            }
             verifyDatabaseInterruption(port, anchor);
         }
         try (var reopened = open(anchor, true)) {
@@ -145,6 +151,47 @@ class VerificationRuntimeTest {
                     query(anchor, anchor.minusMillis(1), "precommit", "")));
             assertFalse(precommit.rows().stream().anyMatch(row -> row.fields().containsKey("value")));
         }
+    }
+
+    private void benchmark(int port, Instant anchor, Instant historical, int count, int concurrency, boolean fixedCut) throws Exception {
+        var timers = new ArrayList<Long>();
+        var failures = new java.util.concurrent.atomic.AtomicInteger();
+        var process = (com.sun.management.OperatingSystemMXBean) ManagementFactory.getOperatingSystemMXBean();
+        long startCpu = process.getProcessCpuTime();
+        long startGc = ManagementFactory.getGarbageCollectorMXBeans().stream()
+                .mapToLong(java.lang.management.GarbageCollectorMXBean::getCollectionCount).sum();
+        long startTime = System.nanoTime();
+        try (var workers = java.util.concurrent.Executors.newFixedThreadPool(concurrency)) {
+            var jobs = new ArrayList<java.util.concurrent.Future<Long>>();
+            for (int index = 0; index < count; index++) {
+                int item = index;
+                jobs.add(workers.submit(() -> {
+                    var cutoff = fixedCut ? historical : Instant.now();
+                    var input = query(anchor, cutoff, "benchmark-" + item, "").replace("MINUTES:1",
+                            List.of("MINUTES:1", "MINUTES:3", "MINUTES:15").get(item % 3));
+                    long started = System.nanoTime();
+                    var reply = post(port, "features", featureToken, input);
+                    if (reply.statusCode() == 200) {
+                        assertEquals(cutoff.toString(), decode(reply).decision());
+                    } else {
+                        assertEquals(503, reply.statusCode());
+                        failures.incrementAndGet();
+                    }
+                    return System.nanoTime() - started;
+                }));
+            }
+            for (var job : jobs) timers.add(job.get(150, TimeUnit.SECONDS));
+        }
+        timers.sort(Long::compareTo);
+        double elapsed = (System.nanoTime() - startTime) / 1e9;
+        long endGc = ManagementFactory.getGarbageCollectorMXBeans().stream()
+                .mapToLong(java.lang.management.GarbageCollectorMXBean::getCollectionCount).sum();
+        System.out.printf(java.util.Locale.ROOT,
+                "GMIE sustained historical=%b workers=%d requests=%d errors=%d seconds=%.2f throughput=%.2f p50_ms=%.1f p95_ms=%.1f p99_ms=%.1f cpu_ms=%.1f heap_bytes=%d gc=%d%n",
+                fixedCut, concurrency, count, failures.get(), elapsed, count / elapsed, percentile(timers, .50),
+                percentile(timers, .95), percentile(timers, .99), (process.getProcessCpuTime() - startCpu) / 1e6,
+                ManagementFactory.getMemoryMXBean().getHeapMemoryUsage().getUsed(), endGc - startGc);
+        assertEquals(0, failures.get(), "Warm qualified requests should survive concurrent acquisition");
     }
 
     private void verifyDatabaseInterruption(int port, Instant anchor) throws Exception {

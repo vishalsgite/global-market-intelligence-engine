@@ -20,6 +20,7 @@ import com.zerored.gmie.storage.JournalRequest.Batch;
 import com.zerored.gmie.storage.JournalRequest.Checkpoint;
 import com.zerored.gmie.storage.JournalRequest.Policy;
 import com.zerored.gmie.temporal.TemporalEvidence;
+import java.math.BigDecimal;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
@@ -297,6 +298,10 @@ public final class FixtureJournal {
                 policy.scope(Operation.FINGERPRINT, Destination.IN_MEMORY)).revision();
     }
 
+    public <T> T withReadSnapshot(java.util.function.Supplier<T> work) {
+        return database.withReadSnapshot(work);
+    }
+
     public View asOf(Policy policy, AsOf query) {
         var selection = database.read(connection -> select(connection, policy, query));
         return new View(selection.status(), Optional.ofNullable(selection.stored()).map(row -> row.revision().observation()),
@@ -436,23 +441,27 @@ public final class FixtureJournal {
         if (!canRead(policy) || !retentionActive(connection, policy)) {
             return new Selection(QueryStatus.UNAUTHORIZED, null, null);
         }
-        if (subjectExpired(connection, query.subject().key())) {
+        var buffered = bufferedRows(connection, policy, query.subject().key());
+        if (expired(connection, query.subject().key(), buffered)) {
             return new Selection(includeWithdrawal ? QueryStatus.EXPIRED : QueryStatus.WITHHELD, null, null);
         }
-        if (crossCategory(connection, policy, query.subject().key(), query.cut())) {
+        if (buffered == null ? crossCategory(connection, policy, query.subject().key(), query.cut())
+                : crossCategory(buffered, policy, query.cut())) {
             return new Selection(QueryStatus.WITHHELD, null, null);
         }
-        var rows = load(connection, policy, query.subject().key(), query.cut().decisionAt());
+        var rows = buffered == null ? load(connection, policy, query.subject().key(), query.cut().decisionAt())
+                : load(connection, policy, buffered, query.cut().decisionAt());
         if (rows == null) {
             return new Selection(QueryStatus.WITHHELD, null, null);
         }
         if (reference.isPresent()) {
-            var visibility = referenceVisibility(connection, policy, reference.orElseThrow(), query.cut().decisionAt());
+            var visibility = buffered == null ? referenceVisibility(connection, policy, reference.orElseThrow(), query.cut().decisionAt())
+                    : referenceVisibility(buffered, policy, reference.orElseThrow(), query.cut().decisionAt());
             if (visibility != ReferenceVisibility.VISIBLE) {
                 if (!canRead(policy) || !retentionActive(connection, policy)) {
                     return new Selection(QueryStatus.UNAUTHORIZED, null, null);
                 }
-                if (subjectExpired(connection, query.subject().key())) {
+                if (expired(connection, query.subject().key(), buffered)) {
                     return new Selection(QueryStatus.EXPIRED, null, null);
                 }
                 return visibility == ReferenceVisibility.LATER ? new Selection(QueryStatus.WITHHELD, null, null, true)
@@ -504,7 +513,7 @@ public final class FixtureJournal {
                 return new Selection(QueryStatus.UNAUTHORIZED, null, null);
             }
         }
-        if (subjectExpired(connection, query.subject().key())) {
+        if (expired(connection, query.subject().key(), buffered)) {
             return new Selection(includeWithdrawal ? QueryStatus.EXPIRED : QueryStatus.WITHHELD, null, null);
         }
         if (accepted == null || (reference.isPresent()
@@ -512,6 +521,110 @@ public final class FixtureJournal {
             return new Selection(QueryStatus.WITHHELD, null, rejection, exactEvaluated && onlyKnownLater);
         }
         return accepted;
+    }
+
+    private record ReadScope(com.zerored.gmie.source.SourceCatalog.DatasetId dataset, Category category) { }
+    private record PayloadKey(long id) { }
+    private record RawRow(long id, String category, String revision, String json, String fingerprint, BigDecimal expiry,
+                          BigDecimal visible, boolean active, String integrity) { }
+
+    /** A repeatable read may stage authorized stored rows, never a previous eligibility decision. */
+    private List<RawRow> bufferedRows(Connection connection, Policy policy, String subject) throws SQLException {
+        if (!database.inReadSnapshot(connection)) return null;
+        var scope = new ReadScope(policy.dataset().id(), policy.category());
+        var batch = database.readMemo(connection, scope, c -> fetchReadScope(c, policy));
+        return batch == null ? null : batch.get(subject);
+    }
+
+    private java.util.Map<String, List<RawRow>> fetchReadScope(Connection connection, Policy policy) throws SQLException {
+        try (var statement = connection.prepareStatement("""
+                WITH candidates AS MATERIALIZED (
+                    SELECT e.* FROM evidence e WHERE e.provider=? AND e.dataset=? ORDER BY e.evidence_id LIMIT 513
+                ), permitted AS (
+                    SELECT count(*)<=512 AND coalesce(sum(octet_length(source_evidence::text)),0)<=2097152 AS allowed FROM candidates
+                )
+                SELECT p.allowed,e.evidence_id,e.logical_id,e.category,e.revision_id,
+                       CASE WHEN e.category=? AND d.expiry>fixture_now_ns() THEN e.source_evidence::text END,
+                       CASE WHEN e.category=? THEN e.assertion_fingerprint END,
+                       e.expires_ns,v.observed_ns,d.expiry>fixture_now_ns(),
+                       CASE WHEN e.integrity_expires_ns>fixture_now_ns() THEN e.integrity_temporal::text END,
+                       CASE WHEN d.expiry>fixture_now_ns() THEN d.expiry END,
+                       CASE WHEN e.integrity_expires_ns>fixture_now_ns() THEN e.integrity_expires_ns END
+                  FROM permitted p LEFT JOIN candidates e ON p.allowed
+                  LEFT JOIN visibility v USING(evidence_id)
+                  LEFT JOIN LATERAL (SELECT fixture_subject_expiry(e.logical_id) AS expiry) d ON true
+                  ORDER BY e.evidence_id
+                """)) {
+            bindScope(statement, policy);
+            statement.setString(3, policy.category().name());
+            statement.setString(4, policy.category().name());
+            var result = new java.util.HashMap<String, List<RawRow>>();
+            try (var rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    if (!rows.getBoolean(1)) return null;
+                    var subject = rows.getString(3);
+                    if (subject == null) continue;
+                    for (int column : new int[] {12, 13}) {
+                        var expiry = rows.getBigDecimal(column);
+                        if (expiry != null) database.expireReadAt(connection, FixtureRetention.instant(expiry));
+                    }
+                    result.computeIfAbsent(subject, ignored -> new ArrayList<>()).add(new RawRow(rows.getLong(2), rows.getString(4),
+                            rows.getString(5), rows.getString(6), rows.getString(7), rows.getBigDecimal(8), rows.getBigDecimal(9),
+                            rows.getBoolean(10), rows.getString(11)));
+                }
+            }
+            return result;
+        }
+    }
+
+    private static boolean expired(Connection connection, String subject, List<RawRow> buffered) throws SQLException {
+        return buffered == null ? subjectExpired(connection, subject) : !buffered.getFirst().active();
+    }
+
+    private static ReferenceVisibility referenceVisibility(List<RawRow> buffered, Policy policy, Observation.RevisionRef reference,
+            Instant cutoff) {
+        var boundary = epochNanos(cutoff);
+        var result = ReferenceVisibility.MISSING;
+        for (var row : buffered) {
+            if (!policy.category().name().equals(row.category()) || !reference.revisionId().key().equals(row.revision())) continue;
+            if (row.visible() == null) return ReferenceVisibility.UNWITNESSED;
+            if (row.visible().compareTo(boundary) < 0) result = ReferenceVisibility.VISIBLE;
+            else if (result == ReferenceVisibility.MISSING) result = ReferenceVisibility.LATER;
+        }
+        return result;
+    }
+
+    private static boolean crossCategory(List<RawRow> buffered, Policy policy, TemporalEvidence.Cut cut) {
+        var contextCut = new TemporalEvidence.Cut(cut.decisionAt(), cut.validAt(), cut.mode(),
+                TemporalEvidence.Use.KNOWN_CONTEXT, cut.position());
+        var boundary = epochNanos(cut.decisionAt());
+        int count = 0;
+        for (var row : buffered) {
+            if (policy.category().name().equals(row.category()) || row.visible() == null || row.visible().compareTo(boundary) >= 0) continue;
+            if (++count > RevisionRules.MAX_HISTORY || row.integrity() == null) return true;
+            var temporal = EvidenceDocument.integrity(row.integrity());
+            if (!temporal.hasRequiredBounds(cut.mode())) return true;
+            var decision = temporal.at(contextCut, Duration.ZERO);
+            if (decision.reason() != TemporalEvidence.Reason.OUTSIDE_VALIDITY && !temporal.knownUnavailable(decision, contextCut)) return true;
+        }
+        return false;
+    }
+
+    private List<Stored> load(Connection connection, Policy policy, List<RawRow> buffered, Instant cutoff) throws SQLException {
+        var boundary = epochNanos(cutoff);
+        var result = new ArrayList<Stored>();
+        int count = 0;
+        for (var row : buffered) {
+            if (!policy.category().name().equals(row.category()) || !row.active()) continue;
+            if (++count > RevisionRules.MAX_HISTORY) return null;
+            if (row.visible() == null || row.visible().compareTo(boundary) >= 0) continue;
+            var observation = database.readMemo(connection, new PayloadKey(row.id()), ignored -> EvidenceDocument.decode(row.json()));
+            var qualified = qualify(policy, observation);
+            if (qualified.isEmpty() || !qualified.orElseThrow().assertionFingerprint().equals(row.fingerprint())) return null;
+            result.add(new Stored(row.id(), qualified.orElseThrow(), FixtureRetention.instant(row.expiry()),
+                    Optional.of(FixtureRetention.instant(row.visible()))));
+        }
+        return result;
     }
 
     private static ReferenceVisibility referenceVisibility(Connection connection, Policy policy, Observation.RevisionRef reference,
@@ -869,8 +982,11 @@ public final class FixtureJournal {
 
     boolean retentionActive(Connection connection, Policy policy) throws SQLException {
         var rights = retention(policy);
-        var now = FixtureRetention.storageNow(connection);
-        return rights.allowed() && rights.deadline(now, database.settings().retention()).isAfter(now);
+        var now = database.readTime(connection);
+        if (!rights.allowed()) return false;
+        var deadline = rights.deadline(now, database.settings().retention());
+        database.expireReadAt(connection, deadline);
+        return deadline.isAfter(now);
     }
 
     private void requireWriteRights(Connection connection, Policy policy, Instant expiry, boolean fingerprint) throws SQLException {

@@ -2,6 +2,10 @@
 
 ## 0.1.0-SNAPSHOT
 
+- Added GMIE-owned, default-disabled operational Upstox quote persistence with dedicated PostgreSQL roles, route rights, mounted credentials, fenced quotas and scoped HTTPS context retrieval.
+- Batched authorized fixture evidence inside request-scoped PostgreSQL snapshots and revalidated concurrent writes, expiry and historical cutoffs before responding.
+- Pinned the linux/amd64 Java runtime and the exact signed Alpine security updates. Recorded offline verification and remaining integration dependencies in the [Phase 4.4A-R.1 ledger](docs/status/phase-4.4a-r.1.md).
+
 - Resumed Phase 4.4A from its verified publication. Added a no-egress pre-live quote configuration check, wired invented structured releases and independently journaled economic surprise through Spring, and enforced JSON scalar types at the consumer decoder.
 
 - Added a Spring-managed isolated verification runtime, a PostgreSQL acquisition owner and bounded per-recipient loopback HTTP contracts. Wired invented global, domestic, company and sector evidence into the accepted journal and cutoff engines. The real-operation gates remain closed.

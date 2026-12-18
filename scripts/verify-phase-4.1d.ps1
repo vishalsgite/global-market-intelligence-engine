@@ -15,7 +15,9 @@ $volumes = @()
 $variables = 'GMIE_FIXTURE_IT_PORT', 'GMIE_FIXTURE_IT_INSTANCE', 'GMIE_FIXTURE_IT_MIGRATOR', 'GMIE_FIXTURE_IT_RUNTIME'
 $peerVariables = $variables | ForEach-Object { $_ -replace 'GMIE_FIXTURE_IT_','GMIE_FIXTURE_IT_PEER_' }
 $verificationVariables = $variables | ForEach-Object { $_ -replace 'GMIE_FIXTURE_IT_','GMIE_FIXTURE_IT_VERIFICATION_' }
-$allVariables = $variables + $peerVariables + $verificationVariables
+$operationalVariables = 'GMIE_OPS_IT_PORT', 'GMIE_OPS_IT_MARKER', 'GMIE_OPS_IT_MIGRATOR',
+    'GMIE_OPS_IT_RUNTIME', 'GMIE_OPS_IT_JANITOR', 'GMIE_OPS_IT_CONTAINER', 'GMIE_OPS_IT_LABEL'
+$allVariables = $variables + $peerVariables + $verificationVariables + $operationalVariables
 foreach ($variable in $allVariables) {
     if ([Environment]::GetEnvironmentVariable($variable)) { throw 'Existing GMIE fixture environment is already set.' }
 }
@@ -40,6 +42,7 @@ try {
             '--network',"$network",'--memory','384m','--cpus',$DatabaseCpus,'--publish','127.0.0.1::5432',
             '--mount',"type=volume,source=$volume,destination=/var/lib/postgresql/data",
             '--env','POSTGRES_DB=gmie_fixture','--env',"POSTGRES_PASSWORD=$admin","$fixtureImage")
+        if ($name -eq "$fixtureName-peer") { $dockerOptions += @('-c','track_commit_timestamp=on') }
         $container = docker @dockerOptions
         if ($LASTEXITCODE -ne 0 -or !$container) { throw 'Could not start the isolated GMIE PostgreSQL fixture.' }
         $containers += $container
@@ -72,6 +75,34 @@ CREATE SCHEMA gmie_fixture AUTHORIZATION gmie_fixture_migrator;
         $values = @($Matches[1], $instance, $migrator, $runtime)
         for ($index = 0; $index -lt $environment.Count; $index++) {
             [Environment]::SetEnvironmentVariable($environment[$index], $values[$index])
+        }
+        if ($name -eq "$fixtureName-peer") {
+            $opsMarker = [guid]::NewGuid().ToString()
+            $opsMigrator = [guid]::NewGuid().ToString('N')
+            $opsRuntime = [guid]::NewGuid().ToString('N')
+            $opsJanitor = [guid]::NewGuid().ToString('N')
+            $createOperational = @"
+CREATE ROLE gmie_ops_migrator LOGIN PASSWORD '$opsMigrator';
+CREATE ROLE gmie_ops_runtime LOGIN PASSWORD '$opsRuntime';
+CREATE ROLE gmie_ops_janitor LOGIN PASSWORD '$opsJanitor';
+CREATE ROLE gmie_ops_authorizer NOLOGIN;
+CREATE ROLE gmie_ops_rights NOLOGIN;
+CREATE DATABASE gmie_operational;
+REVOKE ALL ON DATABASE gmie_operational FROM PUBLIC;
+GRANT CONNECT ON DATABASE gmie_operational TO gmie_ops_migrator, gmie_ops_runtime, gmie_ops_janitor;
+\connect gmie_operational
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+CREATE TABLE public.gmie_operational_installation(installation uuid PRIMARY KEY, environment text NOT NULL);
+INSERT INTO public.gmie_operational_installation VALUES ('$opsMarker','VERIFICATION');
+GRANT SELECT ON public.gmie_operational_installation TO gmie_ops_migrator, gmie_ops_runtime, gmie_ops_janitor;
+CREATE SCHEMA gmie_operational AUTHORIZATION gmie_ops_migrator;
+"@
+            $createOperational | docker exec -i "$container" psql -Xq -v ON_ERROR_STOP=1 -U postgres -d gmie_fixture
+            if ($LASTEXITCODE -ne 0) { throw 'GMIE operational verification database provisioning failed.' }
+            $opsValues = @($values[0], $opsMarker, $opsMigrator, $opsRuntime, $opsJanitor, $container, $run)
+            for ($index = 0; $index -lt $operationalVariables.Count; $index++) {
+                [Environment]::SetEnvironmentVariable($operationalVariables[$index], $opsValues[$index])
+            }
         }
         Write-Output "GMIE fixture $name using $bound ($DatabaseCpus CPU cap)"
         docker exec "$container" postgres --version

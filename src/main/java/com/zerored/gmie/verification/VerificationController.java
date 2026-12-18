@@ -82,10 +82,10 @@ final class VerificationController {
             if (bytes.length > MAX_REQUEST_BYTES) return error(lane, 413, "REQUEST_LIMIT");
             var input = parse(JSON.readTree(bytes), constituent);
             var result = runtime.meters.timer("gmie.verification.assessment", "audience", lane).record(() ->
-                    constituent ? constituent(input) : runtime.scenario.exchange.features(IntelligenceWire.VERSION,
+                    runtime.scenario.readSnapshot(() -> constituent ? constituent(input) : runtime.scenario.exchange.features(IntelligenceWire.VERSION,
                             VerificationScenario.FEATURE_RECIPIENT, input.attempt(), VerificationScenario.features(input.decision(),
                                     input.effective(), input.horizon(), input.comparison()), Optional.of(runtime.scenario.policyRate(
-                                            input.attempt(), input.decision(), input.horizon(), input.comparison()))));
+                                            input.attempt(), input.decision(), input.horizon(), input.comparison())))));
             if (result.state() == IntelligenceWire.State.AUTHORIZATION_DENIED) return error(lane, 403, "AUTHORIZATION_DENIED");
             if (result.state() == IntelligenceWire.State.LIMIT_EXCEEDED) return error(lane, 422, "RESPONSE_LIMIT");
             if (result.state() == IntelligenceWire.State.INCOMPATIBLE) return error(lane, 400, "INCOMPATIBLE");

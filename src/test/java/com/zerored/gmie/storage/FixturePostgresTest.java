@@ -170,6 +170,37 @@ class FixturePostgresTest {
     }
 
     @Test
+    void requestSnapshotRevalidatesAfterConcurrentRevisionWithoutContaminatingEarlierCut() {
+        var fixture = new Fixture("read-window");
+        var initial = fixture.original("subject");
+        assertEquals(QUALIFIED, fixture.journal.append(fixture.policy(), initial).outcome());
+        var earlier = fixture.advance();
+        var correction = fixture.revision(initial, "corrected", Observation.Change.CORRECTION, initial.claim().revision());
+        var reconstructions = new java.util.concurrent.atomic.AtomicInteger();
+        try (var writer = Executors.newSingleThreadExecutor()) {
+            var retained = fixture.journal.withReadSnapshot(() -> {
+                var read = fixture.journal.asOf(fixture.policy(), fixture.query(initial, earlier));
+                if (reconstructions.incrementAndGet() == 1) {
+                    var result = writer.submit(() -> fixture.journal.append(fixture.policy(), correction));
+                    try {
+                        assertEquals(FixtureJournal.Outcome.CORRECTION, result.get(10, TimeUnit.SECONDS).outcome());
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw new AssertionError(interrupted);
+                    } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException failure) {
+                        throw new AssertionError(failure);
+                    }
+                }
+                return read.observation().orElseThrow();
+            });
+            assertEquals(initial, retained);
+        }
+        assertEquals(2, reconstructions.get());
+        var later = fixture.advance();
+        assertEquals(correction, fixture.journal.asOf(fixture.policy(), fixture.query(initial, later)).observation().orElseThrow());
+    }
+
+    @Test
     void outOfOrderReprintConflictsCyclesAndInvalidPredecessorsAreDurable() throws Exception {
         var fixture = new Fixture("lineage");
         var original = fixture.original("subject");

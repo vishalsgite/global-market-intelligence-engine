@@ -44,15 +44,31 @@ public class GmieApplication {
             boolean integration = environment.matchesProfiles("integration");
             boolean verification = environment.matchesProfiles("verification");
             boolean preLive = environment.matchesProfiles("prelive");
-            long selected = java.util.stream.Stream.of(local, integration, verification, preLive).filter(Boolean::booleanValue).count();
+            boolean operational = environment.matchesProfiles("operational");
+            boolean maintenance = environment.matchesProfiles("operational-maintenance");
+            long selected = java.util.stream.Stream.of(local, integration, verification, preLive, operational, maintenance)
+                    .filter(Boolean::booleanValue).count();
             if (selected > 1) {
                 throw new IllegalStateException("GMIE deployment profiles are mutually exclusive");
             }
             if ((verification || preLive) && !"127.0.0.1".equals(environment.getProperty("server.address"))) {
                 throw new IllegalStateException("GMIE verification and pre-live require an isolated loopback listener");
             }
-            if (preLive && "true".equalsIgnoreCase(environment.getProperty("gmie-fixture.enabled"))) {
-                throw new IllegalStateException("GMIE pre-live cannot activate fixture storage");
+            if ((preLive || operational || maintenance) && environment.getProperty("gmie-fixture.enabled", Boolean.class, false)) {
+                throw new IllegalStateException("GMIE production-shaped profiles cannot activate fixture storage");
+            }
+            if (operational && environment.getProperty("gmie-operational.output-enabled", Boolean.class, false)
+                    && !environment.getProperty("server.ssl.enabled", Boolean.class, false)) {
+                throw new IllegalStateException("GMIE operational output requires TLS");
+            }
+            if (!operational && environment.getProperty("gmie-operational.enabled", Boolean.class, false)) {
+                throw new IllegalStateException("GMIE operational database requires the operational profile");
+            }
+
+            boolean migrate = environment.getProperty("gmie-operational.migrate-enabled", Boolean.class, false);
+            boolean purge = environment.getProperty("gmie-operational.purge-enabled", Boolean.class, false);
+            if ((migrate || purge) && (!maintenance || migrate && purge)) {
+                throw new IllegalStateException("GMIE operational maintenance requires an exclusive job and profile");
             }
 
             Mode expected = Mode.FOUNDATION;

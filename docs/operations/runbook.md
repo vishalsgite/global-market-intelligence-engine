@@ -4,7 +4,7 @@
 
 Run `powershell -NoProfile -ExecutionPolicy RemoteSigned -File scripts/verify-phase-4.1d.ps1 -Offline` from the GMIE checkout. The wrapper provisions three dedicated PostgreSQL containers on dynamic loopback ports. The Spring integration test uses a separate journal from the two evidence regression journals, measures mock output requests and checks restart and eligibility. After a fixture restart, the verifier resolves the new loopback binding before reopening the application. The verifier defaults to a one-CPU cap per fixture. On a machine with capacity to spare, `-DatabaseCpus 2` raises that cap for repeatable runs of the real-clock PostgreSQL tests. The wrapper labels and removes only its own containers, networks and volumes.
 
-After the Maven build, run `powershell -NoProfile -ExecutionPolicy RemoteSigned -File scripts/verify-phase-4.4a-package.ps1` to build the pinned application image, probe its default liveness in a networkless container, send SIGTERM and verify label-scoped cleanup. Use the same package script with `-PreLive` to check that the packaged profile is live while its acquisition readiness returns HTTP 503. `docker compose --profile app config --quiet` validates the Compose application independently of deployment.
+After the Maven build, run `powershell -NoProfile -ExecutionPolicy RemoteSigned -File scripts/prepare-runtime-apk.ps1` to fetch the publicly available locked Alpine updates. Add `-Offline` to verify an existing package directory without downloads. Then run `powershell -NoProfile -ExecutionPolicy RemoteSigned -File scripts/verify-phase-4.4a-package.ps1` to build the pinned application image, probe its default liveness in a networkless container, send SIGTERM and verify label-scoped cleanup. Use the same package script with `-PreLive` to check that the packaged profile is live while its acquisition readiness returns HTTP 503. Use `-Operational -Inventory` to check disabled operational readiness and export the installed-package inventory to the temporary directory. `docker compose --profile app config --quiet` validates the Compose application independently of deployment.
 
 During an isolated verification outage, readiness stops claiming a qualified owning lane. A lost PostgreSQL owner does not silently reacquire. Check the fixture database, role guard, active owner and available evidence. Restart one verification application using the same fixture UUID and scenario anchor. Confirm retained earlier views and new observations at later eligible cutoffs. Change the scenario anchor only to create a separate invented workload and evidence scope. Read-only standby remains available for retained journal assessments.
 
@@ -46,6 +46,16 @@ Foundation readiness reports successful startup and lifecycle acceptance of traf
 
 To stop, use Ctrl+C for the host application and `docker compose --profile standalone stop` for GMIE services. Volumes remain. On unhealthy startup use `docker compose --profile standalone ps` and filtered GMIE logs. Check port conflicts, image availability, memory budgets, and PostgreSQL password/configuration. Restore the known local password configuration for persisted data and avoid volume resets. In Kafka, verify advertised addresses from the caller's network. Missing credentials for disabled external providers do not affect the app. A binding exception identifies invalid GMIE settings.
 
+## Operational database, recovery and rollback
+
+Provision a dedicated PostgreSQL database named `gmie_operational` with commit timestamp tracking enabled. Assign `gmie_operational` schema ownership to `gmie_ops_migrator` and create the remaining unprivileged roles documented in the [operational architecture](../architecture/lld/operational-evidence.md). Restrict database access to the dedicated role logins. The installer owns `public.gmie_operational_installation(installation uuid PRIMARY KEY, environment text NOT NULL)` and grants SELECT to the runtime, migrator and janitor. Register a separately assigned production installation UUID with environment `PRODUCTION`. The verification script uses `VERIFICATION` and a disposable database.
+
+Run the separate `operational-maintenance` profile with only `gmie-operational.migrate-enabled=true` and the operator's approved TLS and migrator settings. The application validates the installation before applying its operational migrations. For retention, run the maintenance profile with only `gmie-operational.purge-enabled=true`, the janitor mount and the exact `purge-route`. Schedule that job with the operational retention cadence before a live route is approved. Repeat bounded purges until the required stale population has been removed, and check deletion audit and replay floor. [Runtime configuration](configuration.md#operational-quote-profile).
+
+Use one stable account UUID per provider account in an operational installation. During an outage, keep the scope and retained attempt counters intact. Once the database is reachable, the next authorized worker may acquire ownership after the lease expires and witness earlier committed rows. The original checkpoint remains scoped to each route. Preserve the installation and replay floors during recovery.
+
+For rollback, revoke applicable account/route authority and stop the GMIE quote worker. Retire the mounted edition and disable the operational acquisition property. Recheck readiness and acquisition diagnostics. Requests already dispatched may complete externally. Quota reservation and PostgreSQL fencing remain effective for admission. The audit and lawful retention obligations continue after shutdown.
+
 ## Shared platform
 
 Set `GMIE_KAFKA_BOOTSTRAP_SERVERS` and `GMIE_POSTGRES_JDBC_URL` with authorized GMIE descriptors, and start only the app. No Compose profile is needed.
@@ -60,9 +70,10 @@ GMIE validates exclusive profile selection, matching infrastructure mode and end
 
 ```powershell
 mvn -B -ntp verify
-docker build --check .
-docker build -t gmie:phase-4.0a-r.1 .
-docker run --rm --name gmie-app -p 127.0.0.1:18084:18084 gmie:phase-4.0a-r.1 --spring.profiles.active=local
+powershell -NoProfile -ExecutionPolicy RemoteSigned -File scripts/prepare-runtime-apk.ps1
+docker build --check --platform linux/amd64 .
+docker build --platform linux/amd64 --network none -t gmie:local .
+docker run --rm --name gmie-app -p 127.0.0.1:18084:18084 gmie:local --spring.profiles.active=local
 ```
 
 The image packages the verified jar and runs as a non-root user. For future connectivity inside the standalone network, container-side descriptors must reference service DNS and the internal Kafka listener. Host loopback within the app container addresses only that app container. Check operational and image versions in the [ADR](../architecture/adr/decisions.md). For a repeat of the 4.0A-R.1 verification, select a unique GMIE-only Compose project with fresh volumes and inspect existing containers, network ownership and port bindings before starting. The Kafka major version changed for this local fixture. Preserve old volumes and use a fresh project until an isolated upgrade has been separately qualified. Inspect broker log and KRaft metadata paths against volume mounts and query SHOW data_directory in the isolated PostgreSQL database. Verify fixture identities and consumer positions before and after restarting only owned containers. The [closure report](../status/phase-4.0a-r.1.md) records actual outcomes and the Docker backend recovery procedure.
