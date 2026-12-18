@@ -1,5 +1,13 @@
 # Configuration
 
+## Controlled pre-live configuration check
+
+Start the packaged application with `--spring.profiles.active=prelive` on loopback. The profile is exclusive with `verification`, `local` and `integration`. The default provider list stays empty and the fixture database must be disabled. No provider account, application credential, PostgreSQL server, Kafka broker or downstream application is needed for this check.
+
+Use the [disabled route example](#phase-41b1--41c1-staged-acquisition) to rehearse the initial quote route. Configure one explicit global instrument key, the exact Upstox V3 schema, a matching conditional REST snapshot dataset, and bounded timeouts and quotas. Keep the route disabled. The route validation uses GMIE's allowlisted request constructor. It exposes only the endpoint without the query string and reports missing production gates at `/actuator/gmieprelive`. Process liveness is available, and acquisition readiness remains HTTP 503. Without a staged route the diagnostic reports `UNCONFIGURED`.
+
+A validated draft establishes consistency of the configuration. Actual account ownership, source and recipient authority, provider secrets, real retention, and authorization for a live attempt each require independent qualification. Supply no provider token to the pre-live process. Any later authorized binding must resolve a GMIE-only mounted secret or approved external supplier after the route and acquisition gates have passed. [Full Quote V3](https://upstox.com/developer/api-documentation/get-full-market-quote-v3/) · [Analytics Token](https://upstox.com/developer/api-documentation/analytics-token/).
+
 ## Isolated verification profile
 
 Use this profile only with a dedicated PostgreSQL 16 GMIE fixture provisioned by the verification script. It requires the `gmie-fixture` port, instance UUID, migration and runtime secret values, maximum batch, statement timeout, retention and attempts. The fixture repository verifies all connection coordinates before any migration or read. Supply secrets through an access-restricted external Spring configuration source. The runtime accepts only its expected loopback address and fixture database and roles.
@@ -18,7 +26,7 @@ The verification role hashes and fixture database secrets belong to GMIE. Preser
 
 [Staged acquisition properties and disabled placeholder configuration](#phase-41b1--41c1-staged-acquisition)
 
-Spring Boot binds `gmie.*` with Bean Validation and rejects unknown settings under that prefix. Environment variables replace the explicit placeholders shown below. Use either the local profile, the integration profile or the baseline mode. GMIE rejects concurrent local and integration profiles and a mode override inconsistent with the selected profile.
+Spring Boot binds `gmie.*` with Bean Validation and rejects unknown settings under that prefix. Environment variables replace the explicit placeholders shown below. Use the baseline mode or select one of the local, integration, verification and pre-live profiles. GMIE rejects overlapping operational profiles and an infrastructure mode inconsistent with the selected profile.
 
 | Implemented setting | Default and validation |
 | --- | --- |

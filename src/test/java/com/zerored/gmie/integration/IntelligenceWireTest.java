@@ -38,6 +38,20 @@ class IntelligenceWireTest {
     }
 
     @Test
+    void rejectsScalarsInStringFieldsEvenWhenCoercionWouldPreserveTheAssessmentIdentity() {
+        var row = new IntelligenceWire.Row("SURPRISE", "release", "difference", null, "QUALIFIED",
+                Map.of("decimal", "-0.50", "count", "7", "eligible", "true"), List.of());
+        var frame = IntelligenceWire.frame(IntelligenceWire.Audience.SERVICE_3, "fixture-feature-reader", "policy", DECISION,
+                "MINUTES:5", Optional.empty(), "scope-1", "first", NOW, Optional.of(EXPIRES), IntelligenceWire.State.AVAILABLE, List.of(row));
+        var json = new String(IntelligenceWire.encode(frame), StandardCharsets.UTF_8);
+        for (var value : List.of("-0.50", "7", "true")) {
+            var malformed = json.replace("\"" + value + "\"", value).getBytes(StandardCharsets.UTF_8);
+            assertThrows(IllegalArgumentException.class, () -> IntelligenceWire.decode(malformed));
+        }
+        assertEquals(frame, IntelligenceWire.decode(json.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    @Test
     void decisionIdentityIncludesScopeAndHorizonAndExcludesDeliveryAttempt() {
         var first = frame("first", "scope-1", "MINUTES:5", NOW);
         var again = frame("second", "scope-1", "MINUTES:5", NOW.plusSeconds(1));

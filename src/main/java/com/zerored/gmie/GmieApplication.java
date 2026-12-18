@@ -42,8 +42,17 @@ public class GmieApplication {
         return beanFactory -> {
             boolean local = environment.matchesProfiles("local");
             boolean integration = environment.matchesProfiles("integration");
-            if (local && integration) {
-                throw new IllegalStateException("GMIE profiles local and integration are mutually exclusive");
+            boolean verification = environment.matchesProfiles("verification");
+            boolean preLive = environment.matchesProfiles("prelive");
+            long selected = java.util.stream.Stream.of(local, integration, verification, preLive).filter(Boolean::booleanValue).count();
+            if (selected > 1) {
+                throw new IllegalStateException("GMIE deployment profiles are mutually exclusive");
+            }
+            if ((verification || preLive) && !"127.0.0.1".equals(environment.getProperty("server.address"))) {
+                throw new IllegalStateException("GMIE verification and pre-live require an isolated loopback listener");
+            }
+            if (preLive && "true".equalsIgnoreCase(environment.getProperty("gmie-fixture.enabled"))) {
+                throw new IllegalStateException("GMIE pre-live cannot activate fixture storage");
             }
 
             Mode expected = Mode.FOUNDATION;

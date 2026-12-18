@@ -41,6 +41,7 @@ final class VerificationScenario {
     private final ProviderAcquisition.Plan quotePlan;
     private final OperationalIngestion.MarketLane lane;
     final VerificationNews news;
+    final VerificationEconomics economics;
     final IntelligenceExchange exchange;
 
     VerificationScenario(GmieProperties properties, VerificationSettings settings, Clock clock, FixtureJournal journal) {
@@ -122,22 +123,50 @@ final class VerificationScenario {
                 Optional.empty(), series.unit());
         var event = new EventModel.Definition(coordinates, EventTaxonomy.Field.GDP, "production", EventTaxonomy.Stage.CONFIRMED,
                 Optional.of(measure), Optional.empty(), EventModel.Scope.INDIA_WIDE, Optional.empty(), List.of());
-        var events = new EventEngine(properties, new EventModel.Policy("verification-events", 16, Map.of(gdp.revision(), event),
-                Map.of(), Set.of(new EventModel.Authority(macro.id(), coordinates.issuer(), coordinates.jurisdiction(), coordinates.kind(),
-                        event.field(), Optional.of(series.series()))), Set.of(), List.of(), List.of()), List.of(new EventEvidence.Journal(journal, economy)));
+        economics = new VerificationEconomics(rights, journal, anchor, india.sessionDate(), suffix);
+        var cpi = economics.cpi();
+        var rbi = economics.rbi();
+        var publications = dataset("verification-structured-documents-" + suffix, Category.PUBLICATION, Capability.PUBLICATION,
+                "verification-structured-documents-v1");
+        var publicationPolicy = rights.journal(publications, Category.PUBLICATION);
+        var documents = List.of(
+                document(publicationPolicy, "verification-treasury", "IN", "fiscal-announcement", EventTaxonomy.Kind.FISCAL_MEASURE,
+                        EventTaxonomy.Field.SPENDING, EventTaxonomy.Stage.ANNOUNCED, EventModel.Scope.INDIA_WIDE, List.of()),
+                document(publicationPolicy, "verification-regulator", "IN", "margin-proposal", EventTaxonomy.Kind.REGULATORY_RULE,
+                        EventTaxonomy.Field.MARGIN, EventTaxonomy.Stage.PROPOSAL, EventModel.Scope.INDIA_WIDE, List.of()),
+                document(publicationPolicy, "verification-foreign-authority", "GLOBAL", "supply-announcement",
+                        EventTaxonomy.Kind.INTERNATIONAL_DEVELOPMENT, EventTaxonomy.Field.SUPPLY, EventTaxonomy.Stage.ANNOUNCED,
+                        EventModel.Scope.GLOBAL, List.of(new EventModel.Mechanism(EventModel.Channel.ENERGY_IMPORT_COSTS, "input-costs"))));
+        var definitions = new HashMap<>(Map.of(gdp.revision(), event, cpi.pointer().revision(), cpi.definition(),
+                rbi.pointer().revision(), rbi.definition()));
+        var eventAuthorities = new HashSet<>(Set.of(new EventModel.Authority(macro.id(), coordinates.issuer(), coordinates.jurisdiction(),
+                coordinates.kind(), event.field(), Optional.of(series.series())), cpi.authority(), rbi.authority()));
+        var eventInputs = new ArrayList<>(List.of(gdp, cpi.pointer(), rbi.pointer()));
+        for (var document : documents) {
+            definitions.put(document.pointer().revision(), document.definition());
+            eventAuthorities.add(document.authority());
+            eventInputs.add(document.pointer());
+        }
+        var eventReaders = new ArrayList<EventEvidence>(economics.readers());
+        eventReaders.add(new EventEvidence.Journal(journal, economy));
+        eventReaders.add(new EventEvidence.Journal(journal, publicationPolicy));
+        var events = new EventEngine(properties, new EventModel.Policy("verification-events-v2", 16,
+                definitions, Map.of(), eventAuthorities, Set.of(), List.of(), List.of()), eventReaders);
+        var surprise = new SurpriseEngine(events, economics.surprisePolicy(), economics.expectationReaders());
         var context = new MarketContextEngine(properties, new ContextModel.Policy("verification-context", "domestic",
                 List.of(indianCalendar, externalCalendar), List.of(extRecipe, niftyRecipe, qfaeRecipe), quotePolicy.temporalPolicies(),
                 Optional.of(new DomesticAuthority.Registry(calendars.id(), List.of(authority)))),
                 List.of(new EventEvidence.Journal(journal, quotePolicy), new EventEvidence.Journal(journal, domesticPolicy),
-                        new EventEvidence.Journal(journal, calendarPolicy), new EventEvidence.Journal(journal, qfaePolicy)), Optional.empty());
+                        new EventEvidence.Journal(journal, calendarPolicy), new EventEvidence.Journal(journal, qfaePolicy)), Optional.of(surprise));
         news = new VerificationNews(properties, rights, journal, anchor);
         var selection = new HistoricalReconstruction.ConsumerSelection(VerificationNews.POLICY,
                 VerificationNews.TARGETS.stream().map(target -> new ConsumerContract.Selection(target, Optional.empty())).toList(), false);
         var history = new HistoricalReconstruction(properties,
-                new HistoricalReconstruction.Policy("verification-history", 16, List.of(gdp), Optional.empty(), Optional.of(selection)),
-                events, context, Optional.of(news.exchange()));
-        var intelligence = new OperationalIntelligence(clock, events, context, Optional.empty(), Optional.of(news.exchange()), history);
-        var sources = List.of(market, domestic, calendars, macro, analytics, news.dataset());
+                new HistoricalReconstruction.Policy("verification-history-v2", 16, eventInputs,
+                        Optional.of(cpi.key()), Optional.of(selection)), events, context, Optional.of(news.exchange()));
+        var intelligence = new OperationalIntelligence(clock, events, context, Optional.of(surprise), Optional.of(news.exchange()), history);
+        var sources = new ArrayList<>(List.of(market, domestic, calendars, macro, analytics, news.dataset(), publications));
+        sources.addAll(economics.datasets());
         var scope = Set.of(VerificationNews.COMPANY.key(), VerificationNews.SECTOR.key());
         var recipients = List.of(new IntelligenceExchange.Recipient(FEATURE_RECIPIENT, IntelligenceWire.Audience.SERVICE_3, news.dataset(), scope),
                 new IntelligenceExchange.Recipient(CONSTITUENT_RECIPIENT, IntelligenceWire.Audience.CONSTITUENT_ENGINE, news.dataset(), scope));
@@ -145,7 +174,7 @@ final class VerificationScenario {
         for (var source : sources) {
             for (var recipient : recipients) {
                 for (var field : List.of("envelope", "event", "event-value", "context", "context-value", "news-reference",
-                        "constituent", "sentiment", "context-reference")) {
+                        "constituent", "sentiment", "context-reference", "surprise")) {
                     var artifact = "wire:" + recipient.audience().name() + ":" + recipient.id() + ":" + field;
                     grants.add(rights.grant(scope(source, artifact, Operation.INTERNAL_PUBLISH, Destination.IN_MEMORY)));
                     grants.add(rights.grant(scope(source, artifact, Operation.DERIVE, Destination.IN_MEMORY)));
@@ -155,6 +184,23 @@ final class VerificationScenario {
         exchange = new IntelligenceExchange("verification-http-v1", clock, recipients, sources, rights.rights(grants),
                 intelligence, Optional.of(news.exchange()));
     }
+
+    private StructuredDocument document(JournalRequest.Policy policy, String issuer, String jurisdiction, String id,
+            EventTaxonomy.Kind kind, EventTaxonomy.Field field, EventTaxonomy.Stage stage, EventModel.Scope scope,
+            List<EventModel.Mechanism> hypotheses) {
+        var source = policy.dataset();
+        var pointer = pointer(source, id, "original");
+        seeds.add(new Seed(policy, fact(source, pointer, Observation.Role.PUBLICATION_REFERENCE,
+                Optional.of(new Observation.PublicationReference(id)), id, anchor.minusSeconds(15), anchor.minusSeconds(12),
+                Observation.Change.ORIGINAL, Optional.empty(), Map.of())));
+        var coordinates = new EventModel.Coordinates(issuer, jurisdiction, id, kind, id, "verification-jurisdiction", Optional.empty());
+        var definition = new EventModel.Definition(coordinates, field, field.name(), stage, Optional.empty(), Optional.of(id), scope,
+                Optional.empty(), hypotheses);
+        return new StructuredDocument(pointer, definition, new EventModel.Authority(source.id(), issuer, jurisdiction, kind, field,
+                Optional.empty()));
+    }
+
+    private record StructuredDocument(EventEvidence.Pointer pointer, EventModel.Definition definition, EventModel.Authority authority) { }
 
     private GlobalSession session(String id, String venue, ZoneId zone, Window bounds) {
         return new GlobalSession(id, venue, "verification-calendar-v1", zone, LocalDate.ofInstant(anchor, zone),
@@ -176,6 +222,7 @@ final class VerificationScenario {
     void initialize() {
         for (var seed : seeds) VerificationNews.admit(journal, seed.policy(), seed.fact());
         news.initialize();
+        economics.initialize();
         journal.recoverVisibility(quotePolicy);
     }
 
@@ -213,16 +260,27 @@ final class VerificationScenario {
                             {"status":"success","data":{"invented":{"instrument_token":"%s","last_price":123.4,
                              "last_trade_time":"%d","timestamp":"%s"}}}
                             """.formatted(GLOBAL_KEY, anchor.toEpochMilli(), anchor);
-                    case UPSTOX_INSTRUMENT_NEWS -> """
-                            {"status":"success","data":{},"metadata":{"page":{"page_number":1,"page_size":16,
-                              "total_pages":0,"total_records":0}}}
-                            """;
+                    case UPSTOX_INSTRUMENT_NEWS -> {
+                        metrics.summary("gmie.verification.fixture.news.batch.instruments").record(request.instrumentCount());
+                        yield """
+                                {"status":"success","data":{},"metadata":{"page":{"page_number":1,"page_size":16,
+                                  "total_pages":0,"total_records":0}}}
+                                """;
+                    }
                     default -> throw new IllegalArgumentException("Unconfigured fixture route");
                 };
                 return new ProviderAcquisition.WireResponse(200, "application/json", Optional.empty(), payload.getBytes(StandardCharsets.UTF_8));
             });
         }, metrics);
         return new OperationalIngestion(runtime, journal, Map.of(quotePlan.request().product(), lane), List.of(), Optional.of(metrics));
+    }
+
+    OperationalIntelligence.Request policyRate(String attempt, Instant at, EventModel.Horizon horizon, Optional<Instant> comparison) {
+        var decision = cut(at);
+        var release = economics.rbi();
+        var events = new EventModel.Request(decision, comparison.map(VerificationRights::cut), horizon, List.of(release.pointer()));
+        var surprise = new SurpriseModel.Request(release.key(), decision, horizon, Optional.empty(), Optional.empty(), Optional.empty());
+        return new OperationalIntelligence.Request(attempt, events, List.of(surprise), Optional.empty());
     }
 
     static HistoricalReconstruction.Request features(Instant at, Instant effective, EventModel.Horizon horizon, Optional<Instant> comparison) {

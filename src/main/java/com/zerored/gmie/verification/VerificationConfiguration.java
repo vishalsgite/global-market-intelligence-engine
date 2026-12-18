@@ -17,25 +17,21 @@ import org.springframework.boot.health.contributor.HealthIndicator;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
-import org.springframework.core.env.Environment;
 
 @Configuration(proxyBeanMethods = false)
 @Profile("verification")
 @EnableConfigurationProperties(VerificationSettings.class)
 class VerificationConfiguration {
     @Bean(initMethod = "start", destroyMethod = "close")
-    VerificationRuntime verificationRuntime(Environment environment, GmieProperties properties, VerificationSettings settings,
+    VerificationRuntime verificationRuntime(GmieProperties properties, VerificationSettings settings,
             FixtureDatabase.Session database, FixtureJournal journal, MeterRegistry meters) {
-        if (!"127.0.0.1".equals(environment.getProperty("server.address")) || environment.matchesProfiles("local", "integration")) {
-            throw new IllegalStateException("GMIE verification requires an isolated loopback listener");
-        }
         return new VerificationRuntime(properties, settings, database, journal, meters);
     }
 
     @Bean
     HealthIndicator verificationOperational(VerificationRuntime runtime) {
         return () -> switch (runtime.state()) {
-            case READY, PAUSED, STANDBY -> Health.up().build();
+            case READY -> Health.up().build();
             default -> Health.outOfService().build();
         };
     }
@@ -103,10 +99,14 @@ final class VerificationRuntime implements AutoCloseable {
         metrics(report);
         if (!ownerHeld()) return;
         try {
-            meters.timer("gmie.verification.reference.refresh").record(() -> scenario.news.advance(clock.instant()));
+            meters.timer("gmie.verification.reference.refresh").record(() -> {
+                scenario.news.advance(clock.instant());
+                scenario.economics.advance(clock.instant());
+            });
             boolean resolved = report.items().stream().anyMatch(item -> item.state() == OperationalIngestion.State.PERSISTED
                     || item.state() == OperationalIngestion.State.DUPLICATE);
-            state.updateAndGet(value -> value == State.STOPPED ? value : resolved ? State.READY : State.DEGRADED);
+            var next = !resolved ? State.DEGRADED : scenario.economics.ready() ? State.READY : State.ACQUIRING;
+            state.updateAndGet(value -> value == State.STOPPED ? value : next);
         } catch (FixtureDatabase.StorageUnavailable offline) {
             state.updateAndGet(value -> value == State.STOPPED ? value : State.STORAGE_UNAVAILABLE);
             meters.counter("gmie.verification.database.failure").increment();

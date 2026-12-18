@@ -1,0 +1,12 @@
+server:
+  address: 127.0.0.1
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health, metrics, prometheus, gmieprelive
+  endpoint:
+    health:
+      group:
+        readiness:
+          include: readinessState,preLiveReadiness

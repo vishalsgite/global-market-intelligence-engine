@@ -14,9 +14,13 @@ The [eight-family inventory](../data-providers/adapter-readiness.md) gives exact
 
 For local verification, start with one acquisition owner and one concurrent feature client, and leave the separate quote and news poll intervals at their defaults. Long historical features under overlapping reads are a measured bottleneck. Do not use the fixture throughput as a production sizing or provider-latency estimate. The [phase measurements](../status/phase-4.4a.md) identify the actual workload and limits.
 
+## Rehearse configuration in Phase 4.4A
+
+Run the `prelive` profile with the [disabled quote draft](configuration.md#controlled-pre-live-configuration-check). A successful rehearsal reports `VALIDATED_DRAFT` and `DISABLED`. The acquisition readiness endpoint remains unavailable. Neither a provider secret nor a shared dependency is required. Closing the implementation and approval gates is a prerequisite for the separate startup sequence below.
+
 ## Startup and rollback after approval
 
-1. Qualify isolated real storage, current route rights, operator authorization, per-account acquisition ownership and secret injection. Keep synthetic schemas, data and access credentials separate. Run a no-egress dry start and verify configuration and logs.
+1. Qualify a remediated runtime image, isolated real storage, current route rights, operator authorization, per-account acquisition ownership and secret injection. Keep synthetic schemas, data and access credentials separate. Run a no-egress dry start and verify configuration and logs.
 2. Approve one configured global quote instrument and a bounded call budget below the documented limits. Verify clock provenance, exact unit/basis, intended key, accepted provider schema and denial behavior. Keep consumer publication and predictive use outside the first smoke test.
 3. Start the required GMIE storage and one acquisition owner. Independently qualified MBDC or QFAE context is optional for an isolated global quote test. Service 3 and the Constituent Intelligence Engine are optional consumers. Qualified membership becomes mandatory for constituent news.
 4. Compare liveness, operational readiness, actual qualified deliveries, database progress and true coverage. Stop on unexpected destinations, identities, rate-limit behavior, eligibility conflicts, missing critical clocks, unapproved fields, rights expiry, or competing ownership. Disable the owner, revoke credentials where appropriate, preserve allowed audit evidence, and return to the pre-test disabled configuration. Empirical performance remains a separate review.

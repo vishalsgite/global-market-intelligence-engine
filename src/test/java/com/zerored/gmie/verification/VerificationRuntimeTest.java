@@ -49,12 +49,28 @@ class VerificationRuntimeTest {
             assertEquals(400, post(port, "features", featureToken, query(anchor, Instant.now(), "first", ",\"unknown\":true")).statusCode());
             assertEquals(413, post(port, "features", featureToken, "x".repeat(8193)).statusCode());
             assertEquals(403, post(port, "constituents", constituentToken, query(anchor, Instant.now(), "outside", ",\"targets\":[\"outside\"]")).statusCode());
+            await(() -> get(port, "/v1/verification/status"), value -> value.contains("\"economicReleaseAdmitted\":true"));
 
             before = Instant.now();
             var body = query(anchor, before, "first", "");
             var frame = decode(post(port, "features", featureToken, body));
             assertTrue(frame.rows().stream().anyMatch(row -> row.family().equals("GLOBAL_CONTEXT") && row.fields().containsKey("value")), frame.rows().toString());
             assertTrue(frame.rows().stream().anyMatch(row -> row.family().equals("INDIA_MACRO_EVENT")), frame.rows().toString());
+            assertTrue(frame.rows().stream().anyMatch(row -> "FISCAL_MEASURE".equals(row.fields().get("kind"))));
+            assertTrue(frame.rows().stream().anyMatch(row -> "REGULATORY_RULE".equals(row.fields().get("kind"))
+                    && "PROPOSAL".equals(row.fields().get("stage")) && !row.fields().containsKey("value")));
+            assertTrue(frame.rows().stream().anyMatch(row -> row.family().equals("GLOBAL_EVENT")
+                    && "INTERNATIONAL_DEVELOPMENT".equals(row.fields().get("kind"))));
+            var cpi = frame.rows().stream().filter(row -> row.family().equals("SURPRISE") && row.state().equals("QUALIFIED"))
+                    .findFirst().orElseThrow(() -> new AssertionError("Expected a qualified CPI surprise"));
+            assertEquals("0.3", cpi.fields().get("value"));
+            assertEquals("PERCENTAGE_POINTS", cpi.fields().get("unit"));
+            assertEquals(2, cpi.evidence().size());
+            var release = Instant.parse(cpi.fields().get("preReleaseCut"));
+            assertTrue(Instant.parse(cpi.evidence().getLast().committed()).isBefore(release));
+            assertTrue(Instant.parse(cpi.evidence().getFirst().committed()).isAfter(release));
+            assertTrue(frame.rows().stream().anyMatch(row -> row.family().equals("ACTUAL")
+                    && "6.25".equals(row.fields().get("value"))), "Policy rate should remain available without an expectation");
             assertTrue(frame.rows().stream().anyMatch(row -> row.subject().equals("verification-nifty") && row.fields().containsKey("value")), frame.rows().toString());
             assertTrue(frame.rows().stream().anyMatch(row -> row.subject().equals("verification-qfae") && row.fields().containsKey("value")), frame.rows().toString());
             historical = frame.rows();
@@ -73,8 +89,12 @@ class VerificationRuntimeTest {
             assertTrue(originalNews.rows().stream().anyMatch(row -> row.family().equals("SECTOR_NEWS")
                     && row.state().equals("QUALIFIED")), originalNews.rows().toString());
             assertFalse(new String(IntelligenceWire.encode(constituents), StandardCharsets.UTF_8).contains("Aurora reported"));
-            assertTrue(await(() -> get(port, "/actuator/prometheus"), metrics -> metrics.contains("route=\"UPSTOX_INSTRUMENT_NEWS\"")
-                    && metrics.contains("gmie_verification_wire_attempts_total")).contains("gmie_verification_transport"));
+            var monitored = await(() -> get(port, "/actuator/prometheus"),
+                    metrics -> gauge(metrics, "gmie_verification_fixture_news_batch_instruments_sum") >= 50);
+            assertEquals(20.0, gauge(monitored, "gmie_verification_fixture_news_batch_instruments_max"));
+            assertTrue(monitored.contains("route=\"UPSTOX_INSTRUMENT_NEWS\""));
+            assertTrue(monitored.contains("gmie_verification_wire_attempts_total"));
+            assertTrue(monitored.contains("gmie_verification_transport"));
 
             var timings = new ArrayList<Long>();
             long workloadStarted = System.nanoTime();
@@ -111,6 +131,8 @@ class VerificationRuntimeTest {
                     () -> withdrawn.rows().toString());
             try (var standby = open(anchor, true)) {
                 assertTrue(get(port(standby), "/v1/verification/status").contains("\"STANDBY\""));
+                var readiness = HttpRequest.newBuilder(uri(port(standby), "/actuator/health/readiness")).GET().build();
+                assertEquals(503, http.send(readiness, HttpResponse.BodyHandlers.discarding()).statusCode());
             }
             verifyDatabaseInterruption(port, anchor);
         }
@@ -225,6 +247,12 @@ class VerificationRuntimeTest {
     private static IntelligenceWire.Frame decode(HttpResponse<byte[]> response) {
         assertEquals(200, response.statusCode(), () -> new String(response.body(), StandardCharsets.UTF_8));
         return IntelligenceWire.decode(response.body());
+    }
+
+    private static double gauge(String body, String metric) {
+        return body.lines().filter(line -> line.startsWith(metric + "{"))
+                .mapToDouble(line -> Double.parseDouble(line.substring(line.lastIndexOf(' ') + 1)))
+                .findFirst().orElse(0);
     }
 
     private static double percentile(List<Long> sorted, double p) { return sorted.get((int) Math.ceil(sorted.size() * p) - 1) / 1e6; }

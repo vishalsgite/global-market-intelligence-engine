@@ -167,6 +167,7 @@ public final class ProviderRequest {
 
     public Product product() { return product; }
     public URI uri() { return uri; }
+    public int instrumentCount() { return keys.size(); }
     List<String> keys() { return keys; }
     int page() { return page; }
     int pageSize() { return pageSize; }

@@ -20,7 +20,7 @@ import org.springframework.validation.annotation.Validated;
 @ConfigurationProperties(prefix = "gmie", ignoreUnknownFields = false)
 public record GmieProperties(
         @NotNull Underlying underlying,
-        @NotNull @Size(max = 0, message = "real providers must remain disabled in phase 4.1A")
+        @NotNull @Size(max = 0, message = "real providers must remain disabled before authorized live qualification")
         Set<Provider> enabledProviders,
         @NotEmpty List<Integer> forecastMinutes,
         @NotEmpty Set<ResearchWindow> researchWindows,

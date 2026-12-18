@@ -15,13 +15,46 @@ Entry validated at `bb242c4636a7dfbc412fe6e6a94aebb5d4027b3a` under GMIE-4.3C-IR
 | Runtime verification | Previous coverage is offline and includes real PostgreSQL fixtures. Packaged restart, simultaneous owners and a measured workload remain to be exercised. | Implementation and verification required |
 | Historical archives and prediction | Point-in-time contracts exist. Actual archive population, rights and measured predictive benefit are separate. | External dependency and empirical research dependency |
 
+## Resumed qualification
+
+Recovery verified that local and remote `main` were already at `7029fb469f355d42b63b45d7c5d72e023eaf515a`. The index and working tree were clean, including untracked paths. The saved log and 26 Surefire XML reports agreed on 501 passing tests, including 76 PostgreSQL cases. The packaged liveness and shutdown checks had completed. No GMIE application, build, or labeled fixture was active. The available evidence establishes that publication had finished before the interruption was reported. It does not establish an earlier network failure point.
+
+Work resumed from the open engineering and verification items. The `prelive` profile now validates an exact, disabled Upstox global quote draft and reports readiness and remaining gates without credentials, outbound calls or shared infrastructure. The Spring fixture uses the accepted RBI and MoSPI structured mappers, an independently retained CPI expectation and point-in-time CPI surprise. Its fiscal, regulatory proposal and geopolitical documents exercise the existing event model. The provider and source authorities for these observations are invented. The consumer wire decoder rejects numbers and booleans in JSON string fields. A packaged example previously accepted an unquoted number because Jackson coerced it to text before checking the assessment identity.
+
+The public OSV advisory API received only the Maven package names and versions of the 58 nested libraries in the recovered GMIE jar. The inventory matched archive bytes to the local Maven artifacts, including the nested Spring Boot jarmode tooling. OSV returned no matches for the submitted exact versions. [OSV batch API](https://google.github.io/osv.dev/post-v1-querybatch/).
+
+A networkless inspection of the pinned Temurin image found Ubuntu 26.04 LTS and Temurin JRE 21.0.13.1+2. The Adoptium release identifies this JRE build as including its November security fixes. The Ubuntu OSV check returned 121 distinct records, including 15 Ubuntu Security Notices, across 23 of the 90 installed source-package versions. CVE records and notices can overlap. An OSV match establishes a package-level advisory, with application reachability and patch availability evaluated separately. The inventory fixture label `gmie.fixture=bffe291ff96a4e42b760353588315465` had zero remaining containers. [Ubuntu OSV source-package method](https://documentation.ubuntu.com/security/security-updates/osv/) · [Adoptium release](https://adoptium.net/news/2026/11/eclipse-temurin-8u514-110331-170211-210131-25051-27011-available).
+
+The official `eclipse-temurin:21-jre` tag still resolved to the configured digest `sha256:29a28010cbba870b62ada5c495c258393aef8476c9ba886059de4901024bbd6b` at the time of the check. The pin is retained for isolated reproduction. A remediated, reproducible runtime image and renewed advisory checks are required for production readiness.
+
+| Installed Ubuntu source package | Installed version | Published fixed version for the cited issue |
+| --- | --- | --- |
+| OpenSSL | `3.5.5-1ubuntu3.7` | `3.5.5-1ubuntu3.8`. [USN-9466-1](https://ubuntu.com/security/notices/USN-9466-1) |
+| glibc | `2.43-2ubuntu2.7` | `2.43-2ubuntu2.8`. [USN-9730-1](https://ubuntu.com/security/notices/USN-9730-1) |
+| curl | `8.18.0-1ubuntu2.8` | `8.18.0-1ubuntu2.9`. [CVE-2026-125700](https://ubuntu.com/security/CVE-2026-125700) |
+| Wget | `1.25.0-2ubuntu4.4` | `1.25.0-2ubuntu4.5`. [USN-9811-1](https://ubuntu.com/security/notices/USN-9811-1) |
+| shadow | `1:4.17.4-2ubuntu3` | `1:4.17.4-2ubuntu3.2`. [USN-9867-1](https://ubuntu.com/security/notices/USN-9867-1) |
+
+## Resumption verification
+
+The final command was `powershell -NoProfile -ExecutionPolicy RemoteSigned -File scripts/verify-phase-4.1d.ps1 -Offline -DatabaseCpus 2`. It ran `mvn -B -ntp -Dgmie.fixture.it=true -o clean verify` in 9 minutes and 3 seconds of Maven time. All 500 original baseline cases and the existing Phase 4.4A runtime case ran. The resumed work added three pre-live profile cases and one wire contract case and expanded the PostgreSQL-backed runtime assertions. The final run passed **505 tests, including 76 PostgreSQL cases**, with zero failures, errors and skips. The final focused run passed 16 tests with the same dispositions. Focused fixture label `1f50ff6541224821bcef32ecb36bf80a` and complete-run label `459409c1ce804c05a1bdb3d850e33602` each had zero remaining containers, networks and volumes.
+
+| Scenario | Evidence |
+| --- | --- |
+| Controlled quote rehearsal and startup isolation | `PreLiveConfigurationTest` verifies independent liveness and acquisition readiness, exact disabled quote scope, zero attempts and zero credential resolver calls, no fixture access, profile exclusion and incompatible-scope rejection. |
+| Application wire schema | `IntelligenceWireTest` retains the published payloads and rejects a numeric or boolean scalar in a string field. The encoded assessment identity and valid-decimal round trip remain stable. |
+| Operational business trace | `VerificationRuntimeTest` decodes authenticated HTTP responses for both audiences. It verifies a CPI surprise of 0.3 percentage points with the expectation committed before the release, and the RBI policy-rate actual at 6.25% without a comparable expectation. It verifies a fiscal event, a regulatory proposal without a numerical effect, an international development, the two domestic context authorities and independent company and sector results. |
+| Capacity, outage and history | The runtime case observes at least 50 instrument slots across bounded news requests for the declared 50-member fixture cohort, monitors the provider error and recovery, checks standby readiness, interrupts its own PostgreSQL fixture and reconstructs the earlier view after reopening. The case preserves prior withholding and withdrawal assertions. |
+
+The final workload used two client workers and eight requests. It measured 0.15 requests/s and p50 12.424 s, p95 16.328 s, and p99 16.328 s. The client workload used 22.328 process CPU-seconds over 53.460 wall seconds, about 42% of one core. The JVM sampled 312,161,944 used heap bytes and 140 cumulative collections. The fixture PostgreSQL counters were 25,075 commits, 0 rollbacks, 428 blocks read, 6,556,001 hits and 0 temporary bytes. The stop-to-reachable database interval was 5.632 s. Feature assessment, quote journal and feature serialization measured 16.106 s, 180.355 ms and 0.471 ms at p95. This small, concurrent fixture sample measures the implemented stages. Sustained release bursts, long-history contention, prolonged recovery and live-provider timings remain unqualified.
+
 ## Business trace
 
 | Business boundary | Standalone fixture path | Remaining production engineering or authority |
 | --- | --- | --- |
 | Global market and domestic context | Scheduled invented quote → accepted typed mapper → durable journal → time-aligned market context → HTTP. Independently witnessed synthetic MBDC accepted-stream quote and separately attested QFAE implied volatility join that context. | Authenticated upstream transport and approved data scope. No actual QFAE shadow read. |
-| Indian economics, policy, inflation and economic surprise | The standalone scenario journals an invented GDP release and projects it as a qualified event. Existing offline and PostgreSQL suites exercise RBI MPC, MoSPI CPI and surprise arithmetic through their scoped accepted mappers. | Real admitted source, live normalizer and retained comparable expectation provenance. No operating RBI/MoSPI/surprise schedule in this profile. |
-| Government, regulatory, geopolitical and global macro | Accepted discovery and event models remain available in the existing contracts. These categories are outside the deployed fixture scenario. | Qualified source material, field semantics and a complete runtime route for each dataset. |
+| Indian economics, policy, inflation and economic surprise | The standalone scenario journals an invented GDP release, structured RBI policy-rate and MoSPI CPI releases and an independent CPI expectation. Qualified arithmetic and actual-only policy-rate evidence reach the consumer contract. | Real admitted sources, live normalizers and comparable expectation provenance remain required. |
+| Government, regulatory, geopolitical and global macro | Independently attested invented fiscal, regulatory proposal and geopolitical evidence reach the consumer contract. These inputs exercise the structured event path. | Qualified real source material, verified field semantics and dataset-specific production routes remain open. |
 | Effective constituent work, domestic/international context and sector sentiment | The installed scheduler plans a 50-member invented cohort. Company and international sector publisher evidence is independently attested and retained. Both consumer types read qualified projections. | Authorized publishers, multilingual and country coverage, full source retention and monitored availability. The existing relationship, syndicated/duplicate and contradiction behavior continues through baseline tests. |
 | Novelty, correction, withdrawal and history | Exact journal versions and committed visibility govern earlier and later output. Current scope and entitlement are rechecked. | Complete multi-shape runtime burst verification and independently verified real incident/replay provenance. |
 | Impact, freshness and overnight | Accepted context applies forecast-horizon and freshness rules. Existing test timelines cover intraday and overnight semantics. | This phase establishes no empirical performance or real historical population. |
@@ -77,11 +110,11 @@ The packaged jar contains Spring Boot 4.1.3, Spring Web 7.0.11, Tomcat 11.0.30, 
 | --- | --- |
 | Business functionality | Accepted research and interpretation engines remain reachable through the scoped fixture paths. A live source for each business capability and a full operational route inventory remain open. |
 | Spring runtime | Isolated verification lifecycle implemented. Default acquisition is dormant. Neither downstream application is required. |
-| Acquisition | Quote and recent-news fixture schedules are connected. Real route configuration, route grants, approved production normalizers and authenticated transport remain gated. |
+| Acquisition | Quote and recent-news fixture schedules are connected. The pre-live profile rehearses disabled quote configuration. Route grants, approved real normalizers and authenticated transport remain gated. |
 | Durable storage | Fixture persistence and restart are exercised against PostgreSQL. Production schema, migration ownership and real retention are open. |
 | Upstream | The accepted MBDC delivery class and independently attested QFAE shape are exercised. Actual authenticated interfaces and QFAE shadow access are unqualified. |
 | Downstream | Both recipient scopes are accessible on loopback using versioned synthetic envelopes. Production recipient transport and identity infrastructure are open. |
-| Security | Fixture token isolation and data minimization are covered. Production trust, rotation and revocation controls and complete advisory triage are open. |
+| Security | Fixture token isolation, wire schema and data minimization are covered. Maven package versions were checked against OSV. Production trust, rotation and revocation remain open. The pinned base has Ubuntu advisory matches and requires remediation before operational exposure. |
 | Recovery and performance | Isolated PostgreSQL loss, restart and owner exclusion are exercised. Production performance, account fencing and prolonged outage recovery remain unqualified. |
 | Docker | Safe default image and isolated deployment configuration have their own evidence below. |
 | Accounts and rights | No real route is approved. Route-by-route account and lawful use dependencies are in the owner handover. |
@@ -95,7 +128,7 @@ The packaged jar contains Spring Boot 4.1.3, Spring Web 7.0.11, Tomcat 11.0.30, 
 
 The operating verification profile proves the Spring wiring, single synthetic acquisition owner, fixture journal and HTTP contracts. It deliberately retains the synthetic evidence and storage fences. A separate real-purpose, least-privilege storage repository and migrations, enforceable route grants and owner-approved activation, managed provider secret binding, production normalizers and transport authority, durable acquisition ownership for real account scope, and non-loopback production recipient authentication remain implementation work. End-to-end hardening and capacity testing over a representative release, revision and history workload remain open. Provider rights, real data availability, account setup and empirical performance remain separate.
 
-The reviewed published Spring and Apache advisories provide targeted version evidence. They do not establish an exhaustive dependency or image vulnerability scan. This phase does not claim an exhaustive vulnerability disposition. [Spring Boot advisory](https://spring.io/security/cve-2026-59378/), [Apache Tomcat 11 advisories](https://tomcat.apache.org/security-11), [pgJDBC advisories](https://pgjdbc.github.io/pgjdbcdocs/security/).
+The Spring and Apache notices provide targeted version evidence. The resumed Maven and Ubuntu inventory checks add package-level advisory evidence. A complete vulnerability disposition and a remediated production image remain engineering prerequisites. [Spring Boot advisory](https://spring.io/security/cve-2026-59378/), [Apache Tomcat 11 advisories](https://tomcat.apache.org/security-11), [pgJDBC advisories](https://pgjdbc.github.io/pgjdbcdocs/security/).
 
 See the [standalone architecture](../architecture/lld/standalone-verification.md) and [owner handover](../operations/phase-4.4b-handover.md).
 
@@ -136,4 +169,35 @@ All changes belong to GMIE. No upstream or downstream service, provider account,
 - `src/main/resources/application-verification.yml`
 - `src/test/java/com/zerored/gmie/ContextAlignmentTest.java`
 - `src/test/java/com/zerored/gmie/storage/FixturePostgresTest.java`
+- `src/test/java/com/zerored/gmie/verification/VerificationRuntimeTest.java`
+
+The final packaged jar passed `scripts/verify-phase-4.4a-package.ps1` in default mode and with `-PreLive`. Both ran as UID/GID 10001:10001 with Docker network mode `none`. Both returned HTTP 200 from liveness and terminated on SIGTERM. The pre-live profile separately returned HTTP 503 from readiness. Exact labels `c1de6a649c76493eb31496e942a6a751` and `c507b3aece8146e7a8622036792a0812` each had zero remaining resources. Both Compose profiles rendered using the placeholder environment file, and the byte comparisons against the original accepted revision matched both migrations. No upstream or downstream service was changed. Real-provider requests and production publications were zero.
+
+### Resumption changes
+
+This follow-up kept the published Phase 4.4A commit in history. Its exact changed files follow.
+
+- `CHANGELOG.md`
+- `docs/architecture/lld/standalone-verification.md`
+- `docs/data-providers/adapter-readiness.md`
+- `docs/operations/configuration.md`
+- `docs/operations/phase-4.4b-handover.md`
+- `docs/operations/runbook.md`
+- `docs/roadmap/phases.md`
+- `docs/status/phase-4.4a.md`
+- `docs/testing/verification.md`
+- `scripts/verify-phase-4.4a-package.ps1`
+- `src/main/java/com/zerored/gmie/GmieApplication.java`
+- `src/main/java/com/zerored/gmie/acquisition/ProviderRequest.java`
+- `src/main/java/com/zerored/gmie/config/FoundationSettings.java`
+- `src/main/java/com/zerored/gmie/config/GmieProperties.java`
+- `src/main/java/com/zerored/gmie/integration/IntelligenceWire.java`
+- `src/main/java/com/zerored/gmie/prelive/PreLiveConfiguration.java`
+- `src/main/java/com/zerored/gmie/verification/VerificationConfiguration.java`
+- `src/main/java/com/zerored/gmie/verification/VerificationController.java`
+- `src/main/java/com/zerored/gmie/verification/VerificationEconomics.java`
+- `src/main/java/com/zerored/gmie/verification/VerificationScenario.java`
+- `src/main/resources/application-prelive.yml`
+- `src/test/java/com/zerored/gmie/integration/IntelligenceWireTest.java`
+- `src/test/java/com/zerored/gmie/prelive/PreLiveConfigurationTest.java`
 - `src/test/java/com/zerored/gmie/verification/VerificationRuntimeTest.java`

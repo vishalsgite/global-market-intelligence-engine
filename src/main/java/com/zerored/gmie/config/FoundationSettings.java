@@ -26,7 +26,7 @@ import java.util.Optional;
 import java.util.Set;
 
 public record FoundationSettings(
-        @AssertFalse(message = "Synthetic processing is available only through non-Spring test fixtures")
+        @AssertFalse(message = "Use the isolated verification profile for Spring-managed fixture processing")
         boolean syntheticProcessingEnabled,
         List<@Valid ConfiguredDataset> datasets,
         Map<Role, @Valid ConfiguredRolePolicy> roles) {
