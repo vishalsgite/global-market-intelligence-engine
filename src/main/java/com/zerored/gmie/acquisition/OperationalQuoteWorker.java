@@ -1,16 +1,20 @@
 package com.zerored.gmie.acquisition;
 
+import com.zerored.gmie.evidence.Eligibility;
+import com.zerored.gmie.evidence.MarketContext;
 import com.zerored.gmie.evidence.Observation;
 import com.zerored.gmie.storage.OperationalRepository;
 import com.zerored.gmie.storage.OperationalRepository.Admission;
 import com.zerored.gmie.storage.OperationalRepository.Dispatch;
 import com.zerored.gmie.storage.OperationalRepository.Environment;
-import com.zerored.gmie.storage.OperationalRepository.Route;
 import java.io.IOException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayDeque;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -18,14 +22,26 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
-/** One qualified Upstox read-only quote route. Live use requires independent operational authorizations. */
+/** One leased account owner schedules qualified Upstox read-only routes in fair order. */
 public final class OperationalQuoteWorker implements AutoCloseable {
     public enum Result { STORED, DUPLICATE, WITHHELD, DISABLED, SECRET_UNAVAILABLE, AUTHENTICATION_FAILED,
-        THROTTLED, TRANSIENT_FAILURE, STORAGE_UNAVAILABLE, BUSY, CANCELLED }
+        THROTTLED, ACCOUNT_THROTTLED, STALE, SESSION_CLOSED, TRANSIENT_FAILURE, STORAGE_UNAVAILABLE, BUSY, CANCELLED }
 
-    public record Settings(UUID route, Duration pollInterval, Duration connectTimeout, Duration wireTimeout, Duration leaseDuration) {
+    public record Settings(List<UUID> routes, Optional<UUID> account, Duration pollInterval, Duration connectTimeout,
+                           Duration wireTimeout, Duration leaseDuration, Eligibility.RolePolicy freshness) {
+        public Settings(UUID route, Duration pollInterval, Duration connectTimeout, Duration wireTimeout, Duration leaseDuration) {
+            this(List.of(route), Optional.empty(), pollInterval, connectTimeout, wireTimeout, leaseDuration,
+                    new Eligibility.RolePolicy(Duration.ZERO, Optional.of(Duration.ofMinutes(1))));
+        }
+
         public Settings {
-            Objects.requireNonNull(route);
+            routes = List.copyOf(routes);
+            Objects.requireNonNull(account);
+            Objects.requireNonNull(freshness);
+            if (routes.isEmpty() || routes.size() > 32 || new java.util.HashSet<>(routes).size() != routes.size()
+                    || routes.size() > 1 && account.isEmpty() || freshness.maximumObservationAge().isEmpty()) {
+                throw new IllegalArgumentException("Invalid acquisition account assignment");
+            }
             bounded(pollInterval, Duration.ofSeconds(1), Duration.ofHours(1));
             bounded(connectTimeout, Duration.ofMillis(100), Duration.ofSeconds(10));
             bounded(wireTimeout, connectTimeout, Duration.ofSeconds(10));
@@ -58,6 +74,8 @@ public final class OperationalQuoteWorker implements AutoCloseable {
     private final OfflineTransport transport;
     private final Runnable stopTransport;
     private final UUID owner = UUID.randomUUID();
+    private final ArrayDeque<UUID> turns;
+    private final Map<UUID, Result> outcomes = new ConcurrentHashMap<>();
     private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(task ->
             Thread.ofPlatform().daemon().name("gmie-operational-quote").unstarted(task));
     private volatile Result state = Result.DISABLED;
@@ -87,50 +105,75 @@ public final class OperationalQuoteWorker implements AutoCloseable {
         this.clock = Objects.requireNonNull(clock);
         this.transport = Objects.requireNonNull(transport);
         this.stopTransport = Objects.requireNonNull(stopTransport);
+        this.turns = new ArrayDeque<>(settings.routes());
     }
 
     public synchronized void start() {
         if (started || closed) throw new IllegalStateException("Quote worker cannot be registered twice");
         started = true;
-        scheduler.scheduleWithFixedDelay(this::poll, 0, settings.pollInterval().toMillis(), TimeUnit.MILLISECONDS);
+        long tick = Math.max(100, settings.pollInterval().toMillis() / settings.routes().size());
+        scheduler.scheduleWithFixedDelay(this::poll, 0, tick, TimeUnit.MILLISECONDS);
     }
 
     public Result state() { return state; }
+    public Map<UUID, Result> routeStates() { return Map.copyOf(outcomes); }
+
+    public boolean hasCurrentCoverage() {
+        if (state == Result.CANCELLED) return false;
+        var now = clock.instant();
+        return outcomes.entrySet().stream().filter(e -> e.getValue() == Result.STORED || e.getValue() == Result.DUPLICATE)
+                .anyMatch(e -> store.accountRoute(e.getKey()).flatMap(route ->
+                        store.asOf(e.getKey(), now).filter(quote -> quote.amount().isPresent()
+                                && OperationalRepository.current(route.session(), quote.source(), now, settings.freshness())
+                                        == MarketContext.Current.QUALIFIED)).isPresent());
+    }
 
     public Result poll() {
+        UUID target;
         synchronized (this) {
             if (closed) return Result.CANCELLED;
             if (running != null) return Result.BUSY;
             running = Thread.currentThread();
+            target = turns.getFirst();
         }
+        Result result = Result.WITHHELD;
         try {
-            return record(acquire());
+            result = acquire(target);
         } catch (OperationalRepository.Unavailable unavailable) {
-            return record(Result.STORAGE_UNAVAILABLE);
+            result = Result.STORAGE_UNAVAILABLE;
         } catch (IOException failed) {
-            return record(Result.TRANSIENT_FAILURE);
+            result = Result.TRANSIENT_FAILURE;
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
-            return record(Result.CANCELLED);
+            result = Result.CANCELLED;
         } catch (RuntimeException malformedOrUnavailable) {
-            return record(Result.WITHHELD);
+            result = Result.WITHHELD;
         } finally {
-            synchronized (this) { running = null; }
+            synchronized (this) {
+                // The next account token belongs to the blocked turn. Route and dataset failures yield the turn.
+                if (result != Result.ACCOUNT_THROTTLED) turns.addLast(turns.removeFirst());
+                running = null;
+            }
         }
+        return record(target, result);
     }
 
-    private Result acquire() throws IOException, InterruptedException {
-        if (clock.instant().isBefore(nextAttempt)) return Result.THROTTLED;
-        var route = store.route(settings.route());
-        if (route.isEmpty()) return Result.DISABLED;
-        var configured = route.orElseThrow();
+    private Result acquire(UUID target) throws IOException, InterruptedException {
+        if (clock.instant().isBefore(nextAttempt)) return Result.ACCOUNT_THROTTLED;
+        var selected = store.accountRoute(target);
+        if (selected.isEmpty()) return Result.DISABLED;
+        var route = selected.orElseThrow();
+        if (settings.account().filter(account -> !account.equals(route.account())).isPresent()) return Result.DISABLED;
+        if (!route.session().contains(clock.instant())) return Result.SESSION_CLOSED;
+        var configured = route.route();
         var request = ProviderRequest.quotes(List.of(configured.instrument()));
         var lease = store.acquire(configured.id(), owner, settings.leaseDuration());
         if (lease.isEmpty()) return Result.BUSY;
         store.recoverVisibility(configured.id(), 64);
-        var reserve = store.reserve(lease.orElseThrow(), settings.pollInterval(), settings.wireTimeout());
-        if (reserve.isEmpty()) return Result.THROTTLED;
-        var dispatch = reserve.orElseThrow();
+        var reserve = store.reserveQuote(lease.orElseThrow(), settings.pollInterval(), settings.wireTimeout());
+        if (reserve.dispatch().isEmpty()) return reserve.state() == OperationalRepository.ReservationState.ACCOUNT_LIMIT
+                ? Result.ACCOUNT_THROTTLED : Result.THROTTLED;
+        var dispatch = reserve.dispatch().orElseThrow();
         if (cancelled()) return Result.CANCELLED;
         var token = credentials.resolve(dispatch.credentialEdition()).filter(ProviderHttpTransport::validToken);
         if (token.isEmpty()) return Result.SECRET_UNAVAILABLE;
@@ -153,7 +196,7 @@ public final class OperationalQuoteWorker implements AutoCloseable {
         if (decoded.state() != ProviderAcquisition.State.COMPLETE || decoded.items().size() != 1
                 || !(decoded.items().getFirst() instanceof ProviderPayloads.Quote quote)
                 || quote.lastTrade().isEmpty() || quote.generated().isEmpty()) return Result.WITHHELD;
-        return accept(configured, dispatch, new OperationalRepository.Edition(quote.lastTrade().orElseThrow(),
+        return accept(route, dispatch, new OperationalRepository.Edition(quote.lastTrade().orElseThrow(),
                 quote.generated().orElseThrow(), quote.received(), "original", Optional.empty(), Observation.Change.ORIGINAL,
                 Optional.of(quote.value())));
     }
@@ -175,19 +218,25 @@ public final class OperationalQuoteWorker implements AutoCloseable {
         return delay.compareTo(settings.pollInterval()) < 0 ? settings.pollInterval() : delay;
     }
 
-    private synchronized Result accept(Route route, Dispatch dispatch, OperationalRepository.Edition edition) {
+    private synchronized Result accept(OperationalRepository.AccountRoute route, Dispatch dispatch, OperationalRepository.Edition edition) {
         if (cancelled()) return Result.CANCELLED;
-        Admission outcome = store.append(route, dispatch, edition);
+        Admission outcome = store.append(route.route(), dispatch, edition);
         if (outcome != Admission.STORED && outcome != Admission.DUPLICATE) return Result.WITHHELD;
-        store.recoverVisibility(route.id(), 64);
-        return outcome == Admission.STORED ? Result.STORED : Result.DUPLICATE;
+        store.recoverVisibility(route.route().id(), 64);
+        return switch (OperationalRepository.current(route.session(), edition.source(), clock.instant(), settings.freshness())) {
+            case QUALIFIED -> outcome == Admission.STORED ? Result.STORED : Result.DUPLICATE;
+            case STALE -> Result.STALE;
+            case SESSION_CLOSED -> Result.SESSION_CLOSED;
+            case TEMPORAL -> Result.WITHHELD;
+        };
     }
 
-    private synchronized Result record(Result result) {
+    private synchronized Result record(UUID route, Result result) {
         if (closed) {
             return result == Result.STORED || result == Result.DUPLICATE ? result : Result.CANCELLED;
         }
         state = result;
+        outcomes.put(route, result);
         return result;
     }
 

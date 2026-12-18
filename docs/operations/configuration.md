@@ -24,6 +24,7 @@ gmie-operational:
   installation: 00000000-0000-0000-0000-000000000001
   quote-route: 00000000-0000-0000-0000-000000000002
   provider-secret-directory: /run/gmie-provider-secret
+  current-quote-age-seconds: 60
   poll-seconds: 10
   connect-seconds: 2
   wire-seconds: 5
@@ -32,9 +33,11 @@ gmie-operational:
 
 Set the approved PostgreSQL server identity and mount its CA certificate. A runtime connects with TLS hostname verification using the mounted `runtime` password file. Credentials must use regular files on a POSIX mount, without group or other write, without public read, and without symlink traversal. A route's provider secret filename is the opaque credential edition authorized in the database. Rotate by provisioning a fresh file and credential edition, then retiring the prior grant. The database stores edition names and assertion provenance, while the provider token stays in the mount. Quote acquisition requires the current independently recorded owner and source permissions in the [operational schema](../architecture/lld/operational-evidence.md).
 
-Set `output-enabled` only with Spring TLS configured and exact recipient and source disclosure records. The HTTPS response is limited to authorized quote context. Existing Service 3 and constituent fixture endpoints use independent configuration. [Operational output schema](../contracts/operational-global-context.md).
+Replace `quote-route` with `quote-routes`, a comma-separated list of distinct installed route UUIDs, and set `quote-account` to their common installed account UUID for multi-route coordination. Use one stable UUID for that account throughout the installation. `current-quote-age-seconds` controls the qualified current-quote age independent of retention.
 
-The exclusive `operational-maintenance` profile has separate `migrate-enabled` and `purge-enabled` settings. One job may be selected at a time. Use distinct mounted `migrator` or `janitor` password files and the installed operational UUID and TLS settings. Purge uses the configured `purge-route` UUID.
+Set `output-enabled` only with Spring TLS configured and exact recipient and source disclosure records. The global quote and full intelligence endpoints use separate grants. General intelligence plans are available through the isolated verification installation. [Operational intelligence contract](../contracts/operational-intelligence.md).
+
+The exclusive `operational-maintenance` profile has separate `migrate-enabled` and `purge-enabled` settings. One job may be selected at a time. Use distinct mounted `migrator` or `janitor` password files and the installed operational UUID and TLS settings. Purge uses either an exact `purge-route` UUID for quote evidence or `purge-stream` for a normalized stream. The janitor role applies the corresponding scope and bounded deletion. Checkpoint rights are independently provisioned in the operational database.
 
 ## Isolated verification profile
 

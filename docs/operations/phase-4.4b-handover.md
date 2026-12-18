@@ -1,8 +1,8 @@
 # Phase 4.4B owner handover
 
-Phase 4.4A-R.1 adds the default-disabled exact Upstox quote route, operational database, credential mount, bounded account quota and an HTTPS global-context projection. Use the [candidate configuration](configuration.md#operational-quote-profile) and [remediation ledger](../status/phase-4.4a-r.1.md). The independent review and owner live authorization gates continue to apply. Service 3 and the Constituent Intelligence Engine remain optional for standalone quote testing. Real-data evaluation and empirical predictive qualification retain separate prerequisites.
+Phase 4.4A-R.1 adds the default-disabled exact Upstox quote route, operational database, credential mount, bounded account quota and an HTTPS global-context projection. Use the [candidate configuration](configuration.md#operational-quote-profile) and [current remediation ledger](../status/phase-4.4a-r.2.md). The independent review and owner live authorization gates continue to apply. Service 3 and the Constituent Intelligence Engine remain optional for standalone quote testing. Real-data evaluation and empirical predictive qualification retain separate prerequisites.
 
-**Current activation status is closed.** The Phase 4.4A implementation supplies an isolated verification runtime. Real-provider acquisition requires a separately implemented, independently reviewed operational route and storage boundary. The owner should authorize a specific route and rights envelope after those gates are satisfied. No credentials or accounts are needed for the isolated run.
+**Current activation status is closed.** Phase 4.4A-R.2 provides a multi-route operational quote candidate and verifies the general evidence and intelligence transport with invented records. The remaining implementation and external approval gates are listed in the [R.2 ledger](../status/phase-4.4a-r.2.md). The first possible smoke-test scope is one approved Upstox Global Full Quote V3 key with its separately scoped rights, account, mounted credential and budget. The isolated run requires no provider account or real credential.
 
 ## Route and rights checklist
 
@@ -14,7 +14,7 @@ The [eight-family inventory](../data-providers/adapter-readiness.md) gives exact
 
 ## Isolated sizing before live qualification
 
-For local verification, start with one acquisition owner and one concurrent feature client, and leave the separate quote and news poll intervals at their defaults. Long historical features under overlapping reads are a measured bottleneck. Do not use the fixture throughput as a production sizing or provider-latency estimate. The [phase measurements](../status/phase-4.4a.md) identify the actual workload and limits.
+For local verification, start with one acquisition owner and one concurrent feature client, and leave the separate quote and news poll intervals at their defaults. Use the R.2 measurements for scoped assessment, 50-company fan-out and concurrent writes. The provisional engineering targets remain applicable. Do not use the fixture throughput as a production sizing or provider-latency estimate. The [phase measurements](../status/phase-4.4a.md) identify the actual workload and limits.
 
 ## Rehearse configuration in Phase 4.4A
 

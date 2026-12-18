@@ -34,11 +34,121 @@ class OperationalQuotePostgresTest {
     private static final Duration WIRE = Duration.ofSeconds(2);
     private static final String FIXTURE_VALUE = "invented-offline-credential";
     private static UUID marker;
+    private static int operationalPort;
+    private static ReviewQuote migratedV1;
 
     @BeforeAll
-    static void migrate() {
+    static void migrate() throws Exception {
         marker = UUID.fromString(System.getenv("GMIE_OPS_IT_MARKER"));
+        operationalPort = Integer.parseInt(System.getenv("GMIE_OPS_IT_PORT"));
+        org.flywaydb.core.Flyway.configure().dataSource(db("migrator")).defaultSchema("gmie_operational")
+                .schemas("gmie_operational").locations("classpath:db/gmie-operational").createSchemas(false)
+                .target("1").load().migrate();
+        UUID legacy = route(UUID.randomUUID(), "legacy-quote");
+        approve(legacy, false);
+        var store = open();
+        var lease = store.acquire(legacy, UUID.randomUUID(), LEASE).orElseThrow();
+        var id = UUID.randomUUID();
+        try (var connection = db("runtime").getConnection(); var statement = connection.prepareStatement(
+                "SELECT gmie_operational.reserve(?,?,?,?,?,?)")) {
+            statement.setObject(1, legacy);
+            statement.setObject(2, lease.owner());
+            statement.setLong(3, lease.fence());
+            statement.setObject(4, id);
+            statement.setInt(5, 1000);
+            statement.setInt(6, 2000);
+            try (var row = statement.executeQuery()) {
+                assertTrue(row.next());
+                assertEquals("edition-1", row.getString(1));
+            }
+        }
+        var dispatch = new OperationalRepository.Dispatch(lease, id, "edition-1");
+        assertEquals(Admission.STORED, store.append(store.route(legacy).orElseThrow(), dispatch,
+                edition(Instant.now().minusSeconds(2), "original", null, Observation.Change.ORIGINAL, "106")));
+        assertEquals(1, store.recoverVisibility(legacy, 16));
+        assertTrue(store.progress(legacy).isPresent(), "Populated V1 checkpoint required");
+        migratedV1 = new ReviewQuote(legacy, "", Instant.now());
         OperationalRepository.migrate(db("migrator"), marker, Environment.VERIFICATION);
+    }
+
+    @Test
+    void operationalV1UpgradeKeepsQualifiedEvidenceAndRetiresUnscopedProgress() {
+        var view = open().asOf(migratedV1.route(), migratedV1.decision()).orElseThrow();
+        assertEquals(0, view.amount().orElseThrow().compareTo(new BigDecimal("106")));
+        assertTrue(open().progress(migratedV1.route()).isEmpty());
+    }
+
+    @Test
+    void reviewedScheduledRoutesSharingAnAccountMustBothProgress() throws Exception {
+        UUID account = UUID.randomUUID();
+        UUID first = route(account, "first-global-quotes");
+        UUID second = route(account, "second-global-quotes", "GLOBAL_INDEX|Invented second");
+        approve(first);
+        approve(second);
+        admin("UPDATE account_budget SET per_second=1 WHERE account_id='" + account + "'");
+        var firstPoll = new CountDownLatch(2);
+        var secondPoll = new CountDownLatch(2);
+        var competingRequests = new AtomicInteger();
+        var freshness = new com.zerored.gmie.evidence.Eligibility.RolePolicy(Duration.ZERO, Optional.of(Duration.ofMinutes(1)));
+        var settings = new OperationalQuoteWorker.Settings(List.of(first, second), Optional.of(account), GAP,
+                Duration.ofMillis(400), WIRE, LEASE, freshness);
+        try (var coordinator = OperationalQuoteWorker.offline(open(), settings, ignored -> Optional.of(FIXTURE_VALUE), Clock.systemUTC(),
+                (request, timeout, bound, credential) -> {
+                    var instrument = request.keys().getFirst();
+                    if (instrument.equals(KEY)) firstPoll.countDown();
+                    else secondPoll.countDown();
+                    return quote(Instant.now().minusSeconds(1), "103", instrument);
+                });
+             var peer = worker(second, ignored -> Optional.of(FIXTURE_VALUE), (request, timeout, bound, credential) -> {
+                 competingRequests.incrementAndGet();
+                 return quote(Instant.now().minusSeconds(1), "104", request.keys().getFirst());
+             })) {
+            coordinator.start();
+            long wait = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (firstPoll.getCount() == 2 && System.nanoTime() < wait) Thread.sleep(40);
+            assertTrue(firstPoll.getCount() < 2, "The first route must establish account ownership");
+            peer.start();
+            assertTrue(firstPoll.await(12, TimeUnit.SECONDS), "First route failed to progress");
+            assertTrue(secondPoll.await(12, TimeUnit.SECONDS), "Second route failed to progress");
+            assertEquals(0, competingRequests.get());
+            assertEquals(OperationalQuoteWorker.Result.BUSY, peer.state());
+        }
+        assertTrue(open().progress(first).isPresent());
+        assertTrue(open().progress(second).isPresent());
+        admin("UPDATE lease SET expires_at=clock_timestamp()-interval '1 second' WHERE account_id='" + account + "'");
+        try (var next = worker(second, ignored -> Optional.of(FIXTURE_VALUE), (request, timeout, bound, credential) -> {
+            competingRequests.incrementAndGet();
+            return quote(Instant.now().minusSeconds(1), "105", request.keys().getFirst());
+        })) {
+            long wait = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
+            while (competingRequests.get() == 0 && System.nanoTime() < wait) {
+                next.poll();
+                Thread.sleep(100);
+            }
+            assertEquals(1, competingRequests.get(), "A new runtime must take over the expired lease");
+        }
+    }
+
+    @Test
+    void reviewedProgressCannotOutliveItsEvidenceOrPurge() throws Exception {
+        UUID route = approvedRoute();
+        var store = open();
+        try (var running = worker(route, ignored -> Optional.of(FIXTURE_VALUE), (request, timeout, bound, credential) ->
+                quote(Instant.now().minusSeconds(1), "103"))) {
+            assertEquals(OperationalQuoteWorker.Result.STORED, running.poll());
+        }
+        assertTrue(store.progress(route).isPresent());
+        admin("UPDATE usage_permission SET retention_seconds=1 WHERE route_id='" + route + "'");
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (store.asOf(route, Instant.now()).isPresent() && System.nanoTime() < deadline) {
+            Thread.sleep(50);
+        }
+        assertTrue(store.asOf(route, Instant.now()).isEmpty());
+        var beforePurge = store.progress(route);
+        assertEquals(1, OperationalRepository.purge(db("janitor"), marker, Environment.VERIFICATION, route, 16));
+        var afterPurge = open().progress(route);
+        assertAll(() -> assertTrue(beforePurge.isEmpty(), () -> "Expired checkpoint was disclosed " + beforePurge),
+                () -> assertTrue(afterPurge.isEmpty(), () -> "Purged checkpoint was disclosed " + afterPurge));
     }
 
     @Test
@@ -316,6 +426,52 @@ class OperationalQuotePostgresTest {
         assertTrue(store.asOf(route, current).isEmpty());
         assertEquals(0, store.asOf(route, prior).orElseThrow().amount().orElseThrow().compareTo(new BigDecimal("104")));
 
+        var oldQuote = reviewQuote(store, Instant.now().minusSeconds(180), false);
+        var closedQuote = reviewQuote(store, Instant.now().minusSeconds(3), true);
+        withHttps(store, Optional.empty(), temp, (client, port) -> {
+            String query = "?schema=gmie-operational-global-context-v1&route=" + route + "&horizon=1&decision=";
+            var feature = "/v1/operational/features/global-context" + query;
+            var context = "/v1/operational/constituents/global-context" + query;
+            var historical = get(client, port, feature + prior, credential);
+            assertEquals(200, historical.statusCode());
+            var tree = tools.jackson.databind.json.JsonMapper.builder().build().readTree(historical.body());
+            assertEquals("QUALIFIED", tree.path("context").path("state").stringValue());
+            assertEquals(prior, Instant.parse(tree.path("decision").stringValue()));
+            assertTrue(tree.path("assessmentId").stringValue().matches("operational-context-assessment-v1:[a-f0-9]{64}"));
+            assertFalse(Instant.parse(tree.path("generated").stringValue()).isBefore(prior));
+            assertTrue(Instant.parse(tree.path("context").path("visible").stringValue()).isBefore(prior));
+            assertEquals(0, tree.path("context").path("amount").decimalValue().compareTo(new BigDecimal("104")));
+            assertEquals(tree.path("assessmentId").stringValue(), tools.jackson.databind.json.JsonMapper.builder().build()
+                    .readTree(get(client, port, feature + prior, credential).body()).path("assessmentId").stringValue());
+            var conflict = get(client, port, feature + current, credential);
+            assertEquals(200, conflict.statusCode());
+            assertTrue(conflict.body().contains("\"state\":\"CONFLICTING\""));
+            assertTrue(conflict.body().contains("\"amount\":null"));
+            var secondAudience = get(client, port, context + prior, separate);
+            assertEquals(200, secondAudience.statusCode());
+            assertTrue(secondAudience.body().contains("\"amount\":null"));
+            assertEquals(401, get(client, port, context + prior, credential).statusCode());
+            assertEquals(401, get(client, port, feature + prior, separate).statusCode());
+            assertEquals(400, get(client, port, feature + prior + "&horizon=1", credential).statusCode());
+            assertFalse(conflict.body().contains("rights-record"));
+            assertFalse(secondAudience.body().contains(separate));
+            var old = contextFrom(client, port, oldQuote);
+            var closed = contextFrom(client, port, closedQuote);
+            assertAll(() -> assertEquals("STALE", old.path("state").stringValue(), "Retained old quote received as current"),
+                    () -> assertTrue(old.path("amount").isNull(), "Stale amount was disclosed"),
+                    () -> assertEquals("SESSION_CLOSED", closed.path("state").stringValue(), "Closed session quote received as current"),
+                    () -> assertTrue(closed.path("amount").isNull(), "Closed session amount was disclosed"));
+            assertTrue(store.asOf(oldQuote.route(), oldQuote.decision()).isPresent(), "Retained history remains independently accessible");
+            assertTrue(store.asOf(closedQuote.route(), closedQuote.decision()).isPresent(), "Closed-session quote remains retained");
+        });
+    }
+
+    @FunctionalInterface
+    private interface HttpsCheck { void run(java.net.http.HttpClient client, int port) throws Exception; }
+
+    private static void withHttps(OperationalRepository store,
+            Optional<com.zerored.gmie.operational.OperationalIntelligencePlans> plans, java.nio.file.Path temp,
+            HttpsCheck check) throws Exception {
         var keyStore = temp.resolve("invented-localhost.p12");
         String password = UUID.randomUUID().toString();
         var program = java.nio.file.Path.of(System.getProperty("java.home"), "bin", System.getProperty("os.name").startsWith("Windows")
@@ -335,38 +491,241 @@ class OperationalQuotePostgresTest {
             var spring = new org.springframework.boot.SpringApplication(com.zerored.gmie.GmieApplication.class);
             spring.addInitializers(context -> ((org.springframework.context.support.GenericApplicationContext) context)
                     .registerBean("verifiedOperationalStore", OperationalRepository.class, () -> store));
+            plans.ifPresent(plan -> spring.addInitializers(context -> ((org.springframework.context.support.GenericApplicationContext) context)
+                    .registerBean(com.zerored.gmie.operational.OperationalIntelligencePlans.class, () -> plan)));
             try (var running = spring.run("--spring.profiles.active=operational", "--server.port=0", "--server.ssl.enabled=true",
                     "--server.ssl.key-store=" + keyStore.toUri(), "--server.ssl.key-store-type=PKCS12", "--server.ssl.key-store-password=" + password,
                     "--gmie-operational.enabled=true", "--gmie-operational.output-enabled=true")) {
                 var port = ((org.springframework.boot.web.server.context.WebServerApplicationContext) running).getWebServer().getPort();
-                String query = "?schema=gmie-operational-global-context-v1&route=" + route + "&horizon=1&decision=";
-                var feature = "/v1/operational/features/global-context" + query;
-                var context = "/v1/operational/constituents/global-context" + query;
-                var historical = get(client, port, feature + prior, credential);
-                assertEquals(200, historical.statusCode());
-                var tree = tools.jackson.databind.json.JsonMapper.builder().build().readTree(historical.body());
-                assertEquals("QUALIFIED", tree.path("context").path("state").stringValue());
-                assertEquals(prior, Instant.parse(tree.path("decision").stringValue()));
-                assertTrue(tree.path("assessmentId").stringValue().matches("operational-context-assessment-v1:[a-f0-9]{64}"));
-                assertFalse(Instant.parse(tree.path("generated").stringValue()).isBefore(prior));
-                assertTrue(Instant.parse(tree.path("context").path("visible").stringValue()).isBefore(prior));
-                assertEquals(0, tree.path("context").path("amount").decimalValue().compareTo(new BigDecimal("104")));
-                assertEquals(tree.path("assessmentId").stringValue(), tools.jackson.databind.json.JsonMapper.builder().build()
-                        .readTree(get(client, port, feature + prior, credential).body()).path("assessmentId").stringValue());
-                var conflict = get(client, port, feature + current, credential);
-                assertEquals(200, conflict.statusCode());
-                assertTrue(conflict.body().contains("\"state\":\"CONFLICTING\""));
-                assertTrue(conflict.body().contains("\"amount\":null"));
-                var secondAudience = get(client, port, context + prior, separate);
-                assertEquals(200, secondAudience.statusCode());
-                assertTrue(secondAudience.body().contains("\"amount\":null"));
-                assertEquals(401, get(client, port, context + prior, credential).statusCode());
-                assertEquals(401, get(client, port, feature + prior, separate).statusCode());
-                assertEquals(400, get(client, port, feature + prior + "&horizon=1", credential).statusCode());
-                assertFalse(conflict.body().contains("rights-record"));
-                assertFalse(secondAudience.body().contains(separate));
+                check.run(client, port);
             }
         }
+    }
+
+    @Test
+    void bothOperationalAudiencesAssessEveryDistinctConstituentThroughDurableEvidence(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path temp) throws Exception {
+        var store = open();
+        var featureCredential = fixtureDigest();
+        var constituentCredential = fixtureDigest();
+        var featureDigest = hash(featureCredential);
+        var fixture = com.zerored.gmie.verification.OperationalCohortFixture.initialize(
+                store, OperationalQuotePostgresTest::admin, featureDigest, hash(constituentCredential));
+        UUID concurrentQuote = approvedRoute();
+        withHttps(store, Optional.of(fixture.plans()), temp, (client, port) -> {
+            var companyFindings = new java.util.HashSet<String>();
+            var sectorFindings = new java.util.HashSet<String>();
+            var featureTargets = new java.util.HashSet<String>();
+            for (var page : fixture.pages()) {
+                var constituent = intelligence(client, port, false, page.constituents(), fixture.decision(), constituentCredential);
+                var features = intelligence(client, port, true, page.features(), fixture.decision(), featureCredential);
+                constituent.rows().stream().filter(row -> row.family().equals("COMPANY_FINDING") && !row.evidence().isEmpty())
+                        .forEach(row -> companyFindings.add(row.fields().get("target")));
+                constituent.rows().stream().filter(row -> row.family().equals("SECTOR_FINDING") && !row.evidence().isEmpty())
+                        .forEach(row -> sectorFindings.add(row.fields().get("target")));
+                features.rows().stream().filter(row -> row.family().equals("COMPANY_REFERENCE"))
+                        .forEach(row -> featureTargets.add(row.subject()));
+                assertTrue(features.rows().stream().anyMatch(row -> row.family().equals("SURPRISE")
+                        && "0.3".equals(row.fields().get("value"))), () -> features.rows().toString());
+                assertTrue(features.rows().stream().anyMatch(row -> row.family().equals("GLOBAL_CONTEXT") && row.fields().containsKey("value")));
+                assertTrue(features.rows().stream().anyMatch(row -> row.family().equals("DOMESTIC_CONTEXT") && row.fields().containsKey("value")));
+            }
+            assertEquals(50, companyFindings.size(), () -> "Companies with independently qualified stories " + companyFindings);
+            assertEquals(companyFindings, featureTargets);
+            assertEquals(3, sectorFindings.size(), () -> "Sectors with separate stories " + sectorFindings);
+            var first = fixture.pages().getFirst();
+            var warm = intelligence(client, port, true, first.features(), fixture.decision(), featureCredential);
+            assertEquals(warm.assessmentId(), intelligence(client, port, true, first.features(), fixture.decision(), featureCredential).assessmentId());
+            assertEquals(401, get(client, port, intelligencePath(false, first.constituents(), fixture.decision()), featureCredential).statusCode());
+            try (var writer = worker(concurrentQuote, ignored -> Optional.of(FIXTURE_VALUE),
+                    (request, timeout, bound, bearer) -> quote(Instant.now().minusSeconds(1), "110"))) {
+                writer.start();
+                measureIntelligence(client, port, store, fixture, List.of(fixture.ordinary()), "ordinary",
+                        featureCredential, constituentCredential);
+                measureIntelligence(client, port, store, fixture, fixture.pages(), "cohort_pages",
+                        featureCredential, constituentCredential);
+                measureFullCohort(client, port, fixture, featureCredential, constituentCredential);
+            }
+            assertTrue(store.progress(concurrentQuote).isPresent());
+            long retries = store.snapshotRetries();
+            fixture.afterFeatures().set(() -> changeRights("""
+                    UPDATE evidence_permission SET revoked_at=clock_timestamp()
+                    WHERE stream_id IN (SELECT id FROM evidence_stream WHERE dataset LIKE 'verification-cpi-%')
+                    """));
+            var duringSourceRevocation = intelligence(client, port, true, first.features(), fixture.decision(), featureCredential);
+            assertTrue(store.snapshotRetries() > retries, "A relevant source change must invalidate the active snapshot");
+            assertFalse(duringSourceRevocation.rows().stream().anyMatch(row -> row.family().equals("SURPRISE")
+                    && row.fields().containsKey("value")), "Revoked evidence must not escape the active assessment");
+            fixture.afterFeatures().set(() -> changeRights(
+                    "UPDATE intelligence_permission SET revoked_at=clock_timestamp() WHERE digest='" + featureDigest + "'"));
+            assertEquals(401, get(client, port, intelligencePath(true, first.features(), fixture.decision()), featureCredential).statusCode());
+            assertEquals(200, get(client, port, intelligencePath(false, first.constituents(), fixture.decision()), constituentCredential).statusCode());
+        });
+    }
+
+    private static void changeRights(String statement) {
+        try {
+            admin(statement);
+        } catch (Exception unavailable) {
+            throw new IllegalStateException("Could not change isolated test rights", unavailable);
+        }
+    }
+
+    private static void measureIntelligence(java.net.http.HttpClient client, int port, OperationalRepository store,
+            com.zerored.gmie.verification.OperationalCohortFixture.Ready fixture,
+            List<com.zerored.gmie.verification.OperationalCohortFixture.Page> pages, String workload,
+            String features, String constituents) throws Exception {
+        int count = Integer.getInteger("gmie.operational.workload.requests", 24);
+        assertTrue(count >= 12 && count <= 128);
+        var stats = new java.util.ArrayList<Long>();
+        var failures = new AtomicInteger();
+        long retries = store.snapshotRetries();
+        long queries = store.snapshotQueries();
+        long attempts = store.snapshotAttempts();
+        long garbageCollection = gcMillis();
+        var cpu = (com.sun.management.OperatingSystemMXBean) java.lang.management.ManagementFactory.getOperatingSystemMXBean();
+        long startedCpu = cpu.getProcessCpuTime();
+        long start = System.nanoTime();
+        try (var threads = Executors.newFixedThreadPool(4)) {
+            var work = new java.util.ArrayList<java.util.concurrent.Future<Long>>();
+            for (int i = 0; i < count; i++) {
+                var page = pages.get((i / 2) % pages.size());
+                boolean feature = i % 2 == 0;
+                work.add(threads.submit(() -> {
+                    long task = System.nanoTime();
+                    var status = get(client, port, intelligencePath(feature, feature ? page.features() : page.constituents(),
+                            fixture.decision()), feature ? features : constituents).statusCode();
+                    if (status != 200) failures.incrementAndGet();
+                    return System.nanoTime() - task;
+                }));
+            }
+            for (var task : work) stats.add(task.get(60, TimeUnit.SECONDS));
+        }
+        stats.sort(Long::compareTo);
+        double elapsed = (System.nanoTime() - start) / 1e9;
+        System.out.printf(java.util.Locale.ROOT,
+                "GMIE operational workload=%s requests=%d workers=4 errors=%d snapshot_retries=%d evidence_queries=%d assessment_transactions=%d p50_ms=%.1f p95_ms=%.1f p99_ms=%.1f rps=%.2f cpu_ms=%.1f gc_ms=%d heap_bytes=%d%n",
+                workload, stats.size(), failures.get(), store.snapshotRetries() - retries, store.snapshotQueries() - queries,
+                store.snapshotAttempts() - attempts, percentile(stats, .50), percentile(stats, .95), percentile(stats, .99),
+                stats.size() / elapsed, (cpu.getProcessCpuTime() - startedCpu) / 1e6, gcMillis() - garbageCollection,
+                java.lang.management.ManagementFactory.getMemoryMXBean().getHeapMemoryUsage().getUsed());
+    }
+
+    private static long gcMillis() {
+        return java.lang.management.ManagementFactory.getGarbageCollectorMXBeans().stream()
+                .mapToLong(bean -> Math.max(0, bean.getCollectionTime())).sum();
+    }
+
+    private static void measureFullCohort(java.net.http.HttpClient client, int port,
+            com.zerored.gmie.verification.OperationalCohortFixture.Ready fixture, String features, String constituents) throws Exception {
+        long cohortStart = System.nanoTime();
+        int cohortFailures = 0;
+        for (var page : fixture.pages()) {
+            if (get(client, port, intelligencePath(true, page.features(), fixture.decision()), features).statusCode() != 200) cohortFailures++;
+            if (get(client, port, intelligencePath(false, page.constituents(), fixture.decision()), constituents).statusCode() != 200) cohortFailures++;
+        }
+        System.out.printf(java.util.Locale.ROOT, "GMIE operational full_cohort companies=50 audiences=2 pages=%d errors=%d wall_ms=%.1f%n",
+                fixture.pages().size() * 2, cohortFailures, (System.nanoTime() - cohortStart) / 1e6);
+    }
+
+    private static double percentile(List<Long> sorted, double p) {
+        return sorted.get((int)Math.ceil(sorted.size() * p) - 1) / 1e6;
+    }
+
+    private static String intelligencePath(boolean feature, UUID plan, Instant cut) {
+        return "/v1/operational/" + (feature ? "features" : "constituents") + "/intelligence?schema=gmie-intelligence-v1"
+                + "&plan=" + plan + "&horizon=1&attempt=operational-regression&decision=" + cut;
+    }
+
+    private static com.zerored.gmie.integration.IntelligenceWire.Frame intelligence(java.net.http.HttpClient client,
+            int port, boolean features, UUID plan, Instant cut, String credential) throws Exception {
+        var response = get(client, port, intelligencePath(features, plan, cut), credential);
+        assertEquals(200, response.statusCode(), response::body);
+        return com.zerored.gmie.integration.IntelligenceWire.decode(response.body().getBytes(StandardCharsets.UTF_8));
+    }
+
+    @Test
+    @EnabledIfSystemProperty(named = "gmie.broker.it", matches = "true")
+    void authenticatedMbdcBrokerDeliveryCommitsEvidenceAndPositionTogether() throws Exception {
+        com.zerored.gmie.integration.MbdcBrokerFixture.run(open(), OperationalQuotePostgresTest::admin);
+    }
+
+    @Test
+    void retainedRevisionHistoryPreservesOriginalKnowledgeAndPhysicalRevocation() throws Exception {
+        com.zerored.gmie.verification.OperationalHistoryFixture.run(open(), OperationalQuotePostgresTest::admin,
+                scope -> OperationalRepository.purgeNormalized(db("janitor"), marker, Environment.VERIFICATION, scope, 128));
+    }
+
+    @Test
+    void operationalDatabaseRestartRestoresRetainedEvidenceAndCheckpoint() throws Exception {
+        UUID route = approvedRoute();
+        var repository = open();
+        try (var running = worker(route, ignored -> Optional.of(FIXTURE_VALUE), (request, timeout, bound, bearer) ->
+                quote(Instant.now().minusSeconds(2), "107"))) {
+            assertEquals(OperationalQuoteWorker.Result.STORED, running.poll());
+        }
+        var cutoff = Instant.now();
+        var before = repository.asOf(route, cutoff).orElseThrow();
+        var progress = repository.progress(route).orElseThrow();
+        String container = System.getenv("GMIE_OPS_IT_CONTAINER");
+        String label = System.getenv("GMIE_OPS_IT_LABEL");
+        assertEquals(container, docker("ps", "-q", "--no-trunc", "--filter", "id=" + container, "--filter", "label=gmie.fixture=" + label));
+        long start = System.nanoTime();
+        docker("restart", "--time", "12", container);
+        var endpoint = docker("port", container, "5432/tcp");
+        assertTrue(endpoint.matches("127\\.0\\.0\\.1:[0-9]+"));
+        operationalPort = Integer.parseInt(endpoint.substring(endpoint.lastIndexOf(':') + 1));
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        OperationalRepository recovered = null;
+        do {
+            try {
+                recovered = open();
+            } catch (OperationalRepository.Unavailable unavailable) {
+                Thread.sleep(100);
+            }
+        } while (recovered == null && System.nanoTime() < deadline);
+        assertNotNull(recovered);
+        assertEquals(before, recovered.asOf(route, cutoff).orElseThrow());
+        assertEquals(progress, recovered.progress(route).orElseThrow());
+        System.out.printf(java.util.Locale.ROOT, "GMIE operational database_restart_ms=%.1f%n", (System.nanoTime() - start) / 1e6);
+    }
+
+    private static String docker(String... arguments) throws Exception {
+        var command = new java.util.ArrayList<String>();
+        command.add("docker");
+        command.addAll(List.of(arguments));
+        var process = new ProcessBuilder(command).redirectErrorStream(true).start();
+        assertTrue(process.waitFor(30, TimeUnit.SECONDS), "Docker fixture command timed out");
+        assertEquals(0, process.exitValue(), "Docker fixture command failed");
+        return new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip();
+    }
+
+    private record ReviewQuote(UUID route, String credential, Instant decision) { }
+
+    private static ReviewQuote reviewQuote(OperationalRepository store, Instant source, boolean closeSession) throws Exception {
+        UUID route = approvedRoute();
+        var lease = store.acquire(route, UUID.randomUUID(), LEASE).orElseThrow();
+        var dispatch = store.reserve(lease, GAP, WIRE).orElseThrow();
+        assertEquals(Admission.STORED, store.append(store.route(route).orElseThrow(), dispatch,
+                edition(source, "original", null, Observation.Change.ORIGINAL, "110")));
+        assertEquals(1, store.recoverVisibility(route, 16));
+        String credential = fixtureDigest();
+        admin("""
+                SET ROLE gmie_ops_rights;
+                INSERT INTO quote_disclosure VALUES('%1$s','SERVICE_3',clock_timestamp(),clock_timestamp()+interval '1 hour',NULL,true);
+                INSERT INTO recipient_credential VALUES('%2$s','%3$s','%1$s','SERVICE_3',
+                    clock_timestamp(),clock_timestamp()+interval '1 hour',NULL,true);
+                """.formatted(route, hash(credential), UUID.randomUUID()));
+        if (closeSession) admin("UPDATE route SET closes_at=clock_timestamp() WHERE id='" + route + "'");
+        return new ReviewQuote(route, credential, Instant.now());
+    }
+
+    private static tools.jackson.databind.JsonNode contextFrom(java.net.http.HttpClient client, int port, ReviewQuote review) throws Exception {
+        var entry = "/v1/operational/features/global-context?schema=gmie-operational-global-context-v1&horizon=1&route="
+                + review.route() + "&decision=" + review.decision();
+        var response = get(client, port, entry, review.credential());
+        assertEquals(200, response.statusCode());
+        return tools.jackson.databind.json.JsonMapper.builder().build().readTree(response.body()).path("context");
     }
 
     private static java.net.http.HttpResponse<String> get(java.net.http.HttpClient client, int port, String route, String credential)
@@ -421,10 +780,14 @@ class OperationalQuotePostgresTest {
     }
 
     private static ProviderAcquisition.WireResponse quote(Instant source, String value) {
+        return quote(source, value, KEY);
+    }
+
+    private static ProviderAcquisition.WireResponse quote(Instant source, String value, String instrument) {
         var body = """
                 {"status":"success","data":{"invented":{"instrument_token":"%s","last_price":%s,
                 "last_trade_time":"%d","timestamp":"%s"}}}
-                """.formatted(KEY, value, source.toEpochMilli(), source.plusMillis(100));
+                """.formatted(instrument, value, source.toEpochMilli(), source.plusMillis(100));
         return new ProviderAcquisition.WireResponse(200, "application/json", Optional.empty(), body.getBytes(StandardCharsets.UTF_8));
     }
 
@@ -441,17 +804,25 @@ class OperationalQuotePostgresTest {
     }
 
     private static UUID route(UUID account, String dataset) throws Exception {
+        return route(account, dataset, KEY);
+    }
+
+    private static UUID route(UUID account, String dataset, String instrument) throws Exception {
         var route = UUID.randomUUID();
         admin("""
                 INSERT INTO account_budget VALUES('%s',10,100,1000) ON CONFLICT DO NOTHING;
                 INSERT INTO route VALUES('%s','%s','%s','%s','invented-definition','invented-calendar',
                     clock_timestamp()-interval '5 minutes',clock_timestamp()+interval '1 hour',
                     'CASH_INDEX','INDEX_POINTS','invented-source-clock-witness',100);
-                """.formatted(account, route, account, dataset, KEY));
+                """.formatted(account, route, account, dataset, instrument));
         return route;
     }
 
     private static void approve(UUID route) throws Exception {
+        approve(route, true);
+    }
+
+    private static void approve(UUID route, boolean progressPermission) throws Exception {
         admin("""
                 SET ROLE gmie_ops_authorizer;
                 INSERT INTO owner_approval VALUES('%s','invented-owner-approval',clock_timestamp(),clock_timestamp(),
@@ -462,6 +833,10 @@ class OperationalQuotePostgresTest {
                     clock_timestamp()+interval '1 hour',NULL,true,true,true,true,true,600);
                 INSERT INTO credential VALUES('%s','edition-1',clock_timestamp(),clock_timestamp()+interval '1 hour',NULL);
                 """.formatted(route, route, route));
+        if (progressPermission) admin("""
+                SET ROLE gmie_ops_rights;
+                INSERT INTO checkpoint_permission VALUES('%s','%s',clock_timestamp(),clock_timestamp()+interval '1 hour',NULL,600);
+                """.formatted(route, UUID.randomUUID()));
     }
 
     private static OperationalRepository open() {
@@ -471,7 +846,7 @@ class OperationalQuotePostgresTest {
     private static PGSimpleDataSource db(String role) {
         var data = new PGSimpleDataSource();
         data.setServerNames(new String[]{"127.0.0.1"});
-        data.setPortNumbers(new int[]{Integer.parseInt(System.getenv("GMIE_OPS_IT_PORT"))});
+        data.setPortNumbers(new int[]{operationalPort});
         data.setDatabaseName("gmie_operational");
         data.setUser("gmie_ops_" + role);
         data.setPassword(System.getenv("GMIE_OPS_IT_" + role.toUpperCase(java.util.Locale.ROOT)));

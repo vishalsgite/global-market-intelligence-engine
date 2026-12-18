@@ -20,6 +20,8 @@ import com.zerored.gmie.source.SourceCatalog.Qualification;
 import com.zerored.gmie.source.SourceCatalog.Route;
 import com.zerored.gmie.storage.FixtureJournal;
 import com.zerored.gmie.storage.JournalRequest;
+import com.zerored.gmie.storage.OperationalEvidenceJournal;
+import com.zerored.gmie.storage.OperationalRepository;
 import com.zerored.gmie.temporal.TemporalEvidence;
 import com.zerored.gmie.temporal.TemporalEvidence.Field;
 import com.zerored.gmie.temporal.TemporalEvidence.Cut;
@@ -30,8 +32,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
-/** Only controlled fixture inputs and live reads of the isolated fixture journal can supply event evidence. */
-public abstract sealed class EventEvidence permits EventEvidence.Memory, EventEvidence.Journal {
+/** Typed evidence readers for the accepted interpretation engines. */
+public abstract sealed class EventEvidence permits EventEvidence.Memory, EventEvidence.Journal, EventEvidence.Operational {
     public enum Status {
         AVAILABLE, WITHDRAWAL, MISSING, UNAUTHORIZED, TEMPORAL, STALE, SUPERSEDED, OTHER_EDITION, UNRESOLVED, INCOMPATIBLE,
         IDENTITY_CONFLICT, EXPIRED
@@ -156,6 +158,7 @@ public abstract sealed class EventEvidence permits EventEvidence.Memory, EventEv
         return switch (this) {
             case Journal journal -> journal.coverageRead(historical, cut, intervalStart);
             case Memory memory -> memory.read(historical, cut, false);
+            case Operational ignored -> Read.blocked(Status.UNRESOLVED);
         };
     }
 
@@ -166,6 +169,7 @@ public abstract sealed class EventEvidence permits EventEvidence.Memory, EventEv
         }
         return switch (this) {
             case Journal journal -> journal.journal.newsReceiptAsOf(journal.policy, pointer.revision(), cut);
+            case Operational operational -> operational.receipt(pointer, cut);
             case Memory memory -> {
                 var read = memory.read(pointer, cut, true, true);
                 yield read.observation().map(fact -> DeliveryReceipt.from(fact, Optional.empty()))
@@ -179,6 +183,7 @@ public abstract sealed class EventEvidence permits EventEvidence.Memory, EventEv
         return switch (this) {
             case Journal journal -> journal.journal.newsReceiptHistoryRetained(journal.policy, cut, intervalStart);
             case Memory ignored -> true;
+            case Operational ignored -> false;
         };
     }
 
@@ -246,8 +251,13 @@ public abstract sealed class EventEvidence permits EventEvidence.Memory, EventEv
         /** Invented inputs only. Journal-derived facts must be resolved through Journal on every evaluation. */
         public Memory(Dataset dataset, Category category, Entitlement rights, Map<Role, Eligibility.RolePolicy> roles,
                 List<Observation> observations) {
+            this(dataset, category, rights, roles, observations, true);
+        }
+
+        private Memory(Dataset dataset, Category category, Entitlement rights, Map<Role, Eligibility.RolePolicy> roles,
+                       List<Observation> observations, boolean independentlyInvented) {
             super(dataset, category, rights);
-            if (!SourceCatalog.eventMemoryDataset(dataset.id()) || observations.size() > RevisionRules.MAX_HISTORY
+            if (independentlyInvented && !SourceCatalog.eventMemoryDataset(dataset.id()) || observations.size() > RevisionRules.MAX_HISTORY
                     || observations.stream().anyMatch(o ->
                     !o.claim().revision().scope().dataset().equals(dataset.id()))) {
                 throw new IllegalArgumentException("Invalid synthetic evidence history scope or size");
@@ -339,6 +349,64 @@ public abstract sealed class EventEvidence permits EventEvidence.Memory, EventEv
 
         private static java.time.Instant availability(Observation fact) {
             return fact.temporal().clocks().get(TemporalEvidence.Field.AVAILABILITY).bounds().orElseThrow().latest();
+        }
+    }
+
+    /** Use the same valuation and revision rules over independently admitted operational verification data. */
+    public static final class Operational extends EventEvidence {
+        private final OperationalEvidenceJournal journal;
+        private final OperationalEvidenceJournal.Stream stream;
+        private final Map<Role, Eligibility.RolePolicy> roles;
+
+        public Operational(OperationalEvidenceJournal journal, OperationalEvidenceJournal.Stream stream,
+                           Entitlement rights, Map<Role, Eligibility.RolePolicy> roles) {
+            super(stream.dataset(), stream.category(), rights);
+            if (journal.environment() != OperationalRepository.Environment.VERIFICATION) {
+                throw new IllegalArgumentException("This interpretation schema requires a verification installation");
+            }
+            this.journal = journal;
+            this.stream = stream;
+            this.roles = Map.copyOf(roles);
+            Eligibility.validatePolicies(this.roles);
+        }
+
+        @Override Read read(Pointer pointer, Cut cut) { return evaluate(pointer, cut, false); }
+
+        private Read evaluate(Pointer pointer, Cut cut, boolean receipt) {
+            if (!permitted(scope(Operation.RESEARCH), cut) || !permitted(scope(Operation.DERIVE), cut)
+                    || !permitted(scope(Operation.FINGERPRINT), cut)) return Read.blocked(Status.UNAUTHORIZED);
+            var ref = pointer.revision();
+            var rows = journal.history(stream, ref.logicalId(), cut);
+            if (rows.isEmpty()) return Read.blocked(Status.UNAUTHORIZED);
+            var selected = rows.stream().filter(row -> ref.revisionId().key().equals(row.revision())).findFirst();
+            if (selected.isEmpty()) return Read.blocked(Status.MISSING);
+            var target = selected.orElseThrow();
+            switch (target.disposition()) {
+                case LATER -> { return Read.blocked(Status.TEMPORAL, true); }
+                case EXPIRED -> { return Read.blocked(Status.EXPIRED); }
+                case CONFLICT -> { return Read.blocked(Status.IDENTITY_CONFLICT); }
+                case MISSING -> { return Read.blocked(Status.MISSING); }
+                case UNRESOLVED -> { return Read.blocked(Status.UNRESOLVED); }
+                case VISIBLE -> { }
+            }
+            if (rows.stream().anyMatch(entry -> entry.disposition() == OperationalEvidenceJournal.Disposition.CONFLICT
+                    || entry.disposition() == OperationalEvidenceJournal.Disposition.UNRESOLVED)) {
+                return Read.blocked(Status.UNRESOLVED);
+            }
+            var facts = rows.stream().flatMap(row -> row.observation().stream()).toList();
+            var verified = new Memory(dataset, category, rights, roles, facts, false).read(pointer, cut, true, receipt);
+            if (verified.observation().isEmpty()) return verified;
+            var grants = new ArrayList<>(verified.grants());
+            rows.stream().filter(row -> row.observation().isPresent()).flatMap(row -> row.expires().stream())
+                    .min(Instant::compareTo).ifPresent(expiry ->
+                        grants.add(new GrantWitness(Operation.DERIVE, category.name(), "operational-retention", 1, expiry)));
+            return new Read(verified.status(), verified.observation(), grants, verified.lineage(), false, target.visible());
+        }
+
+        private DeliveryReceipt.Lookup receipt(Pointer pointer, Cut cut) {
+            var read = evaluate(pointer, cut, true);
+            return read.observation().map(fact -> DeliveryReceipt.from(fact, read.journalVisibleAt()))
+                    .orElseGet(() -> new DeliveryReceipt.Lookup(Optional.empty(), read.knownLater()));
         }
     }
 

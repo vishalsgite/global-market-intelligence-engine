@@ -126,6 +126,17 @@ public final class IntelligenceWire {
         }
     }
 
+    /** Restrict a released frame to a separately checked outer recipient grant. */
+    public static Frame capExpiry(Frame view, Instant deadline) {
+        if (view.expires() == null || !deadline.isBefore(Instant.parse(view.expires()))) return view;
+        var generated = Instant.parse(view.generated());
+        boolean allowed = generated.isBefore(deadline);
+        return frame(view.audience(), view.recipient(), view.policy(), Instant.parse(view.decision()), view.horizon(),
+                Optional.ofNullable(view.comparison()).map(Instant::parse), view.scope(), view.attempt(), generated,
+                allowed ? Optional.of(deadline) : Optional.empty(), allowed ? view.state() : State.AUTHORIZATION_DENIED,
+                allowed ? view.rows() : List.of());
+    }
+
     public static byte[] encode(Frame frame) {
         var wire = JSON.writeValueAsBytes(frame);
         if (wire.length > MAX_BYTES) throw new IllegalArgumentException("Intelligence frame exceeds its bound");

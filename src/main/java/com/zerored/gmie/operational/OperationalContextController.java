@@ -1,13 +1,16 @@
 package com.zerored.gmie.operational;
 
 import com.zerored.gmie.config.GmieProperties;
+import com.zerored.gmie.evidence.Eligibility;
 import com.zerored.gmie.storage.OperationalRepository;
 import com.zerored.gmie.storage.OperationalRepository.Audience;
 import jakarta.servlet.http.HttpServletRequest;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
 import java.time.Instant;
+import java.util.Optional;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -33,11 +36,19 @@ final class OperationalContextController {
     private static final Set<String> PARAMETERS = Set.of("schema", "route", "decision", "horizon");
     private final OperationalRepository repository;
     private final GmieProperties properties;
+    private final Eligibility.RolePolicy freshness;
     private final Semaphore requests = new Semaphore(4);
 
-    OperationalContextController(OperationalRepository repository, GmieProperties properties) {
+    OperationalContextController(OperationalRepository repository, GmieProperties properties,
+                                 @org.springframework.beans.factory.annotation.Value("${gmie-operational.current-quote-age-seconds:60}") int seconds) {
         this.repository = repository;
         this.properties = properties;
+        this.freshness = quotePolicy(seconds);
+    }
+
+    static Eligibility.RolePolicy quotePolicy(int seconds) {
+        if (seconds < 1 || seconds > 3600) throw new IllegalArgumentException("Invalid current quote age policy");
+        return new Eligibility.RolePolicy(Duration.ZERO, Optional.of(Duration.ofSeconds(seconds)));
     }
 
     @GetMapping("/features/global-context")
@@ -71,7 +82,7 @@ final class OperationalContextController {
             var decision = Instant.parse(request.getParameter("decision"));
             int horizon = Integer.parseInt(request.getParameter("horizon"));
             if (!properties.forecastMinutes().contains(horizon) || decision.isAfter(Instant.now())) return error(400, "INVALID_REQUEST");
-            var quote = repository.recipientQuote(audience, digest(authorization.getFirst().substring(7)), route, decision);
+            var quote = repository.recipientCurrentQuote(audience, digest(authorization.getFirst().substring(7)), route, decision, freshness);
             if (quote.isEmpty()) return error(401, "AUTHORIZATION_DENIED");
             var permitted = quote.orElseThrow();
             var generated = Instant.now();
@@ -91,7 +102,7 @@ final class OperationalContextController {
         }
     }
 
-    private static String digest(String credential) {
+    static String digest(String credential) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(credential.getBytes(StandardCharsets.US_ASCII)));
         } catch (NoSuchAlgorithmException unavailable) {

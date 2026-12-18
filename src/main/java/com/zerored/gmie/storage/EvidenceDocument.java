@@ -27,8 +27,13 @@ final class EvidenceDocument {
         Observation.RevisionRef toRef() {
             var providerId = new SourceCatalog.ProviderId(SourceCatalog.Family.SYNTHETIC, provider);
             var id = new SourceCatalog.DatasetId(providerId, dataset);
-            return new Observation.RevisionRef(new ObservationIdentity.Scope(id, ObservationIdentity.Namespace.SYNTHETIC),
-                    subject, edition);
+            return toRef(new ObservationIdentity.Scope(id, ObservationIdentity.Namespace.SYNTHETIC));
+        }
+        Observation.RevisionRef toRef(ObservationIdentity.Scope scope) {
+            if (!scope.dataset().provider().name().equals(provider) || !scope.dataset().name().equals(dataset)) {
+                throw new IllegalArgumentException("Stored evidence differs from its registered stream");
+            }
+            return new Observation.RevisionRef(scope, subject, edition);
         }
     }
 
@@ -101,7 +106,14 @@ final class EvidenceDocument {
     }
 
     static Observation decode(String text) {
-        var row = JSON.readValue(text, JournalRow.class);
+        return decode(JSON.readValue(text, JournalRow.class), NativeRef::toRef);
+    }
+
+    static Observation decode(String text, ObservationIdentity.Scope scope) {
+        return decode(JSON.readValue(text, JournalRow.class), reference -> reference.toRef(scope));
+    }
+
+    private static Observation decode(JournalRow row, java.util.function.Function<NativeRef, Observation.RevisionRef> reference) {
         var clocks = new EnumMap<TemporalEvidence.Field, TemporalEvidence.Stamp>(TemporalEvidence.Field.class);
         row.clocks().forEach((field, stamp) -> clocks.put(field, stamp.toStamp()));
         Observation.Value value = row.value() == null || row.value().isNull() ? null : switch (row.category()) {
@@ -111,8 +123,8 @@ final class EvidenceDocument {
             case SCHEDULE -> JSON.treeToValue(row.value(), Observation.ScheduleReference.class);
             case DELAYED_REPORT -> JSON.treeToValue(row.value(), Observation.ReportValue.class);
         };
-        return new Observation(new Observation.Claim(row.revision().toRef(), row.change(),
-                Optional.ofNullable(row.predecessor()).map(NativeRef::toRef), row.reason()), row.category(),
+        return new Observation(new Observation.Claim(reference.apply(row.revision()), row.change(),
+                Optional.ofNullable(row.predecessor()).map(reference), row.reason()), row.category(),
                 row.role(), Optional.ofNullable(value), new TemporalEvidence(clocks,
                 Optional.ofNullable(row.valid()).map(Window::domain), Optional.ofNullable(row.effective()).map(Window::domain)),
                 Optional.of(row.source().domain()), new Observation.Quality(java.util.Set.copyOf(row.quality())), row.coverage());

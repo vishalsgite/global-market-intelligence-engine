@@ -20,7 +20,6 @@ import com.zerored.gmie.source.SourceCatalog.Route;
 import com.zerored.gmie.source.india.MospiCpiOfflineMapper;
 import com.zerored.gmie.source.india.OfflineEconomicRelease;
 import com.zerored.gmie.source.india.RbiMpcOfflineMapper;
-import com.zerored.gmie.storage.FixtureJournal;
 import com.zerored.gmie.storage.JournalRequest;
 import java.math.BigDecimal;
 import java.time.Duration;
@@ -40,19 +39,19 @@ final class VerificationEconomics {
     private static final OfflineEconomicRelease.Edition ORIGINAL = new OfflineEconomicRelease.Edition(
             "original", Observation.Change.ORIGINAL, Optional.empty());
 
-    private final FixtureJournal journal;
+    private final VerificationEvidence journal;
     private final LocalDate day;
     private final YearMonth month;
     private final Series cpi;
     private final Series rbi;
     private final Observation repo;
     private final JournalRequest.Policy surveyPolicy;
-    private final EventEvidence.Journal surveyReader;
+    private final EventEvidence surveyReader;
     private final EventEvidence.Pointer expected;
     private final Observation expectation;
     private volatile boolean cpiAdmitted;
 
-    VerificationEconomics(VerificationRights rights, FixtureJournal journal, Instant anchor, LocalDate day, String suffix) {
+    VerificationEconomics(VerificationRights rights, VerificationEvidence journal, Instant anchor, LocalDate day, String suffix) {
         this.journal = journal;
         this.day = day;
         month = YearMonth.from(day).minusMonths(1);
@@ -75,7 +74,7 @@ final class VerificationEconomics {
                 EventTaxonomy.Stage.ANNOUNCED, "policy-rate", "eligible-facility", Optional.empty(),
                 ReleaseSeries.Adjustment.NOT_APPLICABLE, ReleaseSeries.Frequency.DECISION);
         surveyPolicy = rights.journal(survey, Category.ECONOMIC);
-        surveyReader = new EventEvidence.Journal(journal, surveyPolicy);
+        surveyReader = journal.reader(surveyPolicy);
         expected = pointer(survey, SURVEY, "original");
         expectation = fact(survey, expected, Observation.Role.MACRO_BACKGROUND,
                 Optional.of(new Observation.EconomicValue(SURVEY, month.atDay(1), new BigDecimal("4.1"), PERCENT)),
@@ -84,9 +83,10 @@ final class VerificationEconomics {
     }
 
     void initialize() {
-        VerificationNews.admit(journal, surveyPolicy, expectation);
-        VerificationNews.admit(journal, rbi.policy(), repo);
-        journal.recoverVisibility(surveyPolicy);
+        journal.admit(surveyPolicy, expectation);
+        journal.admit(rbi.policy(), repo);
+        journal.witness(surveyPolicy);
+        journal.witness(rbi.policy());
     }
 
     void advance(Instant now) {
@@ -96,7 +96,8 @@ final class VerificationEconomics {
         // The retained estimate witness makes the synthetic release strictly later and stable on restart.
         var published = evidence.journalVisibleAt().orElseThrow().plusSeconds(1);
         if (!published.plusMillis(200).isBefore(now)) return;
-        VerificationNews.admit(journal, cpi.policy(), cpi(cpi.policy().dataset(), published));
+        journal.admit(cpi.policy(), cpi(cpi.policy().dataset(), published));
+        journal.witness(cpi.policy());
         cpiAdmitted = true;
     }
 
@@ -105,7 +106,7 @@ final class VerificationEconomics {
     Series rbi() { return rbi; }
 
     List<EventEvidence> readers() {
-        return List.of(new EventEvidence.Journal(journal, cpi.policy()), new EventEvidence.Journal(journal, rbi.policy()));
+        return List.of(journal.reader(cpi.policy()), journal.reader(rbi.policy()));
     }
 
     List<Dataset> datasets() {

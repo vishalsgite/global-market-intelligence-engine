@@ -15,7 +15,9 @@ import com.zerored.gmie.policy.Entitlement.Operation;
 import com.zerored.gmie.research.HistoricalReconstruction;
 import com.zerored.gmie.source.SourceCatalog.*;
 import com.zerored.gmie.source.SourceCatalog;
+import com.zerored.gmie.source.global.GlobalMarketClocks;
 import com.zerored.gmie.source.global.GlobalMarketOfflineMapper;
+import com.zerored.gmie.news.NewsPlanning.Target;
 import com.zerored.gmie.source.global.GlobalSession;
 import com.zerored.gmie.storage.*;
 import com.zerored.gmie.temporal.TemporalEvidence;
@@ -31,7 +33,8 @@ final class VerificationScenario {
     static final String FEATURE_RECIPIENT = "verification-feature";
     static final String CONSTITUENT_RECIPIENT = "verification-constituent";
     private static final String GLOBAL_KEY = "GLOBAL_INDEX|Invented Verification";
-    private final FixtureJournal journal;
+    private final Optional<FixtureJournal> journal;
+    private final VerificationEvidence evidence;
     private final List<Seed> seeds = new ArrayList<>();
     private final VerificationRights rights;
     private final VerificationSettings settings;
@@ -43,9 +46,20 @@ final class VerificationScenario {
     final VerificationNews news;
     final VerificationEconomics economics;
     final IntelligenceExchange exchange;
+    private final java.util.function.Function<List<Target>, IntelligenceExchange> exchanges;
 
     VerificationScenario(GmieProperties properties, VerificationSettings settings, Clock clock, FixtureJournal journal) {
+        this(properties, settings, clock, Optional.of(journal), VerificationEvidence.fixture(journal), false);
+    }
+
+    VerificationScenario(GmieProperties properties, VerificationSettings settings, Clock clock, VerificationEvidence evidence) {
+        this(properties, settings, clock, Optional.empty(), evidence, true);
+    }
+
+    private VerificationScenario(GmieProperties properties, VerificationSettings settings, Clock clock,
+                                 Optional<FixtureJournal> journal, VerificationEvidence evidence, boolean fullCohort) {
         this.journal = journal;
+        this.evidence = evidence;
         this.settings = settings;
         this.anchor = settings.anchor().truncatedTo(ChronoUnit.MILLIS);
         rights = new VerificationRights(clock, anchor);
@@ -71,6 +85,17 @@ final class VerificationScenario {
         var extRecipe = new ContextModel.Recipe("verification-quote", Observation.Role.CURRENT_MARKET,
                 new ContextModel.Market(stored, "foreign", ContextModel.MarketOrigin.EXTERNAL),
                 List.of(pointer(market, stored.subject(), "first")), Optional.empty());
+        if (fullCohort) {
+            var observed = stamp(anchor);
+            var mapped = map.map(new GlobalMarketOfflineMapper.Sample(market.id(), GlobalMarketOfflineMapper.SCHEMA,
+                    external.id(), external.basis(), external.unit(), external.currency(), GlobalMarketOfflineMapper.Category.QUOTE,
+                    GlobalMarketOfflineMapper.Use.CURRENT, "quote-" + anchor.toEpochMilli(),
+                    new GlobalMarketOfflineMapper.Edition("first", Observation.Change.ORIGINAL, Optional.empty()),
+                    Optional.of(new BigDecimal("123.4")), Observation.Coverage.OBSERVED, foreign.id(), foreign.sessionDate(),
+                    Optional.empty(), Optional.empty(), new GlobalMarketClocks(Optional.of(observed), Optional.empty(),
+                            Optional.empty(), Optional.of(observed), observed, observed, observed)));
+            seeds.add(new Seed(quotePolicy, mapped.normalized().orElseThrow().observation()));
+        }
         var checkpoint = new JournalRequest.Checkpoint("verification-quote", UUID.nameUUIDFromBytes(suffix.getBytes(StandardCharsets.UTF_8)),
                 0, new JournalRequest.Poll(anchor.minusSeconds(1)));
         lane = new OperationalIngestion.MarketLane(quotePolicy, new IngestionMarket(map, List.of(new FixtureQuoteNormalization.Binding(
@@ -127,7 +152,7 @@ final class VerificationScenario {
                 Optional.empty(), series.unit());
         var event = new EventModel.Definition(coordinates, EventTaxonomy.Field.GDP, "production", EventTaxonomy.Stage.CONFIRMED,
                 Optional.of(measure), Optional.empty(), EventModel.Scope.INDIA_WIDE, Optional.empty(), List.of());
-        economics = new VerificationEconomics(rights, journal, anchor, india.sessionDate(), suffix);
+        economics = new VerificationEconomics(rights, evidence, anchor, india.sessionDate(), suffix);
         var cpi = economics.cpi();
         var rbi = economics.rbi();
         var publications = dataset("verification-structured-documents-" + suffix, Category.PUBLICATION, Capability.PUBLICATION,
@@ -152,26 +177,37 @@ final class VerificationScenario {
             eventInputs.add(document.pointer());
         }
         var eventReaders = new ArrayList<EventEvidence>(economics.readers());
-        eventReaders.add(new EventEvidence.Journal(journal, economy));
-        eventReaders.add(new EventEvidence.Journal(journal, publicationPolicy));
+        eventReaders.add(evidence.reader(economy));
+        eventReaders.add(evidence.reader(publicationPolicy));
         var events = new EventEngine(properties, new EventModel.Policy("verification-events-v2", 16,
                 definitions, Map.of(), eventAuthorities, Set.of(), List.of(), List.of()), eventReaders);
         var surprise = new SurpriseEngine(events, economics.surprisePolicy(), economics.expectationReaders());
         var context = new MarketContextEngine(properties, new ContextModel.Policy("verification-context", "domestic",
                 List.of(indianCalendar, externalCalendar), List.of(extRecipe, niftyRecipe, qfaeRecipe), quotePolicy.temporalPolicies(),
                 Optional.of(new DomesticAuthority.Registry(calendars.id(), List.of(authority)))),
-                List.of(new EventEvidence.Journal(journal, quotePolicy), new EventEvidence.Journal(journal, domesticPolicy),
-                        new EventEvidence.Journal(journal, calendarPolicy), new EventEvidence.Journal(journal, qfaePolicy)), Optional.of(surprise));
-        news = new VerificationNews(properties, rights, journal, anchor);
-        var selection = new HistoricalReconstruction.ConsumerSelection(VerificationNews.POLICY,
-                VerificationNews.TARGETS.stream().map(target -> new ConsumerContract.Selection(target, Optional.empty())).toList(), false);
-        var history = new HistoricalReconstruction(properties,
-                new HistoricalReconstruction.Policy("verification-history-v2", 16, eventInputs,
-                        Optional.of(cpi.key()), Optional.of(selection)), events, context, Optional.of(news.exchange()));
-        var intelligence = new OperationalIntelligence(clock, events, context, Optional.of(surprise), Optional.of(news.exchange()), history);
+                List.of(evidence.reader(quotePolicy), evidence.reader(domesticPolicy),
+                        evidence.reader(calendarPolicy), evidence.reader(qfaePolicy)), Optional.of(surprise));
+        news = new VerificationNews(properties, rights, evidence, anchor, fullCohort);
         var sources = new ArrayList<>(List.of(market, domestic, calendars, macro, analytics, news.dataset(), publications));
         sources.addAll(economics.datasets());
-        var scope = Set.of(VerificationNews.COMPANY.key(), VerificationNews.SECTOR.key());
+        exchanges = targets -> exchange(properties, clock, targets, eventInputs, cpi, events, context, surprise, sources);
+        exchange = exchanges.apply(VerificationNews.TARGETS);
+    }
+
+    IntelligenceExchange exchange(List<Target> targets) { return exchanges.apply(List.copyOf(targets)); }
+
+    private IntelligenceExchange exchange(GmieProperties properties, Clock clock, List<Target> targets,
+            List<EventEvidence.Pointer> eventInputs, VerificationEconomics.Series cpi, EventEngine events,
+            MarketContextEngine context, SurpriseEngine surprise, List<Dataset> sources) {
+        var selection = new HistoricalReconstruction.ConsumerSelection(VerificationNews.POLICY,
+                targets.stream().map(target -> new ConsumerContract.Selection(target, Optional.empty())).toList(), false);
+        var newsExchange = news.exchange(targets);
+        var history = new HistoricalReconstruction(properties,
+                new HistoricalReconstruction.Policy("verification-history-v2", 16, eventInputs,
+                        Optional.of(cpi.key()), Optional.of(selection)), events, context, Optional.of(newsExchange));
+        var intelligence = new OperationalIntelligence(clock, events, context, Optional.of(surprise), Optional.of(newsExchange), history);
+        var scope = targets.stream().map(com.zerored.gmie.news.NewsPlanning.Target::key)
+                .collect(java.util.stream.Collectors.toUnmodifiableSet());
         var recipients = List.of(new IntelligenceExchange.Recipient(FEATURE_RECIPIENT, IntelligenceWire.Audience.SERVICE_3, news.dataset(), scope),
                 new IntelligenceExchange.Recipient(CONSTITUENT_RECIPIENT, IntelligenceWire.Audience.CONSTITUENT_ENGINE, news.dataset(), scope));
         var grants = new ArrayList<Entitlement.Grant>();
@@ -185,8 +221,8 @@ final class VerificationScenario {
                 }
             }
         }
-        exchange = new IntelligenceExchange("verification-http-v1", clock, recipients, sources, rights.rights(grants),
-                intelligence, Optional.of(news.exchange()));
+        return new IntelligenceExchange("verification-http-v1", clock, recipients, sources, rights.rights(grants),
+                intelligence, Optional.of(newsExchange));
     }
 
     private StructuredDocument document(JournalRequest.Policy policy, String issuer, String jurisdiction, String id,
@@ -224,13 +260,14 @@ final class VerificationScenario {
     }
 
     void initialize() {
-        for (var seed : seeds) VerificationNews.admit(journal, seed.policy(), seed.fact());
+        for (var seed : seeds) evidence.admit(seed.policy(), seed.fact());
+        seeds.stream().map(Seed::policy).distinct().forEach(evidence::witness);
         news.initialize();
         economics.initialize();
-        journal.recoverVisibility(quotePolicy);
+        evidence.witness(quotePolicy);
     }
 
-    <T> T readSnapshot(java.util.function.Supplier<T> work) { return journal.withReadSnapshot(work); }
+    <T> T readSnapshot(java.util.function.Supplier<T> work) { return evidence.snapshot(work); }
 
     ProviderAcquisition.Plan quotePlan() { return quotePlan; }
     Dataset providerNews() { return providerNews; }
@@ -278,7 +315,7 @@ final class VerificationScenario {
                 return new ProviderAcquisition.WireResponse(200, "application/json", Optional.empty(), payload.getBytes(StandardCharsets.UTF_8));
             });
         }, metrics);
-        return new OperationalIngestion(runtime, journal, Map.of(quotePlan.request().product(), lane), List.of(), Optional.of(metrics));
+        return new OperationalIngestion(runtime, journal.orElseThrow(), Map.of(quotePlan.request().product(), lane), List.of(), Optional.of(metrics));
     }
 
     OperationalIntelligence.Request policyRate(String attempt, Instant at, EventModel.Horizon horizon, Optional<Instant> comparison) {

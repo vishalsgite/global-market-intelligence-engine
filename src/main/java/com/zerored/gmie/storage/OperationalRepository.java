@@ -3,6 +3,9 @@ package com.zerored.gmie.storage;
 import static com.zerored.gmie.source.SourceCatalog.identifier;
 
 import com.zerored.gmie.evidence.ObservationIdentity;
+import com.zerored.gmie.evidence.Eligibility;
+import com.zerored.gmie.evidence.MarketContext;
+import com.zerored.gmie.temporal.TemporalEvidence;
 import com.zerored.gmie.evidence.Observation;
 import com.zerored.gmie.source.SourceCatalog;
 import java.math.BigDecimal;
@@ -14,7 +17,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
+import java.util.function.Supplier;
 import java.util.Optional;
 import java.util.UUID;
 import javax.sql.DataSource;
@@ -31,7 +37,8 @@ public final class OperationalRepository {
 
     public enum Environment { VERIFICATION, PRODUCTION }
     public enum Audience { SERVICE_3, CONSTITUENT_ENGINE }
-    public enum Disclosure { QUALIFIED, CORRECTED, WITHDRAWN, CONFLICTING, UNAVAILABLE }
+    public enum Disclosure { QUALIFIED, CORRECTED, WITHDRAWN, CONFLICTING, UNAVAILABLE, STALE, SESSION_CLOSED }
+    public enum ReservationState { RESERVED, ACCOUNT_LIMIT, DATASET_LIMIT, ROUTE_LIMIT, DENIED }
     public enum Admission { STORED, DUPLICATE, CONFLICT, REPLAY, FENCED, DENIED, INCOMPATIBLE }
 
     public record Route(UUID id, String dataset, String instrument) {
@@ -42,6 +49,10 @@ public final class OperationalRepository {
         }
         @Override public String toString() { return "Operational quote route"; }
     }
+
+    public record AccountRoute(Route route, UUID account, TemporalEvidence.Window session) { }
+
+    public record Reservation(ReservationState state, Optional<Dispatch> dispatch) { }
 
     public record Lease(UUID route, UUID owner, long fence) {
         public Lease {
@@ -92,7 +103,12 @@ public final class OperationalRepository {
     /** Unreleased, withheld and withdrawn values are represented by a null amount. */
     public record ReleasedQuote(UUID recipient, Disclosure state, String logicalId, String revisionId, String predecessor,
                                 String edition, BigDecimal amount, String unit, String basis, Instant source, Instant generated,
-                                Instant received, Instant committed, Instant visible, Instant expires) { }
+                                Instant received, Instant committed, Instant visible, Instant expires) {
+        private ReleasedQuote withheld(Disclosure disposition) {
+            return new ReleasedQuote(recipient, disposition, logicalId, revisionId, predecessor, edition, null,
+                    unit, basis, source, generated, received, committed, visible, expires);
+        }
+    }
 
     public static final class Unavailable extends RuntimeException {
         Unavailable(String boundary, String sqlState) {
@@ -103,6 +119,10 @@ public final class OperationalRepository {
     private final DataSource runtime;
     private final UUID installation;
     private final Environment environment;
+    private final ThreadLocal<ReadWindow> readWindow = new ThreadLocal<>();
+    private final java.util.concurrent.atomic.AtomicLong snapshotRetries = new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong snapshotQueries = new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong snapshotAttempts = new java.util.concurrent.atomic.AtomicLong();
 
     private OperationalRepository(DataSource runtime, UUID installation, Environment environment) {
         this.runtime = Objects.requireNonNull(runtime);
@@ -144,10 +164,18 @@ public final class OperationalRepository {
     public Environment environment() { return environment; }
 
     public static int purge(DataSource janitor, UUID installation, Environment environment, UUID route, int batch) {
+        return purge(janitor, installation, environment, route, batch, "SELECT gmie_operational.purge(?,?)");
+    }
+
+    public static int purgeNormalized(DataSource janitor, UUID installation, Environment environment, UUID stream, int batch) {
+        return purge(janitor, installation, environment, stream, batch, "SELECT gmie_operational.purge_normalized(?,?)");
+    }
+
+    private static int purge(DataSource janitor, UUID installation, Environment environment, UUID scope, int batch, String sql) {
         try (var connection = janitor.getConnection()) {
             verify(connection, installation, environment, JANITOR);
-            try (var statement = connection.prepareStatement("SELECT gmie_operational.purge(?,?)")) {
-                statement.setObject(1, route);
+            try (var statement = connection.prepareStatement(sql)) {
+                statement.setObject(1, scope);
                 statement.setInt(2, batch);
                 statement.setQueryTimeout(5);
                 try (var row = statement.executeQuery()) {
@@ -165,6 +193,12 @@ public final class OperationalRepository {
                 row -> new Route(row.getObject(1, UUID.class), row.getString(2), row.getString(3)), route);
     }
 
+    public Optional<AccountRoute> accountRoute(UUID route) {
+        return query("SELECT id,account_id,dataset,instrument,opens_at,closes_at FROM gmie_operational.acquisition_now WHERE id=?",
+                row -> new AccountRoute(new Route(row.getObject(1, UUID.class), row.getString("dataset"), row.getString("instrument")),
+                        row.getObject("account_id", UUID.class), window(row)), route);
+    }
+
     public Optional<Lease> acquire(UUID route, UUID owner, Duration duration) {
         return query("SELECT gmie_operational.acquire(?,?,?)", row -> row.getObject(1, Long.class),
                 route, owner, Math.toIntExact(duration.toSeconds()))
@@ -172,10 +206,17 @@ public final class OperationalRepository {
     }
 
     public Optional<Dispatch> reserve(Lease lease, Duration gap, Duration wireTime) {
+        return reserveQuote(lease, gap, wireTime).dispatch();
+    }
+
+    public Reservation reserveQuote(Lease lease, Duration gap, Duration wireTime) {
         var attempt = UUID.randomUUID();
-        return query("SELECT gmie_operational.reserve(?,?,?,?,?,?)", row -> row.getString(1),
-                lease.route(), lease.owner(), lease.fence(), attempt, Math.toIntExact(gap.toMillis()), Math.toIntExact(wireTime.toMillis()))
-                .map(credential -> new Dispatch(lease, attempt, credential));
+        return query("SELECT gmie_operational.reserve_quote(?,?,?,?,?,?)", row -> {
+            var data = (String[]) row.getArray(1).getArray();
+            return new Reservation(ReservationState.valueOf(data[0]),
+                    data.length == 2 ? Optional.of(new Dispatch(lease, attempt, data[1])) : Optional.empty());
+        }, lease.route(), lease.owner(), lease.fence(), attempt, Math.toIntExact(gap.toMillis()), Math.toIntExact(wireTime.toMillis()))
+                .orElseThrow(() -> new Unavailable("reservation disposition", null));
     }
 
     public boolean dispatchAllowed(Dispatch dispatch) {
@@ -220,6 +261,14 @@ public final class OperationalRepository {
                         row.getString("clock_authority")), route, sqlTime(cutoff));
     }
 
+    public record IntelligenceGrant(String recipient, Instant expires) { }
+
+    public Optional<IntelligenceGrant> intelligenceAccess(UUID plan, String audience, String digest) {
+        if (digest == null || !digest.matches("[0-9a-f]{64}")) return Optional.empty();
+        return query("SELECT * FROM gmie_operational.intelligence_access(?,?,?)",
+                row -> new IntelligenceGrant(row.getString("recipient"), time(row, "expires")), plan, audience, digest);
+    }
+
     public Optional<Progress> progress(UUID route) {
         return query("SELECT * FROM gmie_operational.progress(?)", row ->
                 new Progress(time(row, "watermark"), row.getLong("edition_count"), time(row, "advanced_at")), route);
@@ -227,33 +276,185 @@ public final class OperationalRepository {
 
     public Optional<ReleasedQuote> recipientQuote(Audience audience, String digest, UUID route, Instant cutoff) {
         if (digest == null || !digest.matches("[0-9a-f]{64}")) return Optional.empty();
-        return query("SELECT * FROM gmie_operational.recipient_quote(?,?,?,?)", row ->
-                new ReleasedQuote(row.getObject("recipient", UUID.class), Disclosure.valueOf(row.getString("state")),
+        return query("SELECT * FROM gmie_operational.recipient_quote(?,?,?,?)",
+                OperationalRepository::releasedQuote, audience.name(), digest, route, sqlTime(cutoff));
+    }
+
+    public Optional<ReleasedQuote> recipientCurrentQuote(Audience audience, String digest, UUID route, Instant cutoff,
+                                                          Eligibility.RolePolicy policy) {
+        if (digest == null || !digest.matches("[0-9a-f]{64}")) return Optional.empty();
+        return query("SELECT * FROM gmie_operational.recipient_quote_window(?,?,?,?)", row -> {
+            var released = releasedQuote(row);
+            if (released.state() != Disclosure.QUALIFIED && released.state() != Disclosure.CORRECTED) return released;
+            return switch (current(window(row), released.source(), cutoff, policy)) {
+                case QUALIFIED -> released;
+                case STALE -> released.withheld(Disclosure.STALE);
+                case SESSION_CLOSED -> released.withheld(Disclosure.SESSION_CLOSED);
+                case TEMPORAL -> released.withheld(Disclosure.UNAVAILABLE);
+            };
+        }, audience.name(), digest, route, sqlTime(cutoff));
+    }
+
+    public static MarketContext.Current current(TemporalEvidence.Window window, Instant source, Instant decision,
+                                                Eligibility.RolePolicy policy) {
+        return MarketContext.current(window, source, new TemporalEvidence.Cut(decision, decision, TemporalEvidence.Mode.LIVE,
+                TemporalEvidence.Use.KNOWN_CONTEXT, Optional.empty()), policy);
+    }
+
+    private static TemporalEvidence.Window window(ResultSet row) throws SQLException {
+        return new TemporalEvidence.Window(time(row, "opens_at"), time(row, "closes_at"));
+    }
+
+    private static ReleasedQuote releasedQuote(ResultSet row) throws SQLException {
+        return new ReleasedQuote(row.getObject("recipient", UUID.class), Disclosure.valueOf(row.getString("state")),
                         row.getString("logical_id"), row.getString("revision_id"), row.getString("predecessor"), row.getString("edition"),
                         row.getBigDecimal("amount"), row.getString("unit"), row.getString("basis"),
                         optionalTime(row, "source_at"), optionalTime(row, "generated_at"), optionalTime(row, "received_at"),
-                        optionalTime(row, "committed_at"), optionalTime(row, "visible_at"), optionalTime(row, "expires_at")),
-                audience.name(), digest, route, sqlTime(cutoff));
+                        optionalTime(row, "committed_at"), optionalTime(row, "visible_at"), optionalTime(row, "expires_at"));
     }
 
-    private static Instant optionalTime(ResultSet row, String column) throws SQLException {
+    static Instant optionalTime(ResultSet row, String column) throws SQLException {
         var value = row.getObject(column, OffsetDateTime.class);
         return value == null ? null : value.toInstant();
     }
 
-    private <T> Optional<T> query(String sql, Read<T> read, Object... arguments) {
+    <T> Optional<T> query(String sql, Read<T> read, Object... arguments) {
+        return queryMany(sql, read, arguments).stream().findFirst();
+    }
+
+    <T> List<T> queryMany(String sql, Read<T> read, Object... arguments) {
+        var active = readWindow.get();
+        if (active != null) {
+            active.untracked = true;
+            try {
+                snapshotQueries.incrementAndGet();
+                return execute(active.connection, sql, read, arguments);
+            } catch (SQLException failure) {
+                throw new Unavailable("snapshot", failure.getSQLState());
+            }
+        }
         try (var connection = runtime.getConnection()) {
             verify(connection, installation, environment, RUNTIME);
-            try (var statement = connection.prepareStatement(sql)) {
-                statement.setQueryTimeout(5);
-                for (int i = 0; i < arguments.length; i++) statement.setObject(i + 1, arguments[i]);
-                try (var rows = statement.executeQuery()) {
-                    return rows.next() ? Optional.ofNullable(read.get(rows)) : Optional.empty();
-                }
-            }
+            return execute(connection, sql, read, arguments);
         } catch (SQLException failure) {
             throw new Unavailable("transaction", failure.getSQLState());
         }
+    }
+
+    <T> List<T> normalizedRead(UUID stream, String sql, Read<T> read, Object... arguments) {
+        var window = readWindow.get();
+        if (window == null) return queryMany(sql, read, arguments);
+        try {
+            if (!window.generations.containsKey(stream) && window.generations.size() >= 512) {
+                throw new Unavailable("snapshot scope bound", null);
+            }
+            snapshotQueries.incrementAndGet();
+            return execute(window.connection, sql, row -> {
+                window.generations.putIfAbsent(stream, row.getLong("generation"));
+                return read.get(row);
+            }, arguments);
+        } catch (SQLException failure) {
+            throw new Unavailable("normalized snapshot", failure.getSQLState());
+        }
+    }
+
+    private List<Long> normalizedVersions(Connection connection, List<UUID> streams) throws SQLException {
+        if (streams.isEmpty()) return List.of();
+        var ids = connection.createArrayOf("uuid", streams.toArray());
+        try {
+            snapshotQueries.incrementAndGet();
+            var generations = execute(connection, "SELECT * FROM gmie_operational.normalized_read_versions(?)",
+                    row -> row.getLong(1), new Object[]{ids});
+            if (generations.size() != streams.size()) throw new Unavailable("snapshot scope", null);
+            return generations;
+        } finally {
+            ids.free();
+        }
+    }
+
+    private static <T> List<T> execute(Connection connection, String sql, Read<T> read, Object[] arguments) throws SQLException {
+        try (var statement = connection.prepareStatement(sql)) {
+            statement.setQueryTimeout(5);
+            for (int i = 0; i < arguments.length; i++) statement.setObject(i + 1, arguments[i]);
+            try (var rows = statement.executeQuery()) {
+                var results = new ArrayList<T>();
+                while (rows.next()) {
+                    var value = read.get(rows);
+                    if (value != null) results.add(value);
+                }
+                return List.copyOf(results);
+            }
+        }
+    }
+
+    /** Bounded assessment transaction with a fresh visibility and expiry check before delivery. */
+    public <T> T readSnapshot(Supplier<T> read) {
+        if (readWindow.get() != null) return read.get();
+        for (int attempt = 0; attempt < 3; attempt++) {
+            try (var connection = runtime.getConnection()) {
+                connection.setReadOnly(true);
+                connection.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+                connection.setAutoCommit(false);
+                verify(connection, installation, environment, RUNTIME);
+                snapshotAttempts.incrementAndGet();
+                var version = readVersion(connection);
+                var window = new ReadWindow(connection);
+                readWindow.set(window);
+                T outcome;
+                try {
+                    outcome = read.get();
+                } finally {
+                    readWindow.remove();
+                }
+                connection.commit();
+                var current = readVersion(connection);
+                var streams = List.copyOf(window.generations.keySet());
+                boolean unchanged = window.untracked ? version.snapshot().equals(current.snapshot())
+                        : List.copyOf(window.generations.values()).equals(normalizedVersions(connection, streams));
+                connection.rollback();
+                if (unchanged && current.time().isBefore(window.expires)) return outcome;
+                snapshotRetries.incrementAndGet();
+            } catch (SQLException failure) {
+                throw new Unavailable("snapshot revalidation", failure.getSQLState());
+            }
+        }
+        throw new Unavailable("snapshot changed during projection", null);
+    }
+
+    public long snapshotRetries() { return snapshotRetries.get(); }
+    public long snapshotQueries() { return snapshotQueries.get(); }
+    public long snapshotAttempts() { return snapshotAttempts.get(); }
+
+    @SuppressWarnings("unchecked")
+    <T> T memoizedRead(Object key, Supplier<T> read) {
+        var active = readWindow.get();
+        if (active == null || active.results.size() >= 512) return read.get();
+        return (T) active.results.computeIfAbsent(key, unused -> read.get());
+    }
+
+    void boundReadUntil(Instant at) {
+        var active = readWindow.get();
+        if (active != null && at.isBefore(active.expires)) active.expires = at;
+    }
+
+    private record Version(String snapshot, Instant time) { }
+    private static Version readVersion(Connection connection) throws SQLException {
+        try (var statement = connection.prepareStatement("SELECT pg_current_snapshot()::text,clock_timestamp()")) {
+            statement.setQueryTimeout(3);
+            try (var row = statement.executeQuery()) {
+                if (!row.next()) throw new Unavailable("snapshot clock", null);
+                return new Version(row.getString(1), row.getObject(2, OffsetDateTime.class).toInstant());
+            }
+        }
+    }
+
+    private static final class ReadWindow {
+        private final Connection connection;
+        private final java.util.Map<Object, Object> results = new java.util.HashMap<>();
+        private final java.util.Map<UUID, Long> generations = new java.util.LinkedHashMap<>();
+        private boolean untracked;
+        private Instant expires = Instant.MAX;
+        private ReadWindow(Connection connection) { this.connection = connection; }
     }
 
     private static void verify(Connection connection, UUID installation, Environment environment, String role) throws SQLException {
@@ -276,9 +477,9 @@ public final class OperationalRepository {
         }
     }
 
-    private static OffsetDateTime sqlTime(Instant value) { return value.atOffset(ZoneOffset.UTC); }
+    static OffsetDateTime sqlTime(Instant value) { return value.atOffset(ZoneOffset.UTC); }
     private static Instant time(ResultSet row, String column) throws SQLException {
         return row.getObject(column, OffsetDateTime.class).toInstant();
     }
-    @FunctionalInterface private interface Read<T> { T get(ResultSet row) throws SQLException; }
+    @FunctionalInterface interface Read<T> { T get(ResultSet row) throws SQLException; }
 }

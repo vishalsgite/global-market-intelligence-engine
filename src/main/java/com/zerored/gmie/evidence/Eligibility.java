@@ -34,6 +34,10 @@ public final class Eligibility {
                 throw new IllegalArgumentException("Invalid temporal or freshness policy");
             }
         }
+
+        public boolean stale(Duration age) {
+            return maximumObservationAge.filter(limit -> age.compareTo(limit) > 0).isPresent();
+        }
     }
 
     /** Authorized references only, ordered from the original edition to the evaluated head. */
@@ -146,7 +150,7 @@ public final class Eligibility {
                 return new Decision(Reason.TEMPORAL, grant, Optional.of(observedTime), Optional.empty());
             }
             var age = Duration.between(observed.bounds().orElseThrow().earliest(), cut.decisionAt());
-            if (policy.maximumObservationAge().filter(limit -> age.compareTo(limit) > 0).isPresent()) {
+            if (policy.stale(age)) {
                 return result(Reason.STALE, grant);
             }
         }

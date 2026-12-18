@@ -427,7 +427,7 @@ public final class MarketContextEngine {
             var ageBoundary = rolePolicy.maximumObservationAge().filter(limit ->
                     limit.compareTo(Duration.between(earliest, Instant.MAX)) <= 0).map(earliest::plus);
             var age = new Age(field, sourceAge, Duration.between(known, cut.decisionAt()), ageBoundary);
-            if (rolePolicy.maximumObservationAge().filter(limit -> sourceAge.compareTo(limit) > 0).isPresent()) {
+            if (rolePolicy.stale(sourceAge)) {
                 return cell(recipe, State.STALE, Optional.empty(), Optional.of(age), alignment, coverage);
             }
             return cell(recipe, State.QUALIFIED, Optional.of(accepted), Optional.of(age), alignment, coverage, authority.proof());

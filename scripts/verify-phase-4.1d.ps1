@@ -1,6 +1,6 @@
 # Run from the GMIE checkout with Docker Desktop and Maven available.
 [CmdletBinding()]
-param([switch]$Offline, [ValidateSet('1', '2')][string]$DatabaseCpus = '1')
+param([switch]$Offline, [ValidateSet('1', '2')][string]$DatabaseCpus = '1', [switch]$Broker)
 $ErrorActionPreference = 'Stop'
 if (!(Test-Path 'src/main/resources/db/gmie-fixture/V1__fixture_evidence.sql') -or
     (git rev-parse --show-toplevel | Split-Path -Leaf) -ne 'global-market-intelligence-engine') {
@@ -17,15 +17,16 @@ $peerVariables = $variables | ForEach-Object { $_ -replace 'GMIE_FIXTURE_IT_','G
 $verificationVariables = $variables | ForEach-Object { $_ -replace 'GMIE_FIXTURE_IT_','GMIE_FIXTURE_IT_VERIFICATION_' }
 $operationalVariables = 'GMIE_OPS_IT_PORT', 'GMIE_OPS_IT_MARKER', 'GMIE_OPS_IT_MIGRATOR',
     'GMIE_OPS_IT_RUNTIME', 'GMIE_OPS_IT_JANITOR', 'GMIE_OPS_IT_CONTAINER', 'GMIE_OPS_IT_LABEL'
-$allVariables = $variables + $peerVariables + $verificationVariables + $operationalVariables
+$brokerVariables = 'GMIE_FIXTURE_BROKER_PORT', 'GMIE_FIXTURE_BROKER_SECRET'
+$allVariables = $variables + $peerVariables + $verificationVariables + $operationalVariables + $brokerVariables
 foreach ($variable in $allVariables) {
     if ([Environment]::GetEnvironmentVariable($variable)) { throw 'Existing GMIE fixture environment is already set.' }
 }
 try {
     $network = docker network create --label "gmie.fixture=$run" "$fixtureName"
     if ($LASTEXITCODE -ne 0 -or !$network) { throw 'Could not create the isolated GMIE fixture network.' }
-    # Separate journals can each admit their own assertion without bypassing uniqueness or revision rules.
-    foreach ($name in @($fixtureName, "$fixtureName-peer", "$fixtureName-verification")) {
+    # Separate journals preserve exact assertions. Operational restart must leave the peer's loopback binding intact.
+    foreach ($name in @($fixtureName, "$fixtureName-peer", "$fixtureName-verification", "$fixtureName-operational")) {
         $instance = [guid]::NewGuid().ToString()
         $admin = [guid]::NewGuid().ToString('N')
         $migrator = [guid]::NewGuid().ToString('N')
@@ -42,7 +43,9 @@ try {
             '--network',"$network",'--memory','384m','--cpus',$DatabaseCpus,'--publish','127.0.0.1::5432',
             '--mount',"type=volume,source=$volume,destination=/var/lib/postgresql/data",
             '--env','POSTGRES_DB=gmie_fixture','--env',"POSTGRES_PASSWORD=$admin","$fixtureImage")
-        if ($name -eq "$fixtureName-peer") { $dockerOptions += @('-c','track_commit_timestamp=on') }
+        if ($name -eq "$fixtureName-operational" -or $name -eq "$fixtureName-peer") {
+            $dockerOptions += @('-c','track_commit_timestamp=on')
+        }
         $container = docker @dockerOptions
         if ($LASTEXITCODE -ne 0 -or !$container) { throw 'Could not start the isolated GMIE PostgreSQL fixture.' }
         $containers += $container
@@ -76,7 +79,7 @@ CREATE SCHEMA gmie_fixture AUTHORIZATION gmie_fixture_migrator;
         for ($index = 0; $index -lt $environment.Count; $index++) {
             [Environment]::SetEnvironmentVariable($environment[$index], $values[$index])
         }
-        if ($name -eq "$fixtureName-peer") {
+        if ($name -eq "$fixtureName-operational") {
             $opsMarker = [guid]::NewGuid().ToString()
             $opsMigrator = [guid]::NewGuid().ToString('N')
             $opsRuntime = [guid]::NewGuid().ToString('N')
@@ -109,7 +112,50 @@ CREATE SCHEMA gmie_operational AUTHORIZATION gmie_ops_migrator;
         docker exec "$container" psql -XAt -U postgres -d gmie_fixture -c "SELECT 'GMIE PostgreSQL fsync=' || current_setting('fsync') || ', synchronous_commit=' || current_setting('synchronous_commit')"
         if ($LASTEXITCODE -ne 0) { throw 'GMIE fixture could not report durability settings.' }
     }
+    if ($Broker) {
+        $brokerName = "$fixtureName-broker"
+        $brokerImage = 'apache/kafka:4.3.2@sha256:852a0d49fc4e656b022e7f23785411802c9a088c78a7c5e39f33969de9c227a7'
+        $reservation = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+        $reservation.Start()
+        try { $port = $reservation.LocalEndpoint.Port } finally { $reservation.Stop() }
+        # JAAS must parse the invented value as a word regardless of the random digits.
+        $secret = 'a' + [guid]::NewGuid().ToString('N').Substring(1)
+        $volume = docker volume create --label "gmie.fixture=$run" $brokerName
+        if ($LASTEXITCODE -ne 0 -or !$volume) { throw 'Could not allocate isolated Kafka storage.' }
+        $volumes += $volume
+        $brokerArgs = @('run','-d','--pull=never','--name',$brokerName,'--label',"gmie.fixture=$run",'--network',$network,
+            '--cpus','2','--memory','850m','--publish',"127.0.0.1:$($port):9092",
+            '--mount',"type=volume,source=$volume,destination=/var/lib/kafka/data",
+            '--env','KAFKA_PROCESS_ROLES=broker,controller','--env','KAFKA_NODE_ID=1',
+            '--env','KAFKA_CONTROLLER_QUORUM_VOTERS=1@localhost:29093','--env','KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER',
+            '--env','KAFKA_INTER_BROKER_LISTENER_NAME=INTERNAL',
+            '--env','KAFKA_LISTENERS=INTERNAL://:29092,CONTROLLER://:29093,CLIENT://:9092',
+            '--env',"KAFKA_ADVERTISED_LISTENERS=INTERNAL://localhost:29092,CLIENT://127.0.0.1:$port",
+            '--env','KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT,CLIENT:SASL_PLAINTEXT',
+            '--env','KAFKA_LISTENER_NAME_CLIENT_SASL_ENABLED_MECHANISMS=PLAIN',
+            '--env',"KAFKA_LISTENER_NAME_CLIENT_PLAIN_SASL_JAAS_CONFIG=org.apache.kafka.common.security.plain.PlainLoginModule required user_gmie_fixture=$secret;",
+            '--env','KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1','--env','KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR=1',
+            '--env','KAFKA_TRANSACTION_STATE_LOG_MIN_ISR=1','--env','KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS=0',
+            '--env','KAFKA_AUTO_CREATE_TOPICS_ENABLE=false','--env','KAFKA_LOG_DIRS=/var/lib/kafka/data',
+            '--env','KAFKA_HEAP_OPTS=-Xms256m -Xmx480m',$brokerImage)
+        $brokerContainer = docker @brokerArgs
+        if ($LASTEXITCODE -ne 0 -or !$brokerContainer) { throw 'Could not start isolated Kafka.' }
+        $containers += $brokerContainer
+        $brokerReady = $false
+        for ($attempt = 0; $attempt -lt 9; $attempt++) {
+            $brokerState = docker inspect --format '{{.State.Status}}' "$brokerContainer"
+            if ($LASTEXITCODE -ne 0 -or $brokerState -ne 'running') { throw 'Isolated GMIE Kafka exited before readiness.' }
+            docker exec --env 'KAFKA_HEAP_OPTS=-Xms32m -Xmx96m' "$brokerContainer" sh -c 'timeout 4 /opt/kafka/bin/kafka-topics.sh --bootstrap-server 127.0.0.1:29092 --list >/dev/null 2>&1'
+            if ($LASTEXITCODE -eq 0) { $brokerReady = $true; break }
+            Start-Sleep -Seconds 1
+        }
+        if (!$brokerReady) { throw 'Isolated GMIE Kafka did not become ready.' }
+        $env:GMIE_FIXTURE_BROKER_PORT = $port.ToString()
+        $env:GMIE_FIXTURE_BROKER_SECRET = $secret
+        Write-Output "GMIE fixture $brokerName using 127.0.0.1:$port (authenticated loopback Kafka)"
+    }
     $mavenOptions = @('-B', '-ntp', '-Dgmie.fixture.it=true')
+    if ($Broker) { $mavenOptions += '-Dgmie.broker.it=true' }
     if ($Offline) { $mavenOptions += '-o' }
     mvn @mavenOptions clean verify
     if ($LASTEXITCODE -ne 0) { throw 'GMIE Maven verification failed.' }

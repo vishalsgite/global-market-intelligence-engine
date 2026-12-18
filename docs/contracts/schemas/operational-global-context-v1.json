@@ -62,7 +62,9 @@
             "CORRECTED",
             "WITHDRAWN",
             "CONFLICTING",
-            "UNAVAILABLE"
+            "UNAVAILABLE",
+            "STALE",
+            "SESSION_CLOSED"
           ]
         },
         "logicalId": {

@@ -2,6 +2,8 @@
 
 ## 0.1.0-SNAPSHOT
 
+- Coordinated multiple authorized routes under one acquisition account. Enforced current quote freshness, session eligibility and independent checkpoint retention. Added normalized operational evidence and an isolated broker-to-journal and dual-audience HTTPS path. Recorded the verified scope and open gates in [Phase 4.4A-R.2](docs/status/phase-4.4a-r.2.md).
+
 - Added GMIE-owned, default-disabled operational Upstox quote persistence with dedicated PostgreSQL roles, route rights, mounted credentials, fenced quotas and scoped HTTPS context retrieval.
 - Batched authorized fixture evidence inside request-scoped PostgreSQL snapshots and revalidated concurrent writes, expiry and historical cutoffs before responding.
 - Pinned the linux/amd64 Java runtime and the exact signed Alpine security updates. Recorded offline verification and remaining integration dependencies in the [Phase 4.4A-R.1 ledger](docs/status/phase-4.4a-r.1.md).

@@ -6,6 +6,8 @@ import com.zerored.gmie.storage.OperationalRepository;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.Arrays;
+import java.util.Optional;
 import java.util.UUID;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.springframework.boot.health.contributor.Health;
@@ -65,9 +67,15 @@ class OperationalRuntimeConfiguration {
     @ConditionalOnProperty(prefix = "gmie-operational", name = "purge-enabled", havingValue = "true")
     org.springframework.boot.ApplicationRunner operationalPurge(Environment settings) {
         return args -> {
-            var route = UUID.fromString(required(settings, "purge-route"));
+            var route = settings.getProperty(PREFIX + "purge-route");
+            var stream = settings.getProperty(PREFIX + "purge-stream");
+            if ((route == null) == (stream == null)) throw new IllegalArgumentException("Select exactly one operational purge scope");
             var janitor = operationalDatasource(settings, "janitor");
-            OperationalRepository.purge(janitor, installation(settings), OperationalRepository.Environment.PRODUCTION, route, 256);
+            if (route != null) {
+                OperationalRepository.purge(janitor, installation(settings), OperationalRepository.Environment.PRODUCTION, UUID.fromString(route), 256);
+            } else {
+                OperationalRepository.purgeNormalized(janitor, installation(settings), OperationalRepository.Environment.PRODUCTION, UUID.fromString(stream), 256);
+            }
         };
     }
 
@@ -79,9 +87,14 @@ class OperationalRuntimeConfiguration {
     @Profile("operational")
     @ConditionalOnProperty(prefix = "gmie-operational", name = {"enabled", "quote-enabled"}, havingValue = "true")
     OperationalQuoteWorker operationalQuoteWorker(OperationalRepository repository, Environment settings) {
-        var route = UUID.fromString(required(settings, "quote-route"));
-        var worker = new OperationalQuoteWorker.Settings(route, seconds(settings, "poll-seconds", 10),
-                seconds(settings, "connect-seconds", 2), seconds(settings, "wire-seconds", 5), seconds(settings, "lease-seconds", 15));
+        var list = settings.getProperty(PREFIX + "quote-routes");
+        var legacy = settings.getProperty(PREFIX + "quote-route");
+        if ((list == null) == (legacy == null)) throw new IllegalArgumentException("Select one quote route setting");
+        var routes = Arrays.stream((list == null ? legacy : list).split(",", -1)).map(String::strip).map(UUID::fromString).toList();
+        var account = Optional.ofNullable(settings.getProperty(PREFIX + "quote-account")).map(UUID::fromString);
+        var worker = new OperationalQuoteWorker.Settings(routes, account, seconds(settings, "poll-seconds", 10),
+                seconds(settings, "connect-seconds", 2), seconds(settings, "wire-seconds", 5), seconds(settings, "lease-seconds", 15),
+                OperationalContextController.quotePolicy(settings.getProperty(PREFIX + "current-quote-age-seconds", Integer.class, 60)));
         return OperationalQuoteWorker.production(repository, worker, new MountedQuoteCredential(path(settings, "provider-secret-directory")),
                 Clock.systemUTC());
     }
@@ -93,9 +106,12 @@ class OperationalRuntimeConfiguration {
             var active = worker.getIfAvailable();
             if (active == null) return Health.outOfService().withDetail("quoteAcquisition", "DISABLED").build();
             var state = active.state();
-            var health = state == OperationalQuoteWorker.Result.STORED || state == OperationalQuoteWorker.Result.DUPLICATE
-                    ? Health.up() : Health.outOfService();
-            return health.withDetail("quoteAcquisition", state.name()).build();
+            try {
+                var health = active.hasCurrentCoverage() ? Health.up() : Health.outOfService();
+                return health.withDetail("quoteAcquisition", state.name()).build();
+            } catch (OperationalRepository.Unavailable unavailable) {
+                return Health.outOfService().withDetail("quoteAcquisition", "STORAGE_UNAVAILABLE").build();
+            }
         };
     }
 

@@ -6,6 +6,8 @@ import com.zerored.gmie.policy.Entitlement;
 import com.zerored.gmie.source.SourceCatalog.Category;
 import com.zerored.gmie.temporal.TemporalEvidence;
 import com.zerored.gmie.temporal.TemporalEvidence.Cut;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Optional;
 
 /** View rules for the versioned synthetic native-market record. The session window remains native evidence. */
@@ -37,11 +39,26 @@ public final class MarketContext {
     }
 
     static boolean applies(Observation observation, Role role, Cut cut) {
-        return observation.temporal().valid().filter(session -> switch (role) {
+        return observation.temporal().valid().filter(session -> applies(session, role, cut)).isPresent();
+    }
+
+    private static boolean applies(TemporalEvidence.Window session, Role role, Cut cut) {
+        return switch (role) {
             case CURRENT_MARKET -> session.contains(cut.decisionAt()) && session.contains(cut.validAt());
             case OVERNIGHT -> !cut.decisionAt().isBefore(session.until());
             default -> true;
-        }).isPresent();
+        };
+    }
+
+    public enum Current { QUALIFIED, STALE, SESSION_CLOSED, TEMPORAL }
+
+    /** Apply current-role session and source age admission after the underlying edition has been authorized. */
+    public static Current current(TemporalEvidence.Window session, Instant source, Cut cut, Eligibility.RolePolicy policy) {
+        if (!applies(session, Role.CURRENT_MARKET, cut)) return Current.SESSION_CLOSED;
+        var clock = TemporalEvidence.Stamp.exact(source, TemporalEvidence.Origin.CONTEMPORANEOUS, "source-observation");
+        if (!session.contains(source) || !TemporalEvidence.check(TemporalEvidence.Field.PROVIDER_OBSERVATION,
+                clock, cut, policy.maximumClockWidth()).eligible()) return Current.TEMPORAL;
+        return policy.stale(Duration.between(source, cut.decisionAt())) ? Current.STALE : Current.QUALIFIED;
     }
 
     static TemporalEvidence knowledgeClocks(Observation observation) {

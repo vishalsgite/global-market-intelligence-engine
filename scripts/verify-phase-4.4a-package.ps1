@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string]$FixtureLabel = ([Guid]::NewGuid().ToString('N')), [switch]$Advisories, [switch]$PreLive, [switch]$Operational, [switch]$Inventory)
+param([string]$FixtureLabel = ([Guid]::NewGuid().ToString('N')), [switch]$Advisories, [switch]$PreLive, [switch]$Operational, [switch]$Inventory, [switch]$ExportArchive)
 $ErrorActionPreference = 'Stop'
 if ($FixtureLabel -notmatch '^[a-f0-9]{32}$' -or
     (git rev-parse --show-toplevel | Split-Path -Leaf) -ne 'global-market-intelligence-engine') {
@@ -17,6 +17,7 @@ try {
     if ($PreLive) { $options += @('--env','SPRING_PROFILES_ACTIVE=prelive') }
     if ($Operational) { $options += @('--env','SPRING_PROFILES_ACTIVE=operational') }
     $options += $image
+    $startupWatch = [Diagnostics.Stopwatch]::StartNew()
     $container = docker @options
     if ($LASTEXITCODE -ne 0 -or !$container) { throw 'GMIE packaged container failed to start.' }
     $probe = "printf 'GET /actuator/health/liveness HTTP/1.0\r\n\r\n' | nc -w 2 127.0.0.1 18084 | grep -q '^HTTP/1.[01] 200 '"
@@ -27,6 +28,7 @@ try {
         Start-Sleep -Seconds 1
     }
     if (!$healthy) { throw 'GMIE packaged liveness check failed.' }
+    $startupWatch.Stop()
     if ($PreLive -or $Operational) {
         $readyProbe = "printf 'GET /actuator/health/readiness HTTP/1.0\r\n\r\n' | nc -w 2 127.0.0.1 18084 | grep -q '^HTTP/1.[01] 503 '"
         docker exec "$container" sh -c "$readyProbe"
@@ -46,11 +48,21 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'GMIE installed Java version is unavailable.' }
         Write-Output "GMIE image $imageId package inventory $packageInventory"
     }
+    $shutdownWatch = [Diagnostics.Stopwatch]::StartNew()
     docker stop --time 15 "$container" | Out-Null
+    $shutdownWatch.Stop()
     if ($LASTEXITCODE -ne 0) { throw 'GMIE packaged shutdown failed.' }
     $exitCode = docker inspect --format '{{.State.ExitCode}}' "$container"
     if ($exitCode -notin @('0','143')) { throw 'GMIE packaged shutdown did not complete before its deadline.' }
     Write-Output "GMIE packaged image built. Network mode $mode, user $user, liveness passed, SIGTERM exit $exitCode."
+    Write-Output "GMIE package cold_liveness_ms=$($startupWatch.ElapsedMilliseconds) shutdown_ms=$($shutdownWatch.ElapsedMilliseconds)"
+    if ($ExportArchive) {
+        $archive = Join-Path $env:TEMP "gmie-package-$FixtureLabel.tar"
+        if (Test-Path -LiteralPath $archive) { throw 'GMIE image archive already exists.' }
+        docker image save --output $archive "$image"
+        if ($LASTEXITCODE -ne 0) { throw 'GMIE image archive failed.' }
+        Write-Output "GMIE packaged image archive $archive"
+    }
     if ($Advisories) {
         try {
             docker scout cves "local://$image"
