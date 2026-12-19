@@ -1,5 +1,7 @@
 # Global Market Intelligence Engine
 
+This service is part of **Veryathis**. Develop from `C:\Users\vshls\Veryathis\global-market-intelligence-engine` and publish through `origin` to [the primary GitHub repository](https://github.com/vishalsgite/global-market-intelligence-engine). Keep owner-local configuration and evidence out of Git.
+
 GMIE is Zerored Service 4. It will qualify external evidence that may add predictive or risk information for NIFTY 50, configured NIFTY futures and configured NIFTY CE and PE contracts. India VIX remains S1-owned domestic context. External instruments supply context. The current deployment admits only NIFTY as the primary underlying.
 
 Phase 4.0A provides a Java 21 Spring Boot application with configuration validation, JSON logs, Actuator and optional isolated development infrastructure. All eight source families are disabled. See the [4.0A-R.1 closure report](docs/status/phase-4.0a-r.1.md) for current verification and open gates. The [4.0A-R review](docs/status/phase-4.0a-r.md) and [4.0A execution record](docs/status/phase-4.0a.md) preserve earlier evidence.
