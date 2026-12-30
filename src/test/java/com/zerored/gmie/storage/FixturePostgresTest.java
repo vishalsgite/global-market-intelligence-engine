@@ -2668,7 +2668,16 @@ class FixturePostgresTest {
             assertEquals(1, statement.executeUpdate());
         }
         assertEquals(NewsModel.Coverage.PARTIAL, news.engine(fixture.journal, null).assess(present).coverage().get(scope).state());
-        assertEquals(1, fixture.journal.purgeExpired(256));
+        // Purge is installation-wide. During a long run, earlier tests can reach their
+        // actual retention deadlines between cleanups. Reconcile every deletion and
+        // require exactly this one receipt in the targeted logical scope.
+        var all = "SELECT count(*) FROM gmie_fixture.evidence";
+        var target = all + " WHERE logical_id='" + original.marker().claim().revision().logicalId().key() + "'";
+        long before = scalar(all);
+        assertEquals(1, scalar(target));
+        int removed = fixture.journal.purgeExpired(256);
+        assertEquals(before - scalar(all), removed);
+        assertEquals(0, scalar(target));
         assertEquals(WITHHELD, fixture.journal.append(news.policy, original.marker()).outcome());
         var omitted = new NewsModel.Request(present.cut(), present.comparison(), present.horizon(),
                 List.of(), present.coverageScopes(), present.monitors());

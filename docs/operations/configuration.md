@@ -37,7 +37,7 @@ Replace `quote-route` with `quote-routes`, a comma-separated list of distinct in
 
 Set `output-enabled` only with Spring TLS configured and exact recipient and source disclosure records. The global quote and full intelligence endpoints use separate grants. General intelligence plans are available through the isolated verification installation. [Operational intelligence contract](../contracts/operational-intelligence.md).
 
-The exclusive `operational-maintenance` profile has separate `migrate-enabled` and `purge-enabled` settings. One job may be selected at a time. Use distinct mounted `migrator` or `janitor` password files and the installed operational UUID and TLS settings. Purge uses either an exact `purge-route` UUID for quote evidence or `purge-stream` for a normalized stream. The janitor role applies the corresponding scope and bounded deletion. Checkpoint rights are independently provisioned in the operational database.
+The exclusive `operational-maintenance` profile has separate `migrate-enabled` and `purge-enabled` settings. One job may be selected at a time. Use distinct mounted `migrator` or `janitor` password files and the installed operational UUID and TLS settings. Purge selects exactly one UUID with `purge-route` for quotes, `purge-stream` for normalized evidence or `purge-subscription` for MBDC cursor metadata. Route and stream jobs request up to 256 rows. The subscription procedure serializes on that subscription and can erase its full expired position history in a single transaction. Size and monitor it separately. Checkpoint rights are independently provisioned in the operational database.
 
 ## Approved operational intelligence v2
 

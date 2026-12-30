@@ -33,7 +33,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicReference;
+import com.zerored.gmie.source.global.GlobalSession;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManagerFactory;
@@ -138,21 +138,19 @@ final class MbdcProductionContractPostgresTest {
                 "sasl.mechanism","PLAIN","sasl.jaas.config",
                 "org.apache.kafka.common.security.plain.PlainLoginModule required username=gmie_fixture password="+brokerSecret+";");
         try (var admin=Admin.create(kafka); var producer=new KafkaProducer<>(kafka,new StringSerializer(),new ByteArraySerializer())) {
-            admin.createTopics(List.of(new NewTopic(TOPIC,1,(short)1))).all().get(30,TimeUnit.SECONDS);
+            if (!admin.listTopics().names().get(10,TimeUnit.SECONDS).contains(TOPIC)) {
+                admin.createTopics(List.of(new NewTopic(TOPIC,2,(short)1))).all().get(30,TimeUnit.SECONDS);
+            }
             var pin=new OperationalEvidenceJournal.BrokerPin(UUID.randomUUID(),admin.describeCluster().clusterId().get(6,TimeUnit.SECONDS),
                     admin.describeTopics(List.of(TOPIC)).allTopicNames().get(6,TimeUnit.SECONDS).get(TOPIC).topicId().toString(),TOPIC,0);
             sql("""
                     INSERT INTO mbdc_subscription VALUES('%s','%s','%s','%s','%s',0,0,clock_timestamp()+interval '10 minutes',NULL)
                     """.formatted(pin.subscription(),market.id(),pin.cluster(),pin.topicId(),TOPIC));
-            var reference=new AtomicReference<Observation.RevisionRef>();
-            MbdcBrokerInput.Decoder decode=(wire,delivery,at)->MbdcInput.acceptedBroker(wire,delivery,binding,
-                    new MbdcInput.Arrival("invented-broker-proof",at,at,Instant.now(),Instant.now(),TemporalEvidence.Origin.CONTEMPORANEOUS),
-                    mapper,Optional.empty()).fact().map(fact->{reference.set(fact.claim().revision());return fact;});
             var before=Instant.now();
             var candle=open.plusSeconds(300);
             var wire=candle(canonical,token,open,candle);
-            producer.send(new ProducerRecord<>(TOPIC,0,canonical.toString(),wire)).get(10,TimeUnit.SECONDS);
-            try (var denied=MbdcBrokerInput.authenticated(journal,market,pin,policy,"gmie_fixture",brokerSecret,decode,Clock.systemUTC())) {
+            producer.send(record(TOPIC,canonical,wire)).get(10,TimeUnit.SECONDS);
+            try (var denied=MbdcBrokerInput.authenticated(journal,market,pin,policy,"gmie_fixture",brokerSecret,binding,mapper,Clock.systemUTC())) {
                 assertEquals(MbdcBrokerInput.Status.UNAUTHORIZED,observe(denied));
                 assertEquals(0L,journal.nextPosition(market,pin).orElseThrow());
             }
@@ -162,22 +160,212 @@ final class MbdcProductionContractPostgresTest {
                         effective_from,effective_to,ends_at,authority_ref)
                     VALUES('%s','%s','KITE','%s',%d,'INCLUDED','%s','%s',clock_timestamp()+interval '10 minutes','invented-market-scope')
                     """.formatted(UUID.randomUUID(),pin.subscription(),canonical,token,open,end));
-            try (var qualified=MbdcBrokerInput.authenticated(journal,market,pin,policy,"gmie_fixture",brokerSecret,decode,Clock.systemUTC())) {
+            try (var qualified=MbdcBrokerInput.authenticated(journal,market,pin,policy,"gmie_fixture",brokerSecret,binding,mapper,Clock.systemUTC())) {
                 assertEquals(MbdcBrokerInput.Status.STORED,observe(qualified));
                 assertEquals(1L,journal.nextPosition(market,pin).orElseThrow());
             }
-            var claim=reference.get();
+            var at=Instant.now();
+            var claim=MbdcInput.acceptedBroker(wire,new MbdcInput.Delivery(MbdcInput.DeliveryLane.AUTHENTICATED_BROKER,
+                    "KITE",TOPIC,canonical.toString(),0,0),binding,new MbdcInput.Arrival("reference",at,at,at,at,
+                    TemporalEvidence.Origin.CONTEMPORANEOUS),mapper,Optional.empty()).fact().orElseThrow().claim().revision();
             assertEquals(Namespace.LIVE,claim.scope().namespace());
             assertTrue(journal.history(market,claim.logicalId(),cut(before)).getFirst().observation().isEmpty());
             var fact=journal.history(market,claim.logicalId(),cut(Instant.now())).getFirst().observation().orElseThrow();
             assertEquals(Observation.Role.OVERNIGHT,fact.role());
             assertEquals(candle,fact.temporal().clocks().get(TemporalEvidence.Field.CANDLE_END).bounds().orElseThrow().latest());
             sql("UPDATE mbdc_instrument_scope SET revoked_at=clock_timestamp() WHERE subscription='"+pin.subscription()+"'");
-            producer.send(new ProducerRecord<>(TOPIC,0,canonical.toString(),wire)).get(10,TimeUnit.SECONDS);
-            try (var restart=MbdcBrokerInput.authenticated(journal,market,pin,policy,"gmie_fixture",brokerSecret,decode,Clock.systemUTC())) {
+            producer.send(record(TOPIC,canonical,wire)).get(10,TimeUnit.SECONDS);
+            try (var restart=MbdcBrokerInput.authenticated(journal,market,pin,policy,"gmie_fixture",brokerSecret,binding,mapper,Clock.systemUTC())) {
                 assertEquals(MbdcBrokerInput.Status.UNAUTHORIZED,observe(restart));
                 assertEquals(1L,journal.nextPosition(market,pin).orElseThrow());
             }
+        }
+    }
+
+    private static ProducerRecord<String,byte[]> record(String topic,UUID id,byte[] value) {
+        var record = new ProducerRecord<>(topic,0,id.toString(),value);
+        if (!topic.equals("marketdata.ticks.normalized")) {
+            record.headers().add("mbdc-candle-scope","UNVERIFIED_V1".getBytes(StandardCharsets.US_ASCII));
+        }
+        return record;
+    }
+
+    private static byte[] fixture(String name) throws Exception {
+        try (var input = MbdcProductionContractPostgresTest.class.getResourceAsStream("/mbdc/"+name+".json")) {
+            return input.readAllBytes();
+        }
+    }
+
+    @Test void missingThenRecoveredParentAcrossReadersAndSubscriptionExpiry() throws Exception {
+        var installation = UUID.fromString(System.getenv(FIXTURE+"MARKER"));
+        OperationalRepository.migrate(db("migrator",FIXTURE),installation,OperationalRepository.Environment.PRODUCTION);
+        var stream = stream(new SourceCatalog.ProviderId(SourceCatalog.Family.MBDC,"MBDC"),"recovery-v2",
+                SourceCatalog.Category.MARKET,SourceCatalog.Route.STREAM,SourceCatalog.Capability.STREAM,GlobalMarketOfflineMapper.SCHEMA);
+        var start = Instant.parse("2026-01-07T04:00:00Z");
+        var window = new TemporalEvidence.Window(start,start.plusSeconds(900));
+        var session = new GlobalSession("test","venue","calendar",ZoneId.of("Asia/Kolkata"),LocalDate.of(2026,1,7),
+                GlobalSession.Segment.REGULAR,Optional.of(window));
+        var id = new UUID(123,99);
+        var instrument = new GlobalMarketOfflineMapper.Instrument(id.toString(),session.venue(),session.calendarVersion(),
+                GlobalMarketOfflineMapper.Basis.CASH_INDEX,Observation.Unit.INDEX_POINTS,Optional.empty(),"test-pin");
+        var mapper = GlobalMarketOfflineMapper.mbdc(stream.dataset(),Map.of(id.toString(),instrument),Map.of(session.id(),session));
+        var ticks = "marketdata.ticks.normalized";
+        var changes = "marketdata.candles.corrected";
+        String wireAddress="127.0.0.1:"+System.getenv("GMIE_FIXTURE_BROKER_TLS_PORT");
+        String brokerSecret=System.getenv("GMIE_FIXTURE_BROKER_SECRET");
+        var trust=Path.of(System.getenv("GMIE_FIXTURE_BROKER_TLS_CA"));
+        var policy=new MbdcBrokerInput.TlsPolicy(List.of(wireAddress),Set.of(wireAddress),trust,"KITE",MbdcBrokerInput.Authentication.PLAIN);
+        var kafka=Map.<String,Object>of("bootstrap.servers",wireAddress,"security.protocol","SASL_SSL",
+                "ssl.endpoint.identification.algorithm","https","ssl.truststore.location",trust.toString(),"ssl.truststore.type","PEM",
+                "sasl.mechanism","PLAIN","sasl.jaas.config",
+                "org.apache.kafka.common.security.plain.PlainLoginModule required username=gmie_fixture password="+brokerSecret+";");
+        try (var admin=Admin.create(kafka); var producer=new KafkaProducer<>(kafka,new StringSerializer(),new ByteArraySerializer())) {
+            // Dedicated production-shaped fixture database. Other fixture tests may share a topic name
+            // on partition zero. Use independent pinned partitions and never reset their offsets.
+            var pins = new java.util.HashMap<String,OperationalEvidenceJournal.BrokerPin>();
+            var other = UUID.randomUUID();
+            for (var topic : List.of(TOPIC,changes,ticks)) {
+                if (!admin.listTopics().names().get(10,TimeUnit.SECONDS).contains(topic)) {
+                    admin.createTopics(List.of(new NewTopic(topic,2,(short)1))).all().get(10,TimeUnit.SECONDS);
+                }
+                var pin = new OperationalEvidenceJournal.BrokerPin(UUID.randomUUID(),admin.describeCluster().clusterId().get(10,TimeUnit.SECONDS),
+                        admin.describeTopics(List.of(topic)).allTopicNames().get(10,TimeUnit.SECONDS).get(topic).topicId().toString(),topic,1);
+                pins.put(topic,pin);
+                sql("""
+                        INSERT INTO mbdc_subscription VALUES('%s','%s','%s','%s','%s',1,0,clock_timestamp()+interval '10 minutes',NULL);
+                        SET ROLE gmie_ops_rights;
+                        INSERT INTO mbdc_instrument_scope(edition,subscription,provider,instrument,provider_token,disposition,
+                            effective_from,effective_to,ends_at,authority_ref)
+                        VALUES('%s','%s','KITE','%s',234,'INCLUDED','%s','%s',clock_timestamp()+interval '10 minutes','test'),
+                              ('%s','%s','KITE','%s',235,'EXCLUDED','%s','%s',clock_timestamp()+interval '10 minutes','test');
+                        """.formatted(pin.subscription(),stream.id(),pin.cluster(),pin.topicId(),topic,
+                            UUID.randomUUID(),pin.subscription(),id,start,window.until(),
+                            UUID.randomUUID(),pin.subscription(),other,start,window.until()));
+            }
+            class Reader {
+                OperationalEvidenceJournal reopen() {
+                    return new OperationalEvidenceJournal(OperationalRepository.open(db("runtime",FIXTURE),installation,
+                            OperationalRepository.Environment.PRODUCTION),Clock.systemUTC());
+                }
+                void send(String topic,String name,boolean excluded) throws Exception {
+                    var body = fixture(name);
+                    if (excluded) body = new String(body,StandardCharsets.UTF_8).replace(id.toString(),other.toString())
+                            .replace("234,","235,").getBytes(StandardCharsets.UTF_8);
+                    var source = record(topic,excluded ? other : id,body);
+                    producer.send(new ProducerRecord<>(topic,1,source.key(),body,source.headers())).get(10,TimeUnit.SECONDS);
+                }
+                void check(String topic, MbdcBrokerInput.Status expected, long next) {
+                    var journal = reopen();
+                    var binding = new MbdcInput.BrokerBinding(id,234,MbdcInput.Segment.NSE_EQUITY,session,instrument,
+                            stream.dataset().id(),window,"KITE",topic.equals(ticks) ? "invented-node/kite/accepted-live-v1" : "invented-node",
+                            DomesticAuthority.Underlying.NIFTY_50,ContextModel.MarketOrigin.S1_NIFTY_SPOT);
+                    try (var input = MbdcBrokerInput.authenticated(journal,stream,pins.get(topic),policy,
+                            "gmie_fixture",brokerSecret,binding,mapper,Clock.systemUTC())) {
+                        assertEquals(expected,observe(input),topic);
+                        assertEquals(next,journal.nextPosition(stream,pins.get(topic)).orElseThrow());
+                    }
+                }
+            }
+            var reader = new Reader();
+            reader.send(ticks,"live",false);
+            reader.check(ticks,MbdcBrokerInput.Status.STORED,1);
+            reader.send(ticks,"live",false);
+            reader.check(ticks,MbdcBrokerInput.Status.STORED,2);
+            reader.send(ticks,"identified",false);
+            reader.check(ticks,MbdcBrokerInput.Status.STORED,3);
+            var repeated = new String(fixture("identified"),StandardCharsets.UTF_8)
+                    .replace("000000000009","000000000010").getBytes(StandardCharsets.UTF_8);
+            producer.send(new ProducerRecord<>(ticks,1,id.toString(),repeated)).get(10,TimeUnit.SECONDS);
+            reader.check(ticks,MbdcBrokerInput.Status.STORED,4);
+            reader.send(ticks,"replay",false);
+            reader.check(ticks,MbdcBrokerInput.Status.UNQUALIFIED,4);
+            reader.send(changes,"change1",true);
+            reader.check(changes,MbdcBrokerInput.Status.EXCLUDED,1);
+            reader.send(changes,"change1",false);
+            reader.check(changes,MbdcBrokerInput.Status.MISSING_PREDECESSOR,1);
+            reader.send(TOPIC,"bar",true);
+            reader.check(TOPIC,MbdcBrokerInput.Status.EXCLUDED,1);
+            reader.send(TOPIC,"bar",false);
+            reader.check(TOPIC,MbdcBrokerInput.Status.STORED,2);
+            var originalCut = Instant.now();
+            reader.check(changes,MbdcBrokerInput.Status.STORED,2);
+            reader.send(changes,"change1",false);
+            reader.check(changes,MbdcBrokerInput.Status.STORED,3);
+            reader.send(changes,"change2",false);
+            reader.check(changes,MbdcBrokerInput.Status.STORED,4);
+            var pin = pins.get(changes);
+            var journal = reader.reopen();
+            var scope = new com.zerored.gmie.evidence.ObservationIdentity.Scope(stream.dataset().id(),Namespace.LIVE);
+            var tickId = new GlobalMarketOfflineMapper.NativeBinding(instrument,session,GlobalMarketOfflineMapper.Category.QUOTE,
+                    new UUID(123,7).toString(),Optional.empty()).subject();
+            var tick = journal.history(stream,scope.id(com.zerored.gmie.evidence.ObservationIdentity.Kind.LOGICAL_OBSERVATION,tickId),
+                    cut(Instant.now())).getFirst().observation().orElseThrow();
+            assertEquals("123.123456789012345",((Observation.MarketValue)tick.value().orElseThrow()).value().toPlainString());
+            var capture = "v1:KITE:00000000-0000-007b-0000-000000000385:12:3:0";
+            var captureId = new GlobalMarketOfflineMapper.NativeBinding(instrument,session,GlobalMarketOfflineMapper.Category.QUOTE,
+                    UUID.nameUUIDFromBytes(capture.getBytes(StandardCharsets.US_ASCII)).toString(),Optional.empty()).subject();
+            var packet = journal.history(stream,scope.id(com.zerored.gmie.evidence.ObservationIdentity.Kind.LOGICAL_OBSERVATION,captureId),
+                    cut(Instant.now()));
+            assertEquals(1,packet.size());
+            assertEquals(capture,packet.getFirst().observation().orElseThrow().claim().revision().sourceEdition());
+            var key = com.zerored.gmie.evidence.ObservationIdentity.versionedSourceKey("mbdc-candle-v1",id.toString(),
+                    "234","FIVE_MINUTE",start.toString(),start.plusSeconds(300).toString());
+            var nativeKey = new GlobalMarketOfflineMapper.NativeBinding(instrument,session,
+                    GlobalMarketOfflineMapper.Category.COMPLETED_CANDLE_CLOSE,UUID.nameUUIDFromBytes(key.getBytes(StandardCharsets.UTF_8)).toString(),
+                    Optional.of(new GlobalMarketOfflineMapper.Candle(start,start.plusSeconds(300))));
+            var logical = scope.id(com.zerored.gmie.evidence.ObservationIdentity.Kind.LOGICAL_OBSERVATION,nativeKey.subject());
+            assertEquals(1,journal.history(stream,logical,cut(originalCut)).stream().filter(e->e.observation().isPresent()).count());
+            var history = journal.history(stream,logical,cut(Instant.now()));
+            assertEquals(3,history.size());
+            for (int i=0;i<3;i++) {
+                var fact = history.get(i).observation().orElseThrow();
+                assertEquals(Integer.toString(123+i),((Observation.MarketValue)fact.value().orElseThrow()).value().toPlainString());
+                if (i>0) assertEquals(history.get(i-1).revision(),fact.claim().predecessor().orElseThrow().revisionId().key());
+            }
+            // The same bar is no longer admissible once a second authority contradicts the inclusion.
+            var finalPin = pins.get(TOPIC);
+            reader.send(TOPIC,"bar",false);
+            sql("""
+                    SET ROLE gmie_ops_rights;
+                    INSERT INTO mbdc_instrument_scope(edition,subscription,provider,instrument,provider_token,disposition,
+                        effective_from,effective_to,ends_at,authority_ref)
+                    VALUES('%s','%s','KITE','%s',234,'EXCLUDED','%s','%s',clock_timestamp()+interval '10 minutes','other');
+                    """.formatted(UUID.randomUUID(),finalPin.subscription(),id,start,window.until()));
+            reader.check(TOPIC,MbdcBrokerInput.Status.CONTRADICTORY,2);
+            sql("UPDATE mbdc_instrument_scope SET revoked_at=clock_timestamp() WHERE subscription='"+finalPin.subscription()+"'");
+            reader.check(TOPIC,MbdcBrokerInput.Status.UNAUTHORIZED,2);
+
+            // New, exclusive fixture topic. Refuse any preexisting topic and only truncate the two
+            // invented offsets acknowledged here. Partition zero and all shared topics remain untouched.
+            String lost = "marketdata.candles.1m";
+            admin.createTopics(List.of(new NewTopic(lost,2,(short)1))).all().get(10,TimeUnit.SECONDS);
+            var created = admin.describeTopics(List.of(lost)).allTopicNames().get(10,TimeUnit.SECONDS).get(lost);
+            var lossPin = new OperationalEvidenceJournal.BrokerPin(UUID.randomUUID(),pin.cluster(),created.topicId().toString(),lost,1);
+            pins.put(lost,lossPin);
+            sql("""
+                    INSERT INTO mbdc_subscription VALUES('%s','%s','%s','%s','%s',1,1,clock_timestamp()+interval '10 minutes',NULL)
+                    """.formatted(lossPin.subscription(),stream.id(),lossPin.cluster(),lossPin.topicId(),lost));
+            reader.check(lost,MbdcBrokerInput.Status.GAP,1);
+            for (long i=0; i<2; i++) {
+                assertEquals(i,producer.send(new ProducerRecord<>(lost,1,id.toString(),new byte[]{0})).get(10,TimeUnit.SECONDS).offset());
+            }
+            assertEquals(created.topicId(),admin.describeTopics(List.of(lost)).allTopicNames().get(10,TimeUnit.SECONDS).get(lost).topicId());
+            var partition = new org.apache.kafka.common.TopicPartition(lost,1);
+            var truncation = org.apache.kafka.clients.admin.RecordsToDelete.beforeOffset(2);
+            admin.deleteRecords(Map.of(partition,truncation)).all().get(10,TimeUnit.SECONDS);
+            reader.check(lost,MbdcBrokerInput.Status.RETENTION_LOST,1);
+
+            sql("UPDATE mbdc_subscription SET position_grant_ends=clock_timestamp() WHERE id='"+pin.subscription()+"'");
+            OperationalRepository.purgeSubscription(db("janitor",FIXTURE),installation,OperationalRepository.Environment.PRODUCTION,pin.subscription());
+            assertTrue(reader.reopen().nextPosition(stream,pin).isEmpty());
+            sql("""
+                    DO $$ BEGIN
+                      IF EXISTS(SELECT 1 FROM mbdc_position WHERE subscription='%1$s')
+                        OR EXISTS(SELECT 1 FROM mbdc_delivery WHERE subscription='%1$s')
+                        OR EXISTS(SELECT 1 FROM mbdc_cursor_disposition WHERE subscription='%1$s')
+                        THEN RAISE EXCEPTION 'Expired broker metadata'; END IF;
+                    END $$;
+                    """.formatted(pin.subscription()));
         }
     }
 

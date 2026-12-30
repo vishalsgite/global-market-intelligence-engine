@@ -47,7 +47,9 @@ public final class MbdcBrokerFixture {
         Map<String, Object> config = Map.of("bootstrap.servers", bootstrap, "security.protocol", "SASL_PLAINTEXT",
                 "sasl.mechanism", "PLAIN", "sasl.jaas.config", jaas, "request.timeout.ms", "5000");
         try (var admin = Admin.create(config); var producer = new KafkaProducer<>(config, new StringSerializer(), new ByteArraySerializer())) {
-            admin.createTopics(List.of(new NewTopic(TOPIC, 1, (short)1))).all().get(40, TimeUnit.SECONDS);
+            if (!admin.listTopics().names().get(10,TimeUnit.SECONDS).contains(TOPIC)) {
+                admin.createTopics(List.of(new NewTopic(TOPIC, 2, (short)1))).all().get(40, TimeUnit.SECONDS);
+            }
             var cluster = admin.describeCluster().clusterId().get(10, TimeUnit.SECONDS);
             var topicId = admin.describeTopics(List.of(TOPIC)).allTopicNames().get(10, TimeUnit.SECONDS).get(TOPIC).topicId().toString();
             var scope = bind(provision, cluster, topicId);

@@ -2,6 +2,8 @@
 
 ## 0.1.0-SNAPSHOT
 
+- [GMIE-01](docs/status/gmie-01.md) checks accepted Kite capture identity, decimal fidelity, broker scope, derivative calendar boundaries and durable candle predecessors. Operational migrations V9 and V10 expose joinable quote lineage and stabilize fixed-cutoff selection. Readiness requires assigned route coverage. Added subscription maintenance, offline median equivalence intervals, consumer and regression checks, and a [qualification register](docs/requirements/gmie-01.md). Activation remains blocked.
+
 - Added sealed operational quote plans for both intelligence audiences, metadata-only MBDC exclusions, dedicated TLS verification and an independently authorized calendar input. [Phase 4.4A-R.3](docs/status/phase-4.4a-r.3.md) records the verified paths and remaining domain prerequisites.
 
 - Coordinated multiple authorized routes under one acquisition account. Enforced current quote freshness, session eligibility and independent checkpoint retention. Added normalized operational evidence and an isolated broker-to-journal and dual-audience HTTPS path. Recorded the verified scope and open gates in [Phase 4.4A-R.2](docs/status/phase-4.4a-r.2.md).

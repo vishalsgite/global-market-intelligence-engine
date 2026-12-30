@@ -83,6 +83,26 @@ class OperationalQuotePostgresTest {
     }
 
     @Test
+    void allAssignedRoutesMustHaveCurrentCoverage() throws Exception {
+        UUID account = UUID.randomUUID();
+        UUID first = route(account, "first-required"), second = route(account, "second-required","GLOBAL_INDEX|Invented second");
+        approve(first);
+        approve(second);
+        var settings = new OperationalQuoteWorker.Settings(List.of(first, second), Optional.of(account), GAP,
+                Duration.ofMillis(400), WIRE, LEASE, new com.zerored.gmie.evidence.Eligibility.RolePolicy(
+                        Duration.ZERO, Optional.of(Duration.ofMinutes(1))));
+        try (var worker = OperationalQuoteWorker.offline(open(),settings, ignored -> Optional.of(FIXTURE_VALUE),Clock.systemUTC(),
+                (request, timeout, bound, credential) -> quote(Instant.now().minusSeconds(1),"103",request.keys().getFirst()))) {
+            assertEquals(OperationalQuoteWorker.Result.STORED, worker.poll());
+            assertFalse(worker.hasCurrentCoverage(), "One of two assigned routes has not been polled");
+            assertEquals(OperationalQuoteWorker.Result.STORED, worker.poll());
+            assertTrue(worker.hasCurrentCoverage());
+            admin("UPDATE usage_permission SET revoked_at=clock_timestamp() WHERE route_id='"+first+"'");
+            assertFalse(worker.hasCurrentCoverage());
+        }
+    }
+
+    @Test
     void reviewedScheduledRoutesSharingAnAccountMustBothProgress() throws Exception {
         UUID account = UUID.randomUUID();
         UUID first = route(account, "first-global-quotes");
@@ -189,6 +209,28 @@ class OperationalQuotePostgresTest {
             rejected = assertThrows(SQLException.class, () -> statement.executeUpdate("UPDATE gmie_operational.usage_permission SET acquire=true"));
             assertEquals("42501", rejected.getSQLState());
         }
+    }
+
+    @Test
+    void pendingNewSampleCannotChangeAnAlreadyWitnessedAsOfResult() throws Exception {
+        var route = approvedRoute();
+        var store = open();
+        var binding = store.route(route).orElseThrow();
+        var lease = store.acquire(route, UUID.randomUUID(), LEASE).orElseThrow();
+        var source = Instant.now().minusSeconds(5).truncatedTo(ChronoUnit.MILLIS);
+        var dispatch = store.reserve(lease,GAP,WIRE).orElseThrow();
+        assertEquals(Admission.STORED, store.append(binding,dispatch,edition(source,"original",null,Observation.Change.ORIGINAL,"100")));
+        assertEquals(1,store.recoverVisibility(route,16));
+        admin("UPDATE attempt SET dispatched_at=clock_timestamp()-interval '2 seconds' WHERE id='" + dispatch.attempt() + "'");
+        var prior = store.asOf(route,Instant.now()).orElseThrow();
+        var next = store.reserve(lease,GAP,WIRE).orElseThrow();
+        assertEquals(Admission.STORED,store.append(binding,next,edition(source.plusSeconds(1),"original",null,Observation.Change.ORIGINAL,"101")));
+        var cut = Instant.now();
+        var during = store.asOf(route,cut);
+        assertEquals(1,store.recoverVisibility(route,16));
+        assertEquals(prior.revisionId(),open().asOf(route,cut).orElseThrow().revisionId());
+        assertEquals(source.plusSeconds(1),store.asOf(route,Instant.now()).orElseThrow().source());
+        assertEquals(Optional.of(prior),during,"A pending new source timestamp must not rewrite an earlier snapshot");
     }
 
     @Test
@@ -320,7 +362,11 @@ class OperationalQuotePostgresTest {
         assertEquals(Admission.DENIED, store.append(binding, correction, updated));
         approveRevision(route, updated);
         assertEquals(Admission.STORED, store.append(binding, correction, updated));
+        var pendingAmendment = Instant.now();
+        assertTrue(store.asOf(route,pendingAmendment).isEmpty());
         assertEquals(1, store.recoverVisibility(route, 16));
+        assertTrue(open().asOf(route,pendingAmendment).isEmpty());
+        assertEquals("original",open().asOf(route,prior).orElseThrow().edition());
         var revised = Instant.now();
         assertEquals("corrected", open().asOf(route, revised).orElseThrow().edition());
         admin("UPDATE attempt SET dispatched_at=clock_timestamp()-interval '2 seconds' WHERE id='" + correction.attempt() + "'");
@@ -328,7 +374,10 @@ class OperationalQuotePostgresTest {
         var withdrawn = edition(source, "withdrawn", "corrected", Observation.Change.WITHDRAWAL, null);
         approveRevision(route, withdrawn);
         assertEquals(Admission.STORED, store.append(binding, withdrawal, withdrawn));
+        var pendingWithdrawal = Instant.now();
+        assertTrue(store.asOf(route,pendingWithdrawal).isEmpty());
         assertEquals(1, store.recoverVisibility(route, 16));
+        assertTrue(open().asOf(route,pendingWithdrawal).isEmpty());
         assertTrue(open().asOf(route, Instant.now()).orElseThrow().amount().isEmpty());
         assertEquals("corrected", open().asOf(route, revised).orElseThrow().edition());
         assertEquals("original", open().asOf(route, prior).orElseThrow().edition());

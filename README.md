@@ -4,7 +4,9 @@ This service is part of **Veryathis**. Develop from `C:\Users\vshls\Veryathis\gl
 
 GMIE is Zerored Service 4. It will qualify external evidence that may add predictive or risk information for NIFTY 50, configured NIFTY futures and configured NIFTY CE and PE contracts. India VIX remains S1-owned domestic context. External instruments supply context. The current deployment admits only NIFTY as the primary underlying.
 
-Phase 4.0A provides a Java 21 Spring Boot application with configuration validation, JSON logs, Actuator and optional isolated development infrastructure. All eight source families are disabled. See the [4.0A-R.1 closure report](docs/status/phase-4.0a-r.1.md) for current verification and open gates. The [4.0A-R review](docs/status/phase-4.0a-r.md) and [4.0A execution record](docs/status/phase-4.0a.md) preserve earlier evidence.
+**GMIE-01 holds live activation.** Start with the [requirements and verification register](docs/requirements/gmie-01.md), [execution and defects](docs/status/gmie-01.md) and [pre-live matrix](docs/testing/gmie-01.md). Approved v2 provides a restricted current index quote projection with explicit coverage gaps. Operational credentials, providers, recipient integration and predictive benefit remain unqualified. The checked-in defaults enable no real acquisition.
+
+Phase 4.0A introduced a Java 21 Spring Boot application with configuration validation, JSON logs, Actuator and optional isolated development infrastructure. All eight source families are disabled. See the [4.0A-R.1 closure report](docs/status/phase-4.0a-r.1.md) for the original foundation checks. The [4.0A-R review](docs/status/phase-4.0a-r.md) and [4.0A execution record](docs/status/phase-4.0a.md) preserve earlier evidence.
 
 [4.0B external source qualification](docs/status/phase-4.0b.md) documents the eight providers, acquisition and usage gates, intraday capability gaps and independent-review status. See [coverage](docs/requirements/external-information.md), [rights](docs/data-providers/rights.md) and [horizon feasibility](docs/financial-research/external-feasibility.md).
 

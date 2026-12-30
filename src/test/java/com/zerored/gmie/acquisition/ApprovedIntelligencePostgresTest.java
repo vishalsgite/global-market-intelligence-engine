@@ -12,6 +12,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.Executors;
@@ -81,7 +82,49 @@ final class ApprovedIntelligencePostgresTest {
             assertEquals(403, get(client, port, constituent.path(1, firstCut), feature.token()).statusCode());
             assertEquals(403, get(client, port, feature.path(3, firstCut), feature.token()).statusCode());
             assertEquals(403, get(client, port, feature.path(1, earlier.minusSeconds(600)), feature.token()).statusCode());
+            assertEquals(200,get(client,port,"/actuator/health/readiness",feature.token()).statusCode());
             var first = frame(client, port, feature, firstCut);
+            // Independent representative S3 reader. Only synthetic frames and no credential on disk.
+            var body = get(client,port,feature.path(1,firstCut),feature.token()).body();
+            var received = Instant.now();
+            var copy = temp.resolve("receipt.json");
+            try (var file = java.nio.channels.FileChannel.open(copy,java.nio.file.StandardOpenOption.CREATE_NEW,
+                    java.nio.file.StandardOpenOption.WRITE)) {
+                var bytes = StandardCharsets.UTF_8.encode(body);
+                while (bytes.hasRemaining()) file.write(bytes);
+                file.force(true);
+            }
+            var durable = Instant.now();
+            var parsed = tools.jackson.databind.json.JsonMapper.builder().build().readTree(java.nio.file.Files.readString(copy));
+            assertEquals("gmie-intelligence-v2",parsed.path("schema").asString());
+            assertEquals("OPERATIONAL",parsed.path("mode").asString());
+            assertEquals("SERVICE_3",parsed.path("audience").asString());
+            assertEquals("NIFTY",parsed.path("underlying").asString());
+            assertEquals(feature.edition().toString(),parsed.path("scope").asString());
+            assertEquals("MINUTES:1",parsed.path("horizon").asString());
+            assertEquals("DEGRADED",parsed.path("state").asString());
+            assertEquals(first.assessmentId(),parsed.path("assessmentId").asString());
+            assertEquals(firstCut,Instant.parse(parsed.path("decision").asString()));
+            assertFalse(received.isBefore(Instant.parse(parsed.path("generated").asString())));
+            assertFalse(durable.isBefore(received));
+            var expiry = Instant.parse(parsed.path("expires").asString());
+            java.util.function.Predicate<Instant> known = when -> durable.isBefore(when) && when.isBefore(expiry);
+            assertFalse(known.test(firstCut));
+            assertFalse(known.test(durable));
+            assertTrue(known.test(durable.plusNanos(1)));
+            assertFalse(known.test(expiry));
+            int observed = 0;
+            for (var cell : parsed.path("rows")) {
+                if ("permitted-market".equals(cell.path("subject").asString())) {
+                    assertEquals("101",cell.path("fields").path("value").asString());
+                    assertEquals("INDEX_POINTS",cell.path("fields").path("unit").asString());
+                    observed++;
+                } else if ("closed-market".equals(cell.path("subject").asString()) && cell.path("fields").has("value")) {
+                    // This second session can still be open at the early cut.
+                    assertEquals("110",cell.path("fields").path("value").asString());
+                } else assertFalse(cell.path("fields").has("value"));
+            }
+            assertEquals(1,observed);
             assertEquals("OPERATIONAL", first.mode());
             assertEquals("101", row(first, "permitted-market").fields().get("value"));
             assertEquals(first.assessmentId(), frame(client, port, feature, firstCut).assessmentId());
@@ -102,11 +145,22 @@ final class ApprovedIntelligencePostgresTest {
             var afterCorrection = applyEdition(reopened, source, view.source(), "correction", "original", Observation.Change.CORRECTION, "109");
             var revised = row(frame(client, port, feature, afterCorrection), "permitted-market");
             assertEquals("CORRECTED", revised.state());
+            assertEquals(view.revisionId(),revised.fields().get("parentRevisionV1"),
+                    "Native label " + revised.predecessor() + " cannot be joined to parent ID");
             assertEquals("109", revised.fields().get("value"));
             assertEquals("107", row(frame(client, port, feature, changedCut), "permitted-market").fields().get("value"));
-            var afterWithdrawal = applyEdition(reopened, source, view.source(), "withdrawal", "correction", Observation.Change.WITHDRAWAL, null);
+            assertEquals(view.logicalId(),revised.fields().get("logicalObservationV1"));
+            var secondCut = applyEdition(reopened, source, view.source(), "second", "correction", Observation.Change.CORRECTION,"110");
+            var second = row(frame(client,port,feature,secondCut),"permitted-market");
+            assertEquals("110",second.fields().get("value"));
+            assertEquals(revised.revision(),second.fields().get("parentRevisionV1"));
+            assertEquals("109",row(frame(client,port,feature,afterCorrection),"permitted-market").fields().get("value"));
+            var afterWithdrawal = applyEdition(reopened, source, view.source(), "withdrawal", "second", Observation.Change.WITHDRAWAL, null);
             var withdrawn = row(frame(client, port, feature, afterWithdrawal), "permitted-market");
             assertEquals("WITHDRAWN", withdrawn.state());
+            assertEquals(second.revision(),withdrawn.fields().get("parentRevisionV1"));
+            assertEquals("second",withdrawn.predecessor());
+            assertEquals(view.logicalId(),withdrawn.fields().get("logicalObservationV1"));
             assertFalse(withdrawn.fields().containsKey("value"));
 
             measureSameRoute(client, port, reopened, source, live, feature, constituent);
@@ -147,18 +201,65 @@ final class ApprovedIntelligencePostgresTest {
         var before = repository.progress(route).orElseThrow().editions();
         var measurements = new ArrayList<Long>();
         var errors = new AtomicInteger();
+        var disclosed = new AtomicInteger();
+        var withdrawn = new AtomicInteger();
+        var masked = new AtomicInteger();
+        var deadline = new AtomicInteger();
+        var values = new java.util.concurrent.ConcurrentHashMap<Instant,String>();
         long started = System.nanoTime();
         try (var writer = workerAfterExpiry(repository, route, live); var threads = Executors.newFixedThreadPool(4)) {
             writer.start();
             for (int batch=0; batch<8; batch++) {
-                live.set(new Sample(Instant.now().minusSeconds(1), Integer.toString(120+batch), "GLOBAL_INDEX|Invented 50"));
+                var sample = new Sample(Instant.now().minusSeconds(1), Integer.toString(120+batch), "GLOBAL_INDEX|Invented 50");
+                values.put(Instant.ofEpochMilli(sample.source().toEpochMilli()),sample.value());
+                live.set(sample);
                 var pending = new ArrayList<java.util.concurrent.Future<Long>>();
                 for (int request=0; request<8; request++) {
                     var target = request%2==0 ? feature : constituent;
                     pending.add(threads.submit(() -> {
                         long at = System.nanoTime();
-                        var response = get(client, port, target.path(1, Instant.now()), target.token());
-                        if (response.statusCode()!=200) errors.incrementAndGet();
+                        var cut = Instant.now();
+                        var response = get(client, port, target.path(1, cut), target.token());
+                        if (response.statusCode()!=200) {
+                            System.out.printf("GMIE rejection status=%d audience=%s%n",response.statusCode(),target.audience());
+                            errors.incrementAndGet();
+                        } else {
+                            var frame = IntelligenceWire.decode(response.body().getBytes(StandardCharsets.UTF_8));
+                            assertEquals("OPERATIONAL",frame.mode());
+                            assertEquals(target.audience(),frame.audience().name());
+                            assertEquals(target.edition().toString(),frame.scope());
+                            assertEquals(cut,Instant.parse(frame.decision()));
+                            assertEquals(IntelligenceWire.State.DEGRADED,frame.state());
+                            assertEquals(4,frame.rows().size());
+                            assertEquals("UNAVAILABLE",row(frame,"unbound-intelligence-categories").state());
+                            for (var cell : List.of("stale-market","closed-market")) {
+                                var withheld = row(frame,cell);
+                                assertEquals(cell.startsWith("stale") ? "STALE" : "SESSION_CLOSED",withheld.state());
+                                assertFalse(withheld.fields().containsKey("value"));
+                            }
+                            var quote = row(frame,"permitted-market");
+                            var proof = quote.evidence().getFirst();
+                            assertTrue(Instant.parse(proof.committed()).isBefore(cut));
+                            assertTrue(Instant.now().isBefore(Instant.parse(frame.expires())));
+                            if ("WITHDRAWN".equals(quote.state())) {
+                                assertFalse(quote.fields().containsKey("value"));
+                                withdrawn.incrementAndGet();
+                            } else {
+                                assertEquals("QUALIFIED",quote.state());
+                                var expected = values.get(Instant.parse(proof.clocks().get("source")));
+                                assertNotNull(expected);
+                                if (target == feature) {
+                                    assertEquals(expected,quote.fields().get("value"));
+                                    assertEquals("INDEX_POINTS",quote.fields().get("unit"));
+                                    disclosed.incrementAndGet();
+                                    if (System.nanoTime()-at <= TimeUnit.SECONDS.toNanos(1)) deadline.incrementAndGet();
+                                } else {
+                                    assertFalse(quote.fields().containsKey("value"));
+                                    assertEquals("AUTHORIZATION_DENIED",quote.fields().get("valueState"));
+                                    masked.incrementAndGet();
+                                }
+                            }
+                        }
                         return System.nanoTime()-at;
                     }));
                 }
@@ -174,6 +275,11 @@ final class ApprovedIntelligencePostgresTest {
                 measurements.size(), editions, errors.get(), (System.nanoTime()-started)/1e6, measurements.get(31)/1e6,
                 measurements.get(60)/1e6, measurements.get(63)/1e6);
         assertEquals(0, errors.get());
+        assertEquals(64,disclosed.get()+masked.get()+withdrawn.get());
+        assertTrue(disclosed.get()>0 && masked.get()>0);
+        System.out.printf(java.util.Locale.ROOT,
+                "GMIE cells=256 disclosed=%d masked=%d withdrawn=%d stale=64 closed=64 unavailable=64 decoded_within_1s=%d p90_ms=%.1f%n",
+                disclosed.get(),masked.get(),withdrawn.get(),deadline.get(),measurements.get(57)/1e6);
     }
 
     private record Sample(Instant source, String value, String instrument) { }

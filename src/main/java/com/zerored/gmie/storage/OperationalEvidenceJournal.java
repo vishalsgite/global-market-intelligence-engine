@@ -131,12 +131,24 @@ public final class OperationalEvidenceJournal {
         return append(stream,observation,Optional.empty(),0,Optional.empty(),List.of(segment,origin,calendar,venue,version));
     }
 
+    // A broker read may finish on the same clock tick as qualification. Only a new
+    // observation of the clock can establish order. Never advance a supplied decision cut.
+    static Instant admissionTime(Clock clock, TemporalEvidence clocks, boolean broker) {
+        var at = clock.instant();
+        var stamp = clocks.clocks().get(Field.QUALIFICATION);
+        if (broker && stamp != null && stamp.bounds().map(TemporalEvidence.Bounds::latest).filter(at::equals).isPresent()) {
+            java.util.concurrent.locks.LockSupport.parkNanos(Duration.ofMillis(1).toNanos());
+            return clock.instant();
+        }
+        return at;
+    }
+
     private OperationalRepository.Admission append(Stream stream, Observation observation, Optional<BrokerPin> broker, long offset,
                                                      Optional<BrokerMarketIdentity> authority, List<String> calendarScope) {
         requireEnvironment(stream);
         var claim = observation.claim();
         var clocks = observation.temporal();
-        var at = clock.instant();
+        var at = admissionTime(clock, clocks, authority.isPresent());
         var cutoff = new TemporalEvidence.Cut(at, at, mode(stream), TemporalEvidence.Use.KNOWN_CONTEXT, Optional.empty());
         var sourceAt = sourceClock(observation);
         // The database confers consumer durability. A delivery's declaration cannot do that.

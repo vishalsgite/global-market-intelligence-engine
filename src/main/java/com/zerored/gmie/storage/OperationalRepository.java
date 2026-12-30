@@ -171,12 +171,16 @@ public final class OperationalRepository {
         return purge(janitor, installation, environment, stream, batch, "SELECT gmie_operational.purge_normalized(?,?)");
     }
 
-    private static int purge(DataSource janitor, UUID installation, Environment environment, UUID scope, int batch, String sql) {
+    public static int purgeSubscription(DataSource janitor, UUID installation, Environment environment, UUID subscription) {
+        return purge(janitor, installation, environment, subscription, null, "SELECT gmie_operational.purge_mbdc_positions(?)");
+    }
+
+    private static int purge(DataSource janitor, UUID installation, Environment environment, UUID scope, Integer batch, String sql) {
         try (var connection = janitor.getConnection()) {
             verify(connection, installation, environment, JANITOR);
             try (var statement = connection.prepareStatement(sql)) {
                 statement.setObject(1, scope);
-                statement.setInt(2, batch);
+                if (batch != null) statement.setInt(2, batch);
                 statement.setQueryTimeout(5);
                 try (var row = statement.executeQuery()) {
                     if (!row.next()) throw new Unavailable("purge disposition", null);
@@ -197,6 +201,26 @@ public final class OperationalRepository {
         return query("SELECT id,account_id,dataset,instrument,opens_at,closes_at FROM gmie_operational.acquisition_now WHERE id=?",
                 row -> new AccountRoute(new Route(row.getObject(1, UUID.class), row.getString("dataset"), row.getString("instrument")),
                         row.getObject("account_id", UUID.class), window(row)), route);
+    }
+
+    public boolean storageAvailable() {
+        return query("SELECT true FROM public.gmie_operational_installation WHERE installation=? AND environment=?",
+                row -> row.getBoolean(1),installation,environment.name()).orElse(false);
+    }
+
+    /** One bounded snapshot regardless of route count. No values or route IDs leave this check. */
+    public int currentRoutes(List<UUID> routes, Optional<UUID> account, Instant now, Eligibility.RolePolicy freshness) {
+        if (routes.isEmpty()) return 0;
+        if (routes.size() > 32) throw new IllegalArgumentException("Too many routes");
+        return queryMany("""
+                SELECT a.opens_at,a.closes_at,q.source_at
+                FROM gmie_operational.acquisition_now a
+                CROSS JOIN LATERAL gmie_operational.quote_at(a.id,?) q
+                WHERE a.id=ANY(?::uuid[]) AND a.account_id=COALESCE(?::uuid,a.account_id)
+                  AND q.amount IS NOT NULL AND q.action IN ('ORIGINAL','CORRECTION')
+                """, row -> current(window(row),time(row,"source_at"),now,freshness),
+                sqlTime(now),routes.toArray(UUID[]::new),account.orElse(null)).stream()
+                .filter(state -> state == MarketContext.Current.QUALIFIED).mapToInt(ignored -> 1).sum();
     }
 
     public Optional<Lease> acquire(UUID route, UUID owner, Duration duration) {
@@ -264,11 +288,11 @@ public final class OperationalRepository {
     public record PlanQuote(String recipient, String policy, Instant planExpiry, String cell, String state, String revision,
                             String predecessor, BigDecimal amount, String unit, String basis, Instant source, Instant generated,
                             Instant received, Instant committed, Instant visible, Instant expires, String calendar,
-                            String definition, boolean discloseValue) { }
+                            String definition, boolean discloseValue, String subjectId, String parentRevision) { }
 
     public List<PlanQuote> intelligenceQuotes(UUID plan, UUID edition, String audience, String digest, Instant cutoff, int horizon) {
         if (digest == null || !digest.matches("[0-9a-f]{64}")) return List.of();
-        var quotes = queryMany("SELECT * FROM gmie_operational.intelligence_quote_view(?,?,?,?,?,?)", row -> {
+        var quotes = queryMany("SELECT * FROM gmie_operational.intelligence_quote_lineage_v1(?,?,?,?,?,?)", row -> {
             var state = row.getString("state");
             var amount = row.getBigDecimal("amount");
             var source = optionalTime(row, "source_at");
@@ -284,7 +308,8 @@ public final class OperationalRepository {
                     row.getString("cell"), state, row.getString("revision"), row.getString("predecessor"), amount,
                     row.getString("unit"), row.getString("basis"), source, optionalTime(row, "generated_at"),
                     optionalTime(row, "received_at"), optionalTime(row, "committed_at"), optionalTime(row, "visible_at"),
-                    optionalTime(row, "expires_at"), row.getString("calendar"), row.getString("definition"), row.getBoolean("disclose_value"));
+                    optionalTime(row, "expires_at"), row.getString("calendar"), row.getString("definition"), row.getBoolean("disclose_value"),
+                    row.getString("subject_id"),row.getString("parent_revision"));
         }, plan, edition, audience, digest, sqlTime(cutoff), horizon);
         if (quotes.size() > 32) throw new Unavailable("approved intelligence quote bound", null);
         return quotes;

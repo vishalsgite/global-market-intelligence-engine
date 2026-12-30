@@ -118,14 +118,20 @@ public final class OperationalQuoteWorker implements AutoCloseable {
     public Result state() { return state; }
     public Map<UUID, Result> routeStates() { return Map.copyOf(outcomes); }
 
-    public boolean hasCurrentCoverage() {
-        if (state == Result.CANCELLED) return false;
+    public record Coverage(int required, int current) {
+        public boolean complete() { return required > 0 && current == required; }
+    }
+
+    public boolean hasCurrentCoverage() { return coverage().complete(); }
+
+    public Coverage coverage() {
         var now = clock.instant();
-        return outcomes.entrySet().stream().filter(e -> e.getValue() == Result.STORED || e.getValue() == Result.DUPLICATE)
-                .anyMatch(e -> store.accountRoute(e.getKey()).flatMap(route ->
-                        store.asOf(e.getKey(), now).filter(quote -> quote.amount().isPresent()
-                                && OperationalRepository.current(route.session(), quote.source(), now, settings.freshness())
-                                        == MarketContext.Current.QUALIFIED)).isPresent());
+        var active = settings.routes().stream().filter(id -> {
+            var result = outcomes.get(id);
+            return result == Result.STORED || result == Result.DUPLICATE;
+        }).toList();
+        int current = store.currentRoutes(active,settings.account(),now,settings.freshness());
+        return new Coverage(settings.routes().size(),state == Result.CANCELLED ? 0 : current);
     }
 
     public Result poll() {

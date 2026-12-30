@@ -66,6 +66,46 @@ class ContextAlignmentTest {
     private static final GmieProperties SETTINGS = new GmieProperties(GmieProperties.Underlying.NIFTY, Set.of(), List.of(1, 5),
             Set.of(GmieProperties.ResearchWindow.NEXT_SESSION_OPEN, GmieProperties.ResearchWindow.ONE_TRADING_DAY), null, null);
 
+    private static Optional<MbdcInput.CalendarResult> calendarWithCutoff(MbdcInput.Segment segment, String end) {
+        var day = """
+                {"evidenceId":"40000000-0000-0000-0000-000000000001","date":"2025-01-03","type":"REGULAR",
+                 "start":"%s","end":"%s","sourceReference":"invented-market-calendar","publishedAt":null,
+                 "recordedAt":"%s","expiringIndexContractsEnd":%s}
+                """.formatted(instant(0),instant(400),instant(-90),end);
+        var body = """
+                {"status":"COMPLETE","segment":"%s","endDate":"2025-01-03","knownBy":"%s",
+                 "sessions":[%s],"coveredDays":[%s]}
+                """.formatted(segment,instant(-70),day,day);
+        return MbdcInput.calendar(wire(body),segment,"domestic","fixture-india","calendar-v1",CALENDAR,arrival(-65));
+    }
+
+    @Test
+    void derivativesCutoffMustBelongToAnOpenDerivativeSession() {
+        assertTrue(calendarWithCutoff(MbdcInput.Segment.NSE_EQUITY, "\"" + instant(300) + "\"").isEmpty());
+        for (int seconds : new int[]{-1,0,401}) {
+            assertTrue(calendarWithCutoff(MbdcInput.Segment.NSE_FNO, "\"" + instant(seconds) + "\"").isEmpty());
+        }
+    }
+
+    @Test
+    void expiryAndNonExpiryHaveSeparateEndBoundsAndProofs() {
+        var date = LocalDate.of(2025,1,3);
+        var first = calendarWithCutoff(MbdcInput.Segment.NSE_FNO,"\"" + instant(300) + "\"").orElseThrow();
+        var amended = calendarWithCutoff(MbdcInput.Segment.NSE_FNO,"\"" + instant(400) + "\"").orElseThrow();
+        var unknown = calendarWithCutoff(MbdcInput.Segment.NSE_FNO,"null").orElseThrow();
+        assertEquals(first.proof().claim(),amended.proof().claim());
+        assertNotEquals(first.proof(),amended.proof());
+        var expiring = first.indexFutureSession(date,date).orElseThrow().window().orElseThrow();
+        assertTrue(expiring.contains(instant(299)));
+        assertFalse(expiring.contains(instant(300)));
+        assertTrue(first.indexFutureSession(date,date.plusDays(1)).orElseThrow().window().orElseThrow().contains(instant(300)));
+        assertEquals(instant(400),amended.indexFutureSession(date,date).orElseThrow().window().orElseThrow().until());
+        assertTrue(unknown.indexFutureSession(date,date).isEmpty());
+        assertTrue(first.indexFutureSession(date,date.minusDays(1)).isEmpty());
+        assertTrue(first.indexFutureSession(date.plusDays(1),date.plusDays(1)).isEmpty());
+        assertTrue(calendarWithCutoff(MbdcInput.Segment.NSE_EQUITY,"null").orElseThrow().indexFutureSession(date,date).isEmpty());
+    }
+
     @Test
     void mbdcWireCalendarTickAndCandleEditionsEnterExactDomesticCuts() {
         var f = new Fixture();

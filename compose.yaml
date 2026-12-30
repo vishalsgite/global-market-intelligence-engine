@@ -24,6 +24,8 @@ services:
   postgres:
     profiles: [standalone]
     image: postgres:16-alpine@sha256:74da1b01945a2d0fa0970e7fdcb172e5b8efc45f87d0ead19be6f95f0c0e663d
+    # Required by the operational journal for new transactions. A restore still needs requalification.
+    command: ["postgres", "-c", "track_commit_timestamp=on"]
     environment:
       POSTGRES_DB: gmie
       POSTGRES_USER: gmie

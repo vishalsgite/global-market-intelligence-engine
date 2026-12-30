@@ -78,6 +78,18 @@ class SurpriseEngineTest {
     }
 
     @Test
+    void randomizedSignedHundredthsMatchIndependentIntegerOracle() {
+        var generator = new java.util.Random(41_001);
+        for (int i=0;i<128;i++) {
+            int actual = generator.nextInt(-500,2001);
+            int expectation = generator.nextInt(-500,2001);
+            exactMatchedNumbersHaveAStatisticalSignAndNoMarketDirection(BigDecimal.valueOf(actual,2).toPlainString(),
+                    BigDecimal.valueOf(expectation,2).toPlainString(), BigDecimal.valueOf(actual-expectation,2).toPlainString(),
+                    actual == expectation ? Sign.INLINE : actual > expectation ? Sign.ABOVE : Sign.BELOW);
+        }
+    }
+
+    @Test
     void scheduleAndMissingInputsDoNotBecomeActualOrExpectation() {
         var f = new Fixture();
         f.schedule(CURRENT, 20, 100);

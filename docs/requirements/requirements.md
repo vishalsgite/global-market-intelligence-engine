@@ -1,5 +1,7 @@
 # Requirements and traceability
 
+[GMIE-01 acceptance, source pins and outstanding work by requirement](gmie-01.md) refine the requirements below.
+
 [Provider acquisition, authorization and fixture verification trace](../status/phase-4.1b.1-4.1c.1.md#executed-scenarios) · [Lifecycle and current-constituent remediation trace](../status/phase-4.1b.1-4.1c.1-r.1.md#verification)
 
 GMIE exists to assess whether external developments add timely, financially meaningful information for NIFTY prices, volatility, liquidity, tail risk or forecast reliability. Use cases include an unexpected MPC decision, an exchange rule affecting liquidity, an overnight energy shock, an earnings release with meaningful index exposure, and a degraded source requiring safe fallback. An absence of eligible evidence is a legitimate outcome.

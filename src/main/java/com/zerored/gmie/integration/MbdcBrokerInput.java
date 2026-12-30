@@ -1,6 +1,8 @@
 package com.zerored.gmie.integration;
 
 import com.zerored.gmie.evidence.Observation;
+import com.zerored.gmie.source.global.GlobalMarketOfflineMapper;
+import com.zerored.gmie.temporal.TemporalEvidence;
 import com.zerored.gmie.storage.OperationalEvidenceJournal;
 import com.zerored.gmie.storage.OperationalRepository;
 import java.time.Clock;
@@ -34,6 +36,24 @@ public final class MbdcBrokerInput implements AutoCloseable {
     @FunctionalInterface
     public interface Decoder {
         Optional<Observation> decode(byte[] wire, MbdcInput.Delivery delivery, Instant received);
+    }
+
+    // Production binds the decoder to this journal, stream and transport. A client-supplied
+    // Optional<Observation> cannot attest a production record or recover its predecessor.
+    private record BoundDecoder(MbdcInput.BrokerBinding binding, GlobalMarketOfflineMapper mapper,
+                                OperationalEvidenceJournal journal, OperationalEvidenceJournal.Stream stream, Clock clock) implements Decoder {
+        MbdcInput.Market market(byte[] wire, MbdcInput.Delivery delivery, Instant received) {
+            var arrival = new MbdcInput.Arrival("mbdc-broker-receipt",received,received,received,received,
+                    TemporalEvidence.Origin.CONTEMPORANEOUS);
+            var cut = new TemporalEvidence.Cut(received,received,TemporalEvidence.Mode.LIVE,
+                    TemporalEvidence.Use.KNOWN_CONTEXT,Optional.empty());
+            return MbdcInput.acceptedBroker(wire,delivery,binding,arrival,mapper,Optional.empty(),
+                    Optional.of(new MbdcInput.History(clock,subject -> journal.history(stream,subject,cut))));
+        }
+
+        @Override public Optional<Observation> decode(byte[] wire, MbdcInput.Delivery delivery, Instant received) {
+            return market(wire,delivery,received).fact();
+        }
     }
 
     private final OperationalEvidenceJournal journal;
@@ -101,10 +121,25 @@ public final class MbdcBrokerInput implements AutoCloseable {
         }
     }
 
+    public static MbdcBrokerInput authenticated(OperationalEvidenceJournal journal, OperationalEvidenceJournal.Stream stream,
+                                                OperationalEvidenceJournal.BrokerPin pin, TlsPolicy policy,
+                                                String principal, String credential, MbdcInput.BrokerBinding binding,
+                                                GlobalMarketOfflineMapper mapper, Clock clock) {
+        if (journal.environment() != OperationalRepository.Environment.PRODUCTION
+                || !binding.provider().equals(policy.sourceProvider()) || !binding.dataset().equals(stream.dataset().id())) {
+            throw new IllegalArgumentException("Incompatible authenticated market stream");
+        }
+        return authenticated(journal,stream,pin,policy,principal,credential,
+                new BoundDecoder(binding,Objects.requireNonNull(mapper),journal,stream,clock),clock);
+    }
+
     /** The same TLS transport is used by the isolated broker and by explicitly provisioned live installations. */
     public static MbdcBrokerInput authenticated(OperationalEvidenceJournal journal, OperationalEvidenceJournal.Stream stream,
                                                 OperationalEvidenceJournal.BrokerPin pin, TlsPolicy policy,
                                                 String principal, String credential, Decoder decoder, Clock clock) {
+        if (journal.environment() == OperationalRepository.Environment.PRODUCTION && !(decoder instanceof BoundDecoder)) {
+            throw new IllegalArgumentException("Production requires a bound MBDC decoder");
+        }
         if (principal == null || !principal.matches("[A-Za-z0-9_-]{1,80}") || credential == null
                 || !credential.matches("[A-Za-z0-9_-]{20,160}") || journal.nextPosition(stream,pin).isEmpty()) {
             throw new IllegalArgumentException("No eligible MBDC subscription or restricted credential");
@@ -152,6 +187,7 @@ public final class MbdcBrokerInput implements AutoCloseable {
             if (!consumer.assignment().contains(partition)) consumer.assign(java.util.List.of(partition));
             long next = position.orElseThrow();
             if (consumer.beginningOffsets(java.util.List.of(partition), IO).get(partition) > next) return Status.RETENTION_LOST;
+            if (consumer.endOffsets(List.of(partition),IO).get(partition) < next) return Status.GAP;
             consumer.seek(partition, next);
             Status state = Status.IDLE;
             for (var record : consumer.poll(wait).records(partition)) {
@@ -162,7 +198,8 @@ public final class MbdcBrokerInput implements AutoCloseable {
                 var delivery = new MbdcInput.Delivery(live ? MbdcInput.DeliveryLane.AUTHENTICATED_BROKER
                         : MbdcInput.DeliveryLane.ACCEPTED_STREAM_FIXTURE, sourceProvider,
                         record.topic(), record.key(), record.partition(), record.offset());
-                var boundIdentity = live ? MbdcInput.authorizationKey(record.value(), delivery, received) : Optional.<MbdcInput.ExclusionKey>empty();
+                if (live && !compatibleHeaders(record)) return Status.UNQUALIFIED;
+                var boundIdentity = live ? MbdcInput.exclusionKey(record.value(), delivery, received) : Optional.<MbdcInput.ExclusionKey>empty();
                 if (live && boundIdentity.isEmpty()) return Status.UNQUALIFIED;
                 var authority = boundIdentity.map(identity -> journal.brokerScope(stream,pin,sourceProvider,identity.instrument(),
                         identity.token(),identity.observed(),received));
@@ -170,10 +207,17 @@ public final class MbdcBrokerInput implements AutoCloseable {
                     return Status.CONTRADICTORY;
                 }
                 if (live && authority.filter(scope -> scope==OperationalEvidenceJournal.BrokerScope.UNKNOWN).isPresent()) return Status.UNAUTHORIZED;
-                var qualified = !live || authority.filter(scope -> scope==OperationalEvidenceJournal.BrokerScope.INCLUDED).isPresent()
-                        ? decoder.decode(record.value(), delivery, received) : Optional.<Observation>empty();
+                Optional<Observation> qualified = Optional.empty();
+                if (!live) {
+                    qualified = decoder.decode(record.value(),delivery,received);
+                } else if (authority.orElseThrow() == OperationalEvidenceJournal.BrokerScope.INCLUDED) {
+                    var market = ((BoundDecoder)decoder).market(record.value(),delivery,received);
+                    if (market.state() == MbdcInput.State.MISSING_PREDECESSOR) return Status.MISSING_PREDECESSOR;
+                    if (market.state() != MbdcInput.State.QUALIFIED) return Status.UNQUALIFIED;
+                    qualified = market.fact();
+                }
                 if (qualified.isEmpty()) {
-                    var excluded = MbdcInput.exclusionKey(record.value(), delivery, received);
+                    var excluded = live ? boundIdentity : MbdcInput.exclusionKey(record.value(), delivery, received);
                     if (excluded.isEmpty()) return Status.UNQUALIFIED;
                     var identity = excluded.orElseThrow();
                     var scope = journal.brokerScope(stream, pin, delivery.provider(), identity.instrument(), identity.token(),
@@ -221,6 +265,15 @@ public final class MbdcBrokerInput implements AutoCloseable {
         var description = admin.describeTopics(java.util.List.of(pin.topic())).allTopicNames()
                 .get(IO.toMillis(), TimeUnit.MILLISECONDS).get(pin.topic());
         return pin.topicId().equals(description.topicId().toString()) && description.partitions().size() > pin.partition();
+    }
+
+    static boolean compatibleHeaders(ConsumerRecord<String,byte[]> record) {
+        var scopes = record.headers().headers("mbdc-candle-scope").iterator();
+        if ("marketdata.ticks.normalized".equals(record.topic())) return !scopes.hasNext();
+        // The publisher explicitly does not attest scope. Require its single known marker
+        // AND independent current database scope, even for metadata-only exclusions.
+        return scopes.hasNext() && java.util.Arrays.equals(scopes.next().value(),
+                "UNVERIFIED_V1".getBytes(java.nio.charset.StandardCharsets.US_ASCII)) && !scopes.hasNext();
     }
 
     private static boolean canonicalKey(ConsumerRecord<String, byte[]> record) {

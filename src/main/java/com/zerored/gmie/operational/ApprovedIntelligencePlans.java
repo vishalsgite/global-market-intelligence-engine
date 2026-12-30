@@ -52,6 +52,8 @@ public final class ApprovedIntelligencePlans {
         var rows = new ArrayList<IntelligenceWire.Row>();
         for (var quote : quotes) {
             if (quote.expires() != null && quote.expires().isBefore(expires)) expires = quote.expires();
+            if (quote.revision() != null && (quote.subjectId() == null
+                    || (quote.predecessor() == null) != (quote.parentRevision() == null))) return Optional.empty();
             rows.add(project(quote));
         }
         // All values came from a single statement at the fixed cut. A second authorization/visibility
@@ -72,6 +74,8 @@ public final class ApprovedIntelligencePlans {
         var fields = new java.util.TreeMap<String, String>();
         var evidence = List.<IntelligenceWire.Evidence>of();
         if (quote.revision() != null) {
+            fields.put("logicalObservationV1", quote.subjectId());
+            if (quote.parentRevision() != null) fields.put("parentRevisionV1",quote.parentRevision());
             fields.put("calendarVersion", quote.calendar());
             fields.put("definition", quote.definition());
             fields.put("role", "CURRENT_MARKET");

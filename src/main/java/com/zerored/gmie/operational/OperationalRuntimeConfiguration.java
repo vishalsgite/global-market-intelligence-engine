@@ -76,10 +76,16 @@ class OperationalRuntimeConfiguration {
         return args -> {
             var route = settings.getProperty(PREFIX + "purge-route");
             var stream = settings.getProperty(PREFIX + "purge-stream");
-            if ((route == null) == (stream == null)) throw new IllegalArgumentException("Select exactly one operational purge scope");
+            var subscription = settings.getProperty(PREFIX + "purge-subscription");
+            if (java.util.stream.Stream.of(route,stream,subscription).filter(java.util.Objects::nonNull).count() != 1) {
+                throw new IllegalArgumentException("Select exactly one operational purge scope");
+            }
             var janitor = operationalDatasource(settings, "janitor");
             if (route != null) {
                 OperationalRepository.purge(janitor, installation(settings), OperationalRepository.Environment.PRODUCTION, UUID.fromString(route), 256);
+            } else if (subscription != null) {
+                OperationalRepository.purgeSubscription(janitor,installation(settings),OperationalRepository.Environment.PRODUCTION,
+                        UUID.fromString(subscription));
             } else {
                 OperationalRepository.purgeNormalized(janitor, installation(settings), OperationalRepository.Environment.PRODUCTION, UUID.fromString(stream), 256);
             }
@@ -108,16 +114,25 @@ class OperationalRuntimeConfiguration {
 
     @Bean
     @Profile("operational")
-    HealthIndicator operationalReadiness(org.springframework.beans.factory.ObjectProvider<OperationalQuoteWorker> worker) {
+    HealthIndicator operationalReadiness(org.springframework.beans.factory.ObjectProvider<OperationalQuoteWorker> worker,
+                                         org.springframework.beans.factory.ObjectProvider<OperationalRepository> storage,
+                                         org.springframework.beans.factory.ObjectProvider<OperationalContextController> output) {
         return () -> {
             var active = worker.getIfAvailable();
-            if (active == null) return Health.outOfService().withDetail("quoteAcquisition", "DISABLED").build();
-            var state = active.state();
+            var repository = storage.getIfAvailable();
             try {
-                var health = active.hasCurrentCoverage() ? Health.up() : Health.outOfService();
-                return health.withDetail("quoteAcquisition", state.name()).build();
+                if (repository == null || !repository.storageAvailable()) {
+                    return Health.outOfService().withDetail("storage", "UNAVAILABLE").build();
+                }
+                boolean serving = output.getIfAvailable() != null;
+                var coverage = active == null ? new OperationalQuoteWorker.Coverage(0,0) : active.coverage();
+                var health = (active == null ? serving : coverage.complete()) ? Health.up() : Health.outOfService();
+                return health.withDetail("storage","AVAILABLE").withDetail("servingEnabled",serving)
+                        .withDetail("quoteAcquisition",active == null ? "DISABLED" : active.state().name())
+                        .withDetail("requiredRoutes",coverage.required()).withDetail("currentRoutes",coverage.current())
+                        .withDetail("planCoverage","CHECK_PER_RESPONSE").withDetail("forecastEligible",false).build();
             } catch (OperationalRepository.Unavailable unavailable) {
-                return Health.outOfService().withDetail("quoteAcquisition", "STORAGE_UNAVAILABLE").build();
+                return Health.outOfService().withDetail("storage", "UNAVAILABLE").build();
             }
         };
     }
