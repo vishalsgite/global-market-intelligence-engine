@@ -40,6 +40,38 @@ class ProviderNewsScopeTest {
     private static final Dataset NEWS = dataset(UPSTOX_INSTRUMENT_NEWS);
 
     @Test
+    void failedDispatchAndRepeatedPagesCannotStandInForAnotherCompany() {
+        var planner = planner(clockAt(60), Optional.empty(), true, 300, 200);
+        var a = news(planner, 60, A_KEY).orElseThrow();
+        var b = news(planner, 60, B_KEY).orElseThrow();
+        var batches = List.of(a, a, b);
+        var turns = new OperationalIngestion.NewsTurns();
+        var empty = Optional.of(new ProviderAcquisition.Diagnostics(EMPTY_UNCONFIRMED, 1,
+                Optional.of(at(60)), Optional.empty(), Optional.empty()));
+        for (int i = 0; i < 2; i++) {
+            assertSame(a, turns.next(batches).orElseThrow());
+            turns.complete(empty);
+            assertEquals(1, turns.distinct());
+        }
+        for (var reason : List.of(BUSY, THROTTLED)) {
+            assertSame(b, turns.next(batches).orElseThrow());
+            turns.complete(Optional.of(new ProviderAcquisition.Diagnostics(reason, 0,
+                    Optional.empty(), Optional.empty(), Optional.empty())));
+            assertEquals(1, turns.distinct());
+        }
+        assertSame(b, turns.next(batches).orElseThrow());
+        turns.complete(empty);
+        assertEquals(2, turns.distinct());
+        turns.next(List.of(a, b));
+        turns.complete(empty);
+        assertEquals(1, turns.distinct());
+        assertSame(b, turns.next(List.of(news(planner, 60, A_KEY).orElseThrow(), b)).orElseThrow());
+        turns.complete(Optional.of(new ProviderAcquisition.Diagnostics(UNAUTHORIZED, 1,
+                Optional.empty(), Optional.empty(), Optional.empty())));
+        assertEquals(0, turns.distinct());
+    }
+
+    @Test
     void currentAdditionAndRemovalUseHalfOpenEffectiveBoundaries() {
         var clock = clockAt(59);
         var planner = planner(clock, Optional.empty(), true, 300, 200);
@@ -78,6 +110,27 @@ class ProviderNewsScopeTest {
             assertEquals(1, result.diagnostics().attempts());
             assertEquals(1, calls.get());
             assertEquals(1, delays.get());
+        }
+    }
+
+    @Test
+    void pageTwoCannotInheritPageOnePermissionAfterRemoval() {
+        var clock = clockAt(60);
+        var planner = planner(clock, Optional.empty(), true, 300, 200);
+        var first = news(planner, 60, A_KEY).orElseThrow();
+        var second = ProviderRequest.constituentNews(planner, new Cut(at(60), at(60), Mode.SYNTHETIC, Use.KNOWN_CONTEXT,
+                Optional.empty()), List.of(A_KEY), 2, 10).orElseThrow();
+        var calls = new AtomicInteger();
+        try (var runtime = runtime(clock, (a,b,c) -> {
+            calls.incrementAndGet();
+            return json(page(A_ISIN));
+        })) {
+            assertEquals(COMPLETE, runtime.fetch(plan(NEWS, first)).diagnostics().state());
+            clock.move(Duration.ofSeconds(40));
+            var denied = runtime.fetch(plan(NEWS, second)).diagnostics();
+            assertEquals(UNAUTHORIZED, denied.state());
+            assertEquals(0, denied.attempts());
+            assertEquals(1, calls.get());
         }
     }
 

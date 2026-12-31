@@ -634,6 +634,17 @@ class OperationalQuotePostgresTest {
         assertTrue(count >= 12 && count <= 128);
         var stats = new java.util.ArrayList<Long>();
         var failures = new AtomicInteger();
+        var reference = new java.util.HashMap<UUID, String>();
+        for (var page : pages) {
+            for (boolean feature : List.of(true, false)) {
+                UUID plan = feature ? page.features() : page.constituents();
+                var frame = intelligence(client, port, feature, plan, fixture.decision(), feature ? features : constituents);
+                assertFalse(frame.rows().isEmpty());
+                assertEquals(feature ? "SERVICE_3" : "CONSTITUENT_ENGINE", frame.audience().name());
+                assertEquals(fixture.decision(), Instant.parse(frame.decision()));
+                reference.put(plan, frame.assessmentId());
+            }
+        }
         long retries = store.snapshotRetries();
         long queries = store.snapshotQueries();
         long attempts = store.snapshotAttempts();
@@ -648,9 +659,17 @@ class OperationalQuotePostgresTest {
                 boolean feature = i % 2 == 0;
                 work.add(threads.submit(() -> {
                     long task = System.nanoTime();
-                    var status = get(client, port, intelligencePath(feature, feature ? page.features() : page.constituents(),
-                            fixture.decision()), feature ? features : constituents).statusCode();
-                    if (status != 200) failures.incrementAndGet();
+                    var plan = feature ? page.features() : page.constituents();
+                    var response = get(client, port, intelligencePath(feature, plan, fixture.decision()), feature ? features : constituents);
+                    if (response.statusCode() != 200) {
+                        failures.incrementAndGet();
+                        System.out.printf("GMIE operational rejected workload=%s status=%d%n", workload, response.statusCode());
+                    } else {
+                        var frame = com.zerored.gmie.integration.IntelligenceWire.decode(response.body().getBytes(StandardCharsets.UTF_8));
+                        assertEquals(reference.get(plan), frame.assessmentId());
+                        assertEquals(fixture.decision(), Instant.parse(frame.decision()));
+                        assertFalse(frame.rows().isEmpty());
+                    }
                     return System.nanoTime() - task;
                 }));
             }
@@ -664,6 +683,7 @@ class OperationalQuotePostgresTest {
                 store.snapshotAttempts() - attempts, percentile(stats, .50), percentile(stats, .95), percentile(stats, .99),
                 stats.size() / elapsed, (cpu.getProcessCpuTime() - startedCpu) / 1e6, gcMillis() - garbageCollection,
                 java.lang.management.ManagementFactory.getMemoryMXBean().getHeapMemoryUsage().getUsed());
+        assertEquals(0, failures.get());
     }
 
     private static long gcMillis() {
@@ -681,6 +701,7 @@ class OperationalQuotePostgresTest {
         }
         System.out.printf(java.util.Locale.ROOT, "GMIE operational full_cohort companies=50 audiences=2 pages=%d errors=%d wall_ms=%.1f%n",
                 fixture.pages().size() * 2, cohortFailures, (System.nanoTime() - cohortStart) / 1e6);
+        assertEquals(0, cohortFailures);
     }
 
     private static double percentile(List<Long> sorted, double p) {

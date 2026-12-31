@@ -225,7 +225,7 @@ Only an independently approved installation may supply an immutable subject inve
 
 ### Binding reference
 
-The [settings record](../../src/main/java/com/zerored/gmie/acquisition/MbdcReaderSettings.java) accepts these fields under `gmie-operational.mbdc` when enabled. Unknown nested properties fail binding. Use a distinct instance UUID for each deployment. One assignment is one pinned partition, worker, consumer, Admin client and at most one fetched batch. Workers execute serial SQL calls with no task queue or pool in this runtime. The cap also bounds concurrent connection use by readers. The quote and serving budgets are separate.
+The [settings record](../../src/main/java/com/zerored/gmie/acquisition/MbdcReaderSettings.java) accepts these fields under `gmie-operational.mbdc` when enabled. Unknown nested properties fail binding. Use a distinct instance UUID for each deployment. One assignment is one pinned partition, worker, consumer, Admin client and at most one fetched batch. Each worker executes serial SQL calls without a task queue. Reader, quote and serving checkouts share the [runtime pool](#gmie-03a-runtime-connections). The reader cap bounds the number of simultaneous reader borrowers, and does not reserve capacity for them.
 
 | Setting | Default and validation |
 | --- | --- |
@@ -297,3 +297,23 @@ gmie-operational:
 ```
 
 The plan describes one session and one publisher per partition, 1–64 distinct instruments and tokens, at most 64 capture pairs and 1–128 exact current scope editions including exclusions. V16 checks membership and binding references before subscribing. V15 rechecks each effective interval and edition under the write locks. Current v1 authority supports the approved cash-index representation for spot and contextual India VIX only. No derivative eligibility can be inferred from a segment close.
+
+## GMIE-03A runtime connections
+
+Only an enabled `operational` profile creates the [Hikari runtime pool](../../src/main/java/com/zerored/gmie/storage/OperationalConnections.java). One instance connects to one approved installation as `gmie_ops_runtime`. The standalone reader tolerates an initially unavailable database. Combined serving or quote startup verifies it eagerly. The migrator, janitor and fixture journals remain independent. No extra database permission is required.
+
+```yaml
+gmie-operational:
+  enabled: false
+  mbdc-enabled: false
+  quote-enabled: false
+  output-enabled: false
+  pool:
+    size: 4
+    wait-timeout: 3s
+    lifetime: 10m
+```
+
+Use 1–16 connections, checkout 500 ms–5 s and maximum lifetime 1–30 minutes. Unknown pool keys fail binding. The minimum idle count is zero. Idle retirement uses the smaller of one minute and half the configured lifetime. Validation uses half the checkout timeout up to one second. Housekeeping and an active borrower can delay retirement. There is no acquisition or connection keepalive obligation when disabled. Preserve `verify-full` and the restricted POSIX mount. A reused database connection has already authenticated. Rotate a mounted credential by draining and restarting the enabled application with the new approved mount. Expire or revoke the database role separately as required. The pool cannot rotate secrets on its own.
+
+Four is a starting bound for offline qualification. Budget the sum across replicas, active assignments, overlapping consumer reads, quote work, migration and administrative reserve against the installation limit. Size from measured simultaneous borrowers and tail waits. A connection shortage may leave a reader without a timely renewal. Preserve the V16 rejection, expose unavailability and requalify the durable cursor. Do not use a larger lease or pool to hide sustained overload. See [evidence and limits](../status/gmie-03a.md).

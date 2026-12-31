@@ -421,6 +421,11 @@ public abstract sealed class EventEvidence permits EventEvidence.Memory, EventEv
             this.policy = policy;
         }
 
+        /** Only for pure reads. The fixture journal can replay the work if the snapshot changes. */
+        public <T> T snapshot(java.util.function.Supplier<T> work) {
+            return journal.withReadSnapshot(work);
+        }
+
         @Override Read read(Pointer pointer, Cut cut) {
             if (!permitted(scope(Operation.DERIVE), cut)) {
                 return Read.blocked(Status.UNAUTHORIZED);

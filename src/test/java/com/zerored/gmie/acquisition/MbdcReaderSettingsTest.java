@@ -31,11 +31,23 @@ final class MbdcReaderSettingsTest {
         try (var boot=app.run("--spring.profiles.active=operational")) {
             assertTrue(boot.getBeansOfType(MbdcReaderSupervisor.class).isEmpty());
             assertTrue(boot.getBeansOfType(MbdcReaderSettings.class).isEmpty());
+            assertTrue(boot.getBeansOfType(com.zaxxer.hikari.HikariDataSource.class).isEmpty());
+            assertEquals(4,boot.getBean(com.zerored.gmie.storage.OperationalConnections.class).size());
         }
         for (String profile:List.of("operational","local","prelive")) {
             assertThrows(IllegalStateException.class,() -> app.run("--spring.profiles.active="+profile,
                     "--gmie-operational.mbdc-enabled=true"));
         }
+    }
+
+    @Test void runtimeRequiresQualifiedMountBeforeAnyConnection(@TempDir Path directory) {
+        var app = new SpringApplication(GmieApplication.class);
+        app.setWebApplicationType(WebApplicationType.NONE);
+        var failure = assertThrows(org.springframework.beans.factory.BeanCreationException.class, () ->
+                app.run("--spring.profiles.active=operational", "--gmie-operational.enabled=true",
+                        "--gmie-operational.pool.size=1", "--gmie-operational.database-host=127.0.0.1",
+                        "--gmie-operational.database-port=1", "--gmie-operational.database-secret-directory=" + directory));
+        assertEquals("Operational database secret unavailable", failure.getMostSpecificCause().getMessage());
     }
 
     @Test void outcomesAndRetryCeilingAreExplicit() {

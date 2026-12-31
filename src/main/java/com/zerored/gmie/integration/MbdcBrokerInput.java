@@ -29,6 +29,20 @@ import org.apache.kafka.common.serialization.StringDeserializer;
 
 /** Bounded reader of the published MBDC v1 topic contract, qualified on an isolated broker. */
 public final class MbdcBrokerInput implements AutoCloseable {
+    /** Optional local profiling. Only fixed stage names and counts, never identifiers or wire data. */
+    @jdk.jfr.Name("gmie.ReaderStep")
+    @jdk.jfr.Enabled(false)
+    @jdk.jfr.StackTrace(false)
+    static final class ReaderStep extends jdk.jfr.Event implements AutoCloseable {
+        String operation;
+        int count;
+        ReaderStep(String operation) {
+            this.operation = operation;
+            begin();
+        }
+        @Override public void close() { commit(); }
+    }
+
     private static final Duration IO = Duration.ofSeconds(4);
     private static final int MAX_BYTES = 65_536;
     public enum Status { IDLE, STORED, EXCLUDED, UNQUALIFIED, CONTRADICTORY, UNAUTHORIZED, MISSING_PREDECESSOR,
@@ -94,9 +108,11 @@ public final class MbdcBrokerInput implements AutoCloseable {
                     TemporalEvidence.Use.KNOWN_CONTEXT,Optional.empty());
             return MbdcInput.acceptedBroker(wire,delivery,binding,arrival,mapper,Optional.empty(),
                     Optional.of(new MbdcInput.History(clock,subject -> {
-                        var entries=journal.history(stream,subject,cut);
-                        inspect.accept(entries);
-                        return entries;
+                        try (var ignored = new ReaderStep("history")) {
+                            var entries=journal.history(stream,subject,cut);
+                            inspect.accept(entries);
+                            return entries;
+                        }
                     })));
         }
 
@@ -253,23 +269,28 @@ public final class MbdcBrokerInput implements AutoCloseable {
             if (control!=null && !control.approved(journal,stream,pin)) return Status.UNAUTHORIZED;
             stage="METADATA";
             if (!pinnedTopic()) return Status.SCOPE_CHANGED;
-            if (!consumer.assignment().contains(partition)) consumer.assign(java.util.List.of(partition));
+            if (!consumer.assignment().contains(partition)) {
+                try (var ignored = new ReaderStep("assign")) { consumer.assign(List.of(partition)); }
+            }
             long next = position.orElseThrow().next();
             nextOffset=next;
-            if (consumer.beginningOffsets(List.of(partition),IO).get(partition)>next)
-                return pinnedTopic() ? Status.RETENTION_LOST : Status.SCOPE_CHANGED;
-            highWater=consumer.endOffsets(List.of(partition),IO).get(partition);
+            try (var ignored = new ReaderStep("bounds")) {
+                if (consumer.beginningOffsets(List.of(partition),IO).get(partition)>next)
+                    return pinnedTopic() ? Status.RETENTION_LOST : Status.SCOPE_CHANGED;
+                highWater=consumer.endOffsets(List.of(partition),IO).get(partition);
+            }
             if (!position.get().completePrefix() || highWater<next)
                 return pinnedTopic() ? Status.GAP : Status.SCOPE_CHANGED;
             if (stopping) return Status.CANCELLED;
             stage="WITNESS";
             witnessed=journal.witness(stream);
             stage="POLL";
-            consumer.seek(partition, next);
+            try (var ignored = new ReaderStep("seek")) { consumer.seek(partition, next); }
             Status state = Status.IDLE;
             List<ConsumerRecord<String,byte[]>> records;
-            try {
+            try (var step = new ReaderStep("poll")) {
                 records=consumer.poll(wait).records(partition);
+                step.count = records.size();
             } catch (org.apache.kafka.clients.consumer.OffsetOutOfRangeException changed) {
                 // A replacement topic can shrink to offset zero between metadata and fetch.
                 if (!pinnedTopic()) return Status.SCOPE_CHANGED;
@@ -293,7 +314,9 @@ public final class MbdcBrokerInput implements AutoCloseable {
                         : MbdcInput.DeliveryLane.ACCEPTED_STREAM_FIXTURE, sourceProvider,
                         record.topic(), record.key(), record.partition(), record.offset());
                 if (live && !compatibleHeaders(record)) return Status.UNQUALIFIED;
-                state = process(record.value(),delivery,received,control);
+                try (var ignored = new ReaderStep("record")) {
+                    state = process(record.value(),delivery,received,control);
+                }
                 if (state!=Status.STORED && state!=Status.EXCLUDED) return state;
                 nextOffset=++next;
                 if (state==Status.STORED) {
@@ -302,7 +325,9 @@ public final class MbdcBrokerInput implements AutoCloseable {
                 } else excluded++;
             }
             stage="POSITION";
-            if (consumer.position(partition, IO)>next) return pinnedTopic() ? Status.GAP : Status.SCOPE_CHANGED;
+            try (var ignored = new ReaderStep("position")) {
+                if (consumer.position(partition, IO)>next) return pinnedTopic() ? Status.GAP : Status.SCOPE_CHANGED;
+            }
             if (control!=null && !pinnedTopic()) return Status.SCOPE_CHANGED;
             stage="COMPLETE";
             return state;
@@ -363,10 +388,13 @@ public final class MbdcBrokerInput implements AutoCloseable {
         }
         if (matches.isEmpty()) return Status.UNQUALIFIED;
         stage="DECODE";
-        var market = bound.market(wire,delivery,received,matches.getFirst(),entries -> {
-            historyRows=entries.size();
-            withheldRows=(int)entries.stream().filter(row -> row.observation().isEmpty()).count();
-        });
+        MbdcInput.Market market;
+        try (var ignored = new ReaderStep("decode")) {
+            market = bound.market(wire,delivery,received,matches.getFirst(),entries -> {
+                historyRows=entries.size();
+                withheldRows=(int)entries.stream().filter(row -> row.observation().isEmpty()).count();
+            });
+        }
         stage="DECODE_"+market.state().name();
         if (market.state()==MbdcInput.State.MISSING_PREDECESSOR) return Status.MISSING_PREDECESSOR;
         if (market.state()!=MbdcInput.State.QUALIFIED) return Status.UNQUALIFIED;
@@ -391,6 +419,12 @@ public final class MbdcBrokerInput implements AutoCloseable {
     }
 
     private boolean pinnedTopic() throws InterruptedException, java.util.concurrent.ExecutionException, java.util.concurrent.TimeoutException {
+        try (var ignored = new ReaderStep("metadata")) {
+            return checkTopic();
+        }
+    }
+
+    private boolean checkTopic() throws InterruptedException, java.util.concurrent.ExecutionException, java.util.concurrent.TimeoutException {
         var cluster = admin.describeCluster();
         var actualCluster = cluster.clusterId().get(IO.toMillis(), TimeUnit.MILLISECONDS);
         if (!pin.cluster().equals(actualCluster)) return false;

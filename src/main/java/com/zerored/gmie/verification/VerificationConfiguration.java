@@ -76,12 +76,14 @@ final class VerificationRuntime implements AutoCloseable {
             scenario.news.advance(clock.instant());
             ingestion = scenario.ingestion(clock, owner, meters);
             state.set(State.ACQUIRING);
+            // Planning and registration use validated snapshots. Do both before quote callbacks
+            // can commit reference refreshes and invalidate the startup snapshot.
+            var planned = meters.timer("gmie.verification.news.plan").record(() ->
+                    scenario.news.plan(clock.instant(), settings.newsBatchSize()));
+            newsTask = ingestion.scheduleNewsCohort(scenario.providerNews().id(), () -> planned, this::metrics).orElseThrow();
             quoteTask = ingestion.schedule(scenario.quotePlan(),
                     () -> ownerHeld() && !clock.instant().isBefore(settings.anchor()) ? Optional.of(scenario.quotePlan()) : Optional.empty(),
                     this::quoteCompleted).orElseThrow();
-            // Every transport invocation still passes the existing current membership and scope recheck.
-            var planned = scenario.news.plan(clock.instant(), settings.newsBatchSize());
-            newsTask = ingestion.scheduleNewsCohort(scenario.providerNews().id(), () -> planned, this::metrics).orElseThrow();
         } catch (RuntimeException failure) {
             close();
             throw failure;

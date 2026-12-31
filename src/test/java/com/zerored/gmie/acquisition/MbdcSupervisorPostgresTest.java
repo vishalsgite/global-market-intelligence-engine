@@ -188,7 +188,8 @@ final class MbdcSupervisorPostgresTest {
             send(producer,changes,0,"change1",true);
             send(producer,changes,1,"change1",false);
             send(producer,ticks,0,"identified",false);
-            try (var left=context(feed,db("runtime",FIXTURE),config)) {
+            try (var leftPool = MbdcPoolPostgresTest.limits(2).open(db("runtime",FIXTURE));
+                 var left=context(feed,leftPool,config)) {
                 var a=left.getBean(MbdcReaderSupervisor.class);
                 await(() -> first(a).retries()>0 && a.snapshots().getLast().next()==1,a);
                 assertEquals(1,journal.nextPosition(feed.stream,changes).orElseThrow());
@@ -202,7 +203,8 @@ final class MbdcSupervisorPostgresTest {
                 var subject=bar.claim().revision().logicalId();
                 var before=journal.history(feed.stream,subject,visible);
                 assertEquals(2,before.size());
-                try (var right=context(feed,db("runtime",FIXTURE),standby)) {
+                try (var rightPool = MbdcPoolPostgresTest.limits(2).open(db("runtime",FIXTURE));
+                     var right=context(feed,rightPool,standby)) {
                     var b=right.getBean(MbdcReaderSupervisor.class);
                     await(() -> first(b).state()==STANDBY,b);
                     assertFalse(first(b).ready());

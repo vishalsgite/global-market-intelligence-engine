@@ -2,6 +2,7 @@
 
 ## 0.1.0-SNAPSHOT
 
+- [GMIE-03A](docs/status/gmie-03a.md) bounds runtime JDBC reuse, instruments Kafka reader stages, reuses one validated fixture snapshot per membership pass and measures distinct synthetic news transport coverage. No migration, authority change, forecast activation or provider access.
 - [GMIE-02C](docs/status/gmie-02c.md) adds an opt-in Spring lifecycle for pinned MBDC partitions, bounded retry and cancellation, operator metrics, independent takeover and a V16 generation fence on admission, exclusion and visibility. Upgrade with writers stopped. Prior authenticated readers lose write privileges. No acquisition, analytical eligibility or retention expansion is enabled.
 
 - [GMIE-02B](docs/status/gmie-02b.md) stabilizes historical event and surprise explanations across witness confirmation (V13). V14 and V15 check full candle intervals, subscription prefixes, definition and publisher bindings, approval editions and correction ancestry. Mixed partitions stop on unknown records. Unverified transport stays outside analytical projections. Upgrade the schema and review scope grants before using the reader. Provider defaults and retention are unchanged.

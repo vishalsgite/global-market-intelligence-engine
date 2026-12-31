@@ -4,7 +4,9 @@ import com.zerored.gmie.acquisition.MountedQuoteCredential;
 import com.zerored.gmie.acquisition.MbdcReaderSettings;
 import com.zerored.gmie.acquisition.MbdcReaderSupervisor;
 import com.zerored.gmie.acquisition.OperationalQuoteWorker;
+import com.zerored.gmie.storage.OperationalConnections;
 import com.zerored.gmie.storage.OperationalRepository;
+import com.zaxxer.hikari.HikariDataSource;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
@@ -23,6 +25,7 @@ import org.springframework.core.env.Environment;
 
 @Configuration(proxyBeanMethods = false)
 @Profile({"operational", "operational-maintenance"})
+@org.springframework.boot.context.properties.EnableConfigurationProperties(OperationalConnections.class)
 class OperationalRuntimeConfiguration {
     private static final String PREFIX = "gmie-operational.";
 
@@ -30,13 +33,21 @@ class OperationalRuntimeConfiguration {
     @Profile("operational")
     @ConditionalOnProperty(prefix = "gmie-operational", name = "enabled", havingValue = "true")
     @ConditionalOnMissingBean(OperationalRepository.class)
-    OperationalRepository operationalRepository(Environment settings) {
+    HikariDataSource operationalPool(Environment settings, OperationalConnections limits) {
+        return limits.open(operationalDatasource(settings, "runtime"));
+    }
+
+    @Bean
+    @Profile("operational")
+    @ConditionalOnProperty(prefix = "gmie-operational", name = "enabled", havingValue = "true")
+    @ConditionalOnMissingBean(OperationalRepository.class)
+    OperationalRepository operationalRepository(Environment settings, HikariDataSource pool) {
         if (settings.getProperty(PREFIX+"mbdc-enabled",Boolean.class,false)
                 && !settings.getProperty(PREFIX+"quote-enabled",Boolean.class,false)
                 && !settings.getProperty(PREFIX+"output-enabled",Boolean.class,false)) {
-            return OperationalRepository.supervised(operationalDatasource(settings,"runtime"),installation(settings));
+            return OperationalRepository.supervised(pool,installation(settings));
         }
-        return OperationalRepository.open(operationalDatasource(settings, "runtime"), installation(settings),
+        return OperationalRepository.open(pool, installation(settings),
                 OperationalRepository.Environment.PRODUCTION);
     }
 

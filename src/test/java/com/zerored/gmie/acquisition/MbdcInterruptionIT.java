@@ -46,7 +46,8 @@ final class MbdcInterruptionIT {
             settings.put(PREFIX+"lease","15s");
             settings.put(PREFIX+"health-age","5s");
             send(producer,pin,0,"identified",false);
-            try (var context=context(feed,runtime,settings)) {
+            try (var pool = MbdcPoolPostgresTest.limits(2).open(runtime);
+                 var context=context(feed,pool,settings)) {
                 var active=context.getBean(MbdcReaderSupervisor.class);
                 await(() -> first(active).ready() && first(active).next()==1,active);
                 var initial=first(active).generation();

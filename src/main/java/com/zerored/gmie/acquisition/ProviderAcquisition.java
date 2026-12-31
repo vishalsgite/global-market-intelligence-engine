@@ -202,6 +202,7 @@ public final class ProviderAcquisition implements AutoCloseable {
     private final Optional<Transport> fixture;
     private final Delay delay;
     private final Decoder decoder;
+    private final Optional<io.micrometer.core.instrument.MeterRegistry> meters;
     private final Optional<ProviderHttpTransport> http;
     private final Map<Family, Lane> providers = new EnumMap<>(Family.class);
     private final Map<Product, Lane> routes = new EnumMap<>(Product.class);
@@ -222,9 +223,9 @@ public final class ProviderAcquisition implements AutoCloseable {
 
     public static ProviderAcquisition fixtures(Settings settings, SourceCatalog catalog, Entitlement rights, Clock clock,
             Transport transport, io.micrometer.core.instrument.MeterRegistry meters) {
-        return fixtureRuntime(settings, catalog, rights, clock, transport, Thread::sleep,
+        return new ProviderAcquisition(settings, catalog, rights, clock, Optional.of(transport), Thread::sleep,
                 (request, response, maximum, receipt, permissions) -> meters.timer("gmie.verification.parsing", "route", request.product().name())
-                        .record(() -> ProviderPayloads.decode(request, response, maximum, receipt, permissions)));
+                        .record(() -> ProviderPayloads.decode(request, response, maximum, receipt, permissions)), Optional.of(meters));
     }
 
     static ProviderAcquisition fixtureRuntime(Settings settings, SourceCatalog catalog, Entitlement rights, Clock clock,
@@ -239,6 +240,12 @@ public final class ProviderAcquisition implements AutoCloseable {
 
     private ProviderAcquisition(Settings settings, SourceCatalog catalog, Entitlement rights, Clock clock,
             Optional<Transport> fixture, Delay delay, Decoder decoder) {
+        this(settings, catalog, rights, clock, fixture, delay, decoder, Optional.empty());
+    }
+
+    private ProviderAcquisition(Settings settings, SourceCatalog catalog, Entitlement rights, Clock clock,
+            Optional<Transport> fixture, Delay delay, Decoder decoder, Optional<io.micrometer.core.instrument.MeterRegistry> meters) {
+        this.meters = meters;
         this.settings = Objects.requireNonNull(settings);
         this.catalog = Objects.requireNonNull(catalog);
         this.rights = Objects.requireNonNull(rights);
@@ -309,7 +316,10 @@ public final class ProviderAcquisition implements AutoCloseable {
     }
 
     private Optional<State> recheck(Plan plan, RoutePolicy route, Optional<Poll> poll) {
-        return cancelled(poll) ? Optional.of(State.CANCELLED) : authorize(plan, route);
+        if (cancelled(poll)) return Optional.of(State.CANCELLED);
+        if (meters.isEmpty()) return authorize(plan, route);
+        return meters.get().timer("gmie.verification.authority", "route", plan.request().product().name())
+                .record(() -> authorize(plan, route));
     }
 
     private Optional<State> authorize(Plan plan, RoutePolicy route) {
@@ -512,7 +522,9 @@ public final class ProviderAcquisition implements AutoCloseable {
             if (closed || current != null && (!current.isDone() || current.running)) return Optional.empty();
             var poll = new Poll();
             var scope = Optional.of(poll);
+            poll.due = System.nanoTime();
             poll.task = scheduler.scheduleWithFixedDelay(() -> {
+                long started = System.nanoTime();
                 synchronized (this) {
                     if (cancelled(scope)) return;
                     poll.running = true;
@@ -531,7 +543,15 @@ public final class ProviderAcquisition implements AutoCloseable {
                     }
                     monitor.accept(outcome, handoff);
                 } finally {
+                    long finished = System.nanoTime();
                     synchronized (this) { poll.running = false; }
+                    meters.ifPresent(registry -> {
+                        registry.timer("gmie.verification.dispatch.lag", "route", product.name())
+                                .record(Math.max(0, started - poll.due), TimeUnit.NANOSECONDS);
+                        registry.timer("gmie.verification.dispatch.work", "route", product.name())
+                                .record(finished - started, TimeUnit.NANOSECONDS);
+                    });
+                    poll.due = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(route.pollInterval().toMillis());
                 }
             }, 0, route.pollInterval().toMillis(), TimeUnit.MILLISECONDS);
             schedules.put(product, poll);
@@ -542,6 +562,7 @@ public final class ProviderAcquisition implements AutoCloseable {
     private final class Poll implements ScheduledFuture<Object> {
         // Published by the runtime lock before the scheduled callback or returned handle can use it.
         private ScheduledFuture<?> task;
+        private long due;
         private boolean running;
 
         @Override public boolean cancel(boolean mayInterrupt) {

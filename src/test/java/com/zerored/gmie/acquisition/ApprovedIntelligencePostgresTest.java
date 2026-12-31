@@ -77,106 +77,110 @@ final class ApprovedIntelligencePostgresTest {
             assertEquals(OperationalQuoteWorker.Result.DUPLICATE, restarted.poll());
         }
 
-        var reopened = OperationalRepository.open(db("runtime", FIXTURE), marker, OperationalRepository.Environment.PRODUCTION);
-        withHttps(reopened, Optional.empty(), temp, (client, port) -> {
-            assertEquals(403, get(client, port, constituent.path(1, firstCut), feature.token()).statusCode());
-            assertEquals(403, get(client, port, feature.path(3, firstCut), feature.token()).statusCode());
-            assertEquals(403, get(client, port, feature.path(1, earlier.minusSeconds(600)), feature.token()).statusCode());
-            assertEquals(200,get(client,port,"/actuator/health/readiness",feature.token()).statusCode());
-            var first = frame(client, port, feature, firstCut);
-            // Independent representative S3 reader. Only synthetic frames and no credential on disk.
-            var body = get(client,port,feature.path(1,firstCut),feature.token()).body();
-            var received = Instant.now();
-            var copy = temp.resolve("receipt.json");
-            try (var file = java.nio.channels.FileChannel.open(copy,java.nio.file.StandardOpenOption.CREATE_NEW,
-                    java.nio.file.StandardOpenOption.WRITE)) {
-                var bytes = StandardCharsets.UTF_8.encode(body);
-                while (bytes.hasRemaining()) file.write(bytes);
-                file.force(true);
-            }
-            var durable = Instant.now();
-            var parsed = tools.jackson.databind.json.JsonMapper.builder().build().readTree(java.nio.file.Files.readString(copy));
-            assertEquals("gmie-intelligence-v2",parsed.path("schema").asString());
-            assertEquals("OPERATIONAL",parsed.path("mode").asString());
-            assertEquals("SERVICE_3",parsed.path("audience").asString());
-            assertEquals("NIFTY",parsed.path("underlying").asString());
-            assertEquals(feature.edition().toString(),parsed.path("scope").asString());
-            assertEquals("MINUTES:1",parsed.path("horizon").asString());
-            assertEquals("DEGRADED",parsed.path("state").asString());
-            assertEquals(first.assessmentId(),parsed.path("assessmentId").asString());
-            assertEquals(firstCut,Instant.parse(parsed.path("decision").asString()));
-            assertFalse(received.isBefore(Instant.parse(parsed.path("generated").asString())));
-            assertFalse(durable.isBefore(received));
-            var expiry = Instant.parse(parsed.path("expires").asString());
-            java.util.function.Predicate<Instant> known = when -> durable.isBefore(when) && when.isBefore(expiry);
-            assertFalse(known.test(firstCut));
-            assertFalse(known.test(durable));
-            assertTrue(known.test(durable.plusNanos(1)));
-            assertFalse(known.test(expiry));
-            int observed = 0;
-            for (var cell : parsed.path("rows")) {
-                if ("permitted-market".equals(cell.path("subject").asString())) {
-                    assertEquals("101",cell.path("fields").path("value").asString());
-                    assertEquals("INDEX_POINTS",cell.path("fields").path("unit").asString());
-                    observed++;
-                } else if ("closed-market".equals(cell.path("subject").asString()) && cell.path("fields").has("value")) {
-                    // This second session can still be open at the early cut.
-                    assertEquals("110",cell.path("fields").path("value").asString());
-                } else assertFalse(cell.path("fields").has("value"));
-            }
-            assertEquals(1,observed);
-            assertEquals("OPERATIONAL", first.mode());
-            assertEquals("101", row(first, "permitted-market").fields().get("value"));
-            assertEquals(first.assessmentId(), frame(client, port, feature, firstCut).assessmentId());
-            var updated = frame(client, port, feature, changedCut);
-            assertEquals("107", row(updated, "permitted-market").fields().get("value"));
-            assertEquals(view.revisionId(), row(updated, "permitted-market").evidence().getFirst().revision());
-            assertEquals(view.visible(), Instant.parse(row(updated, "permitted-market").evidence().getFirst().committed()));
-            assertFalse(row(frame(client, port, constituent, changedCut), "permitted-market").fields().containsKey("value"));
-            var closedAt = reopened.accountRoute(closed).orElseThrow().session().until();
-            while (Instant.now().isBefore(closedAt)) Thread.sleep(40);
-            var now = frame(client, port, feature, Instant.now());
-            assertEquals("UNAVAILABLE", row(frame(client, port, feature, earlier), "permitted-market").state());
-            assertEquals("SESSION_CLOSED", row(now, "closed-market").state());
-            assertFalse(row(now, "closed-market").fields().containsKey("value"));
-            assertEquals("STALE", row(now, "stale-market").state());
-            assertFalse(row(now, "stale-market").fields().containsKey("value"));
+        var runtime = db("runtime", FIXTURE);
+        try (var pool = Boolean.getBoolean("gmie.cost.direct") ? null : MbdcPoolPostgresTest.limits(4).open(runtime)) {
+            var reopened = OperationalRepository.open(pool == null ? runtime : pool, marker, OperationalRepository.Environment.PRODUCTION);
+            withHttps(reopened, Optional.empty(), temp, (client, port) -> {
+                assertEquals(403, get(client, port, constituent.path(1, firstCut), feature.token()).statusCode());
+                assertEquals(403, get(client, port, feature.path(3, firstCut), feature.token()).statusCode());
+                assertEquals(403, get(client, port, feature.path(1, earlier.minusSeconds(600)), feature.token()).statusCode());
+                assertEquals(200,get(client,port,"/actuator/health/readiness",feature.token()).statusCode());
+                var first = frame(client, port, feature, firstCut);
+                // Independent representative S3 reader. Only synthetic frames and no credential on disk.
+                var body = get(client,port,feature.path(1,firstCut),feature.token()).body();
+                var received = Instant.now();
+                var copy = temp.resolve("receipt.json");
+                try (var file = java.nio.channels.FileChannel.open(copy,java.nio.file.StandardOpenOption.CREATE_NEW,
+                        java.nio.file.StandardOpenOption.WRITE)) {
+                    var bytes = StandardCharsets.UTF_8.encode(body);
+                    while (bytes.hasRemaining()) file.write(bytes);
+                    file.force(true);
+                }
+                var durable = Instant.now();
+                var parsed = tools.jackson.databind.json.JsonMapper.builder().build().readTree(java.nio.file.Files.readString(copy));
+                assertEquals("gmie-intelligence-v2",parsed.path("schema").asString());
+                assertEquals("OPERATIONAL",parsed.path("mode").asString());
+                assertEquals("SERVICE_3",parsed.path("audience").asString());
+                assertEquals("NIFTY",parsed.path("underlying").asString());
+                assertEquals(feature.edition().toString(),parsed.path("scope").asString());
+                assertEquals("MINUTES:1",parsed.path("horizon").asString());
+                assertEquals("DEGRADED",parsed.path("state").asString());
+                assertEquals(first.assessmentId(),parsed.path("assessmentId").asString());
+                assertEquals(firstCut,Instant.parse(parsed.path("decision").asString()));
+                assertFalse(received.isBefore(Instant.parse(parsed.path("generated").asString())));
+                assertFalse(durable.isBefore(received));
+                var expiry = Instant.parse(parsed.path("expires").asString());
+                java.util.function.Predicate<Instant> known = when -> durable.isBefore(when) && when.isBefore(expiry);
+                assertFalse(known.test(firstCut));
+                assertFalse(known.test(durable));
+                assertTrue(known.test(durable.plusNanos(1)));
+                assertFalse(known.test(expiry));
+                int observed = 0;
+                for (var cell : parsed.path("rows")) {
+                    if ("permitted-market".equals(cell.path("subject").asString())) {
+                        assertEquals("101",cell.path("fields").path("value").asString());
+                        assertEquals("INDEX_POINTS",cell.path("fields").path("unit").asString());
+                        observed++;
+                    } else if ("closed-market".equals(cell.path("subject").asString()) && cell.path("fields").has("value")) {
+                        // This second session can still be open at the early cut.
+                        assertEquals("110",cell.path("fields").path("value").asString());
+                    } else assertFalse(cell.path("fields").has("value"));
+                }
+                assertEquals(1,observed);
+                assertEquals("OPERATIONAL", first.mode());
+                assertEquals("101", row(first, "permitted-market").fields().get("value"));
+                assertEquals(first.assessmentId(), frame(client, port, feature, firstCut).assessmentId());
+                var updated = frame(client, port, feature, changedCut);
+                assertEquals("107", row(updated, "permitted-market").fields().get("value"));
+                assertEquals(view.revisionId(), row(updated, "permitted-market").evidence().getFirst().revision());
+                assertEquals(view.visible(), Instant.parse(row(updated, "permitted-market").evidence().getFirst().committed()));
+                assertFalse(row(frame(client, port, constituent, changedCut), "permitted-market").fields().containsKey("value"));
+                var closedAt = reopened.accountRoute(closed).orElseThrow().session().until();
+                while (Instant.now().isBefore(closedAt)) Thread.sleep(40);
+                var now = frame(client, port, feature, Instant.now());
+                assertEquals("UNAVAILABLE", row(frame(client, port, feature, earlier), "permitted-market").state());
+                assertEquals("SESSION_CLOSED", row(now, "closed-market").state());
+                assertFalse(row(now, "closed-market").fields().containsKey("value"));
+                assertEquals("STALE", row(now, "stale-market").state());
+                assertFalse(row(now, "stale-market").fields().containsKey("value"));
 
-            var afterCorrection = applyEdition(reopened, source, view.source(), "correction", "original", Observation.Change.CORRECTION, "109");
-            var revised = row(frame(client, port, feature, afterCorrection), "permitted-market");
-            assertEquals("CORRECTED", revised.state());
-            assertEquals(view.revisionId(),revised.fields().get("parentRevisionV1"),
-                    "Native label " + revised.predecessor() + " cannot be joined to parent ID");
-            assertEquals("109", revised.fields().get("value"));
-            assertEquals("107", row(frame(client, port, feature, changedCut), "permitted-market").fields().get("value"));
-            assertEquals(view.logicalId(),revised.fields().get("logicalObservationV1"));
-            var secondCut = applyEdition(reopened, source, view.source(), "second", "correction", Observation.Change.CORRECTION,"110");
-            var second = row(frame(client,port,feature,secondCut),"permitted-market");
-            assertEquals("110",second.fields().get("value"));
-            assertEquals(revised.revision(),second.fields().get("parentRevisionV1"));
-            assertEquals("109",row(frame(client,port,feature,afterCorrection),"permitted-market").fields().get("value"));
-            var afterWithdrawal = applyEdition(reopened, source, view.source(), "withdrawal", "second", Observation.Change.WITHDRAWAL, null);
-            var withdrawn = row(frame(client, port, feature, afterWithdrawal), "permitted-market");
-            assertEquals("WITHDRAWN", withdrawn.state());
-            assertEquals(second.revision(),withdrawn.fields().get("parentRevisionV1"));
-            assertEquals("second",withdrawn.predecessor());
-            assertEquals(view.logicalId(),withdrawn.fields().get("logicalObservationV1"));
-            assertFalse(withdrawn.fields().containsKey("value"));
+                var afterCorrection = applyEdition(reopened, source, view.source(), "correction", "original", Observation.Change.CORRECTION, "109");
+                var revised = row(frame(client, port, feature, afterCorrection), "permitted-market");
+                assertEquals("CORRECTED", revised.state());
+                assertEquals(view.revisionId(),revised.fields().get("parentRevisionV1"),
+                        "Native label " + revised.predecessor() + " cannot be joined to parent ID");
+                assertEquals("109", revised.fields().get("value"));
+                assertEquals("107", row(frame(client, port, feature, changedCut), "permitted-market").fields().get("value"));
+                assertEquals(view.logicalId(),revised.fields().get("logicalObservationV1"));
+                var secondCut = applyEdition(reopened, source, view.source(), "second", "correction", Observation.Change.CORRECTION,"110");
+                var second = row(frame(client,port,feature,secondCut),"permitted-market");
+                assertEquals("110",second.fields().get("value"));
+                assertEquals(revised.revision(),second.fields().get("parentRevisionV1"));
+                assertEquals("109",row(frame(client,port,feature,afterCorrection),"permitted-market").fields().get("value"));
+                var afterWithdrawal = applyEdition(reopened, source, view.source(), "withdrawal", "second", Observation.Change.WITHDRAWAL, null);
+                var withdrawn = row(frame(client, port, feature, afterWithdrawal), "permitted-market");
+                assertEquals("WITHDRAWN", withdrawn.state());
+                assertEquals(second.revision(),withdrawn.fields().get("parentRevisionV1"));
+                assertEquals("second",withdrawn.predecessor());
+                assertEquals(view.logicalId(),withdrawn.fields().get("logicalObservationV1"));
+                assertFalse(withdrawn.fields().containsKey("value"));
 
-            measureSameRoute(client, port, reopened, source, live, feature, constituent);
-            sql("UPDATE route SET calendar='invented-contradictory-calendar' WHERE id='" + source + "'");
-            assertEquals("AUTHORITY_MISMATCH", row(frame(client, port, feature, Instant.now()), "permitted-market").state());
-            sql("UPDATE route SET calendar='invented-calendar' WHERE id='" + source + "'");
-            sql("UPDATE usage_permission SET revoked_at=clock_timestamp() WHERE route_id='" + source + "'");
-            var deniedSource = row(frame(client, port, feature, afterCorrection), "permitted-market");
-            assertEquals("SOURCE_UNAVAILABLE", deniedSource.state());
-            assertTrue(deniedSource.evidence().isEmpty());
-            sql("UPDATE intelligence_recipient_v2 SET revoked_at=clock_timestamp() WHERE plan_id='" + feature.plan() + "'");
-            assertEquals(403, get(client, port, feature.path(1, changedCut), feature.token()).statusCode());
-            assertEquals(200, get(client, port, constituent.path(1, changedCut), constituent.token()).statusCode());
-            sql("UPDATE intelligence_plan_v2 SET revoked_at=clock_timestamp() WHERE plan_id='" + constituent.plan() + "'");
-            assertEquals(403, get(client, port, constituent.path(1, changedCut), constituent.token()).statusCode());
-        }, "--gmie-operational.intelligence-v2-enabled=true", planned);
+                measureSameRoute(client, port, reopened, source, live, feature, constituent);
+                sql("UPDATE route SET calendar='invented-contradictory-calendar' WHERE id='" + source + "'");
+                assertEquals("AUTHORITY_MISMATCH", row(frame(client, port, feature, Instant.now()), "permitted-market").state());
+                sql("UPDATE route SET calendar='invented-calendar' WHERE id='" + source + "'");
+                sql("UPDATE usage_permission SET revoked_at=clock_timestamp() WHERE route_id='" + source + "'");
+                var deniedSource = row(frame(client, port, feature, afterCorrection), "permitted-market");
+                assertEquals("SOURCE_UNAVAILABLE", deniedSource.state());
+                assertTrue(deniedSource.evidence().isEmpty());
+                sql("UPDATE intelligence_recipient_v2 SET revoked_at=clock_timestamp() WHERE plan_id='" + feature.plan() + "'");
+                assertEquals(403, get(client, port, feature.path(1, changedCut), feature.token()).statusCode());
+                assertEquals(200, get(client, port, constituent.path(1, changedCut), constituent.token()).statusCode());
+                sql("UPDATE intelligence_plan_v2 SET revoked_at=clock_timestamp() WHERE plan_id='" + constituent.plan() + "'");
+                assertEquals(403, get(client, port, constituent.path(1, changedCut), constituent.token()).statusCode());
+            }, "--gmie-operational.intelligence-v2-enabled=true", planned);
+            if (pool != null) assertEquals(0, pool.getHikariPoolMXBean().getActiveConnections());
+        }
     }
 
     private static Instant applyEdition(OperationalRepository repository, UUID route, Instant source, String edition,

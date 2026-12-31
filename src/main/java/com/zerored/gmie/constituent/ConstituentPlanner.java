@@ -38,9 +38,18 @@ public final class ConstituentPlanner {
     public Result plan(Request request) {
         Objects.requireNonNull(request);
         if (!ConstituentAuthority.INDEX.equals(request.index())) return withheld(request, State.UNSUPPORTED_INDEX);
-        var first = new Run(request).evaluate();
-        var second = new Run(request).evaluate();
+        var first = evaluate(request);
+        var second = evaluate(request);
         return first.equals(second) ? first : withheld(request, State.SUPPORT_CHANGED);
+    }
+
+    private Result evaluate(Request request) {
+        // Reuse the fixture's validated read transaction for one pass only. A retry must rebuild
+        // the Run, including its map of evidence reads. Never carry it to the next authority gate.
+        if (source.orElse(null) instanceof EventEvidence.Journal journal) {
+            return journal.snapshot(() -> new Run(request).evaluate());
+        }
+        return new Run(request).evaluate();
     }
 
     private Result withheld(Request request, State reason) {

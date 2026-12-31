@@ -213,13 +213,53 @@ public final class OperationalIngestion implements AutoCloseable {
         var initial = planner.get().requests();
         if (initial.isEmpty()) return Optional.empty();
         var registration = new ProviderAcquisition.Plan(dataset, initial.getFirst(), Entitlement.Environment.SYNTHETIC);
-        var sequence = new AtomicInteger();
-        return schedule(registration, () -> {
-            var batches = planner.get().requests();
-            if (batches.isEmpty()) return Optional.empty();
-            var next = batches.get(Math.floorMod(sequence.getAndIncrement(), batches.size()));
-            return Optional.of(new ProviderAcquisition.Plan(dataset, next, Entitlement.Environment.SYNTHETIC));
-        }, observer);
+        var turns = new NewsTurns();
+        meters.ifPresent(m -> m.gauge("gmie.verification.fixture.news.distinct", turns, NewsTurns::distinct));
+        return schedule(registration, () -> turns.next(planner.get().requests())
+                .map(request -> new ProviderAcquisition.Plan(dataset, request, Entitlement.Environment.SYNTHETIC)), report -> {
+            turns.complete(report.acquisition());
+            observer.accept(report);
+        });
+    }
+
+    // Fixed-delay callbacks are serialized. The gauge counts distinct transport checks for the
+    // current pinned request list, never publisher completeness, sentiment or economic coverage.
+    static final class NewsTurns {
+        private List<ProviderRequest> plan = List.of();
+        private final java.util.Set<String> checked = new java.util.HashSet<>();
+        private volatile int distinct;
+        private int cursor;
+        private ProviderRequest pending;
+
+        Optional<ProviderRequest> next(List<ProviderRequest> requests) {
+            if (!plan.equals(requests)) {
+                if (requests.size() > 64) throw new IllegalArgumentException("Unbounded news cohort");
+                plan = List.copyOf(requests);
+                checked.clear();
+                distinct = 0;
+                // A freshly re-planned cohort must not repeatedly select only the first batch.
+                cursor = plan.isEmpty() ? 0 : cursor % plan.size();
+            }
+            pending = plan.isEmpty() ? null : plan.get(cursor);
+            return Optional.ofNullable(pending);
+        }
+
+        int distinct() { return distinct; }
+
+        void complete(Optional<ProviderAcquisition.Diagnostics> result) {
+            var current = pending;
+            pending = null;
+            if (current == null || result.isEmpty()) return;
+            var diagnostic = result.get();
+            if (diagnostic.attempts() == 0 && (diagnostic.state() == ProviderAcquisition.State.BUSY
+                    || diagnostic.state() == ProviderAcquisition.State.THROTTLED)) return;
+            cursor = (cursor + 1) % plan.size();
+            if (diagnostic.attempts() > 0 && (diagnostic.state() == ProviderAcquisition.State.COMPLETE
+                    || diagnostic.state() == ProviderAcquisition.State.EMPTY_UNCONFIRMED)) {
+                checked.addAll(current.keys());
+                distinct = checked.size();
+            }
+        }
     }
 
     public synchronized Optional<Diagnostics> last(Product route) { return Optional.ofNullable(diagnostics.get(route)); }
