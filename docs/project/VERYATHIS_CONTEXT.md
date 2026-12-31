@@ -1,6 +1,6 @@
 # Veryathis context for GMIE
 
-2026-12-31 · [GMIE roadmap](GMIE_ROADMAP.md) · [GMIE-02B status](../status/gmie-02b.md) · [Service contracts](../contracts/integration.md)
+2026-12-31 · [GMIE roadmap](GMIE_ROADMAP.md) · [GMIE-02C status](../status/gmie-02c.md) · [Service contracts](../contracts/integration.md)
 
 Veryathis separates domestic market data, quantitative analytics, external evidence and downstream decisions. **GMIE supplies external evidence as Service 4.** Its question is whether an external development adds information beyond the domestic evidence already available at a decision. A valid answer can be “insufficient evidence”. No new analytics or live integration is enabled by GMIE-02B.
 
@@ -41,7 +41,7 @@ For example, 15 minutes appears in all four rows, but a completed bar is not a f
 4. Use versioned, asynchronous exchanges with GMIE-owned state and bounded retries. External I/O must not block S1, S2 or the domestic decision path. Withhold ineligible fields and retain a separately qualified domestic-only fallback. Never substitute zeros or stale values.
 ## What runs and what remains gated
 
-The [execution ledger](../status/gmie-02b.md) separates the offline Spring application, optional PostgreSQL journal and explicitly constructed Kafka reader from any connected service. Approved v2 exposes only the limited index quote projection under its own guards. News, macro, company, sector and surprise examples belong to synthetic or offline paths. An incomplete response must keep its missingness reasons. There is no authorized always-on S1 reader or analytical use of the unverified candle stream.
+The [02B execution ledger](../status/gmie-02b.md) separates the offline Spring application, optional PostgreSQL journal and explicitly constructed Kafka reader from any connected service. Approved v2 exposes only the limited index quote projection under its own guards. News, macro, company, sector and surprise examples belong to synthetic or offline paths. An incomplete response must keep its missingness reasons. There is no authorized always-on S1 reader or analytical use of the unverified candle stream.
 
 The [provider inventory](../data-providers/gmie-01.md) records Upstox, RBI, MoSPI, PIB, SEBI, NSE, NSDL and FRED/ALFRED. All real acquisition stays disabled. Preserve the [rights decisions](../data-providers/rights.md) on NSE site automation and the intended FRED/ALFRED API use. Confirm instrument identity, cadence, historical editions, cost, retention, derived disclosure and training rights for each use. Do not fetch news links on the strength of a headline entitlement.
 
@@ -50,6 +50,12 @@ The [financial register](../financial-research/gmie-01.md) covers global prices 
 The [76 reaction cases](../testing/gmie-01.md) include delayed, inverse, negligible, volatility-only, confounded and unexplained movements. Keep complete monitoring with no qualifying news separate from no coverage. Require power and predeclared economic bounds for equivalence. For a large move, verify the domestic observations, session, actions and expiry first, then check time-qualified event, currency, commodity and company exposures and competing explanations. Allow an unattributed result. Subsequent returns are evaluation outcomes and remain outside the live input.
 
 For future learning, deduplicate by originating evidence before cohort splits. Preserve the original availability, edition, grant, membership and durable recipient cut. Pair each augmented experiment with the same domestic decisions, include missing inputs, purge overlapping outcomes and reserve a chronological untouched holdout. [S8 evaluation](../financial-research/methods.md) must report stability, calibration, economic relevance and uncertainty by horizon. Require an independently approved version and a rollback rehearsal before promotion. A failed or null comparison must leave the domestic path available.
+
+## Operational reader boundary
+
+[GMIE-02C](../status/gmie-02c.md) adds a default-off Spring supervisor for MBDC Kafka partitions only. Each instance compiles an explicit plan. A PostgreSQL V16 lease serializes writers per immutable subscription. Recovery revalidates approval editions and seeks the database cursor. A blocked slot cannot cause a skip. The [runbook](../operations/runbook.md#gmie-02c-reader-recovery) distinguishes standby, exhausted retry, stale ownership, missing history and lost authority. No group offset, reconstructed close or later approval can fill an unknown prefix.
+
+The two-context and restart evidence uses isolated Kafka and PostgreSQL with invented records. The installed topic must be protected from deletion, recreation and silent history rewrites. Separate metadata calls cannot authenticate the UUID of an individual record. Calendar acquisition, real broker access, historical candle qualification and downstream eligibility remain gated. The F31 trigger is unknown. Preserve A17 for GMIE-03.
 
 ## Recovering an interrupted session
 

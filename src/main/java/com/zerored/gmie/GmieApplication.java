@@ -65,6 +65,11 @@ public class GmieApplication {
                 throw new IllegalStateException("GMIE operational database requires the operational profile");
             }
 
+            if (environment.getProperty("gmie-operational.mbdc-enabled", Boolean.class, false)
+                    && (!operational || !environment.getProperty("gmie-operational.enabled", Boolean.class, false))) {
+                throw new IllegalStateException("MBDC requires the operational profile and database");
+            }
+
             boolean migrate = environment.getProperty("gmie-operational.migrate-enabled", Boolean.class, false);
             boolean purge = environment.getProperty("gmie-operational.purge-enabled", Boolean.class, false);
             if ((migrate || purge) && (!maintenance || migrate && purge)) {

@@ -71,7 +71,7 @@ final class MbdcMixedPostgresTest {
             include(changes,nifty);
             class Reader {
                 MbdcBrokerInput open(BrokerPin pin) {
-                    return MbdcBrokerInput.authenticated(feed.reopen(),feed.stream,pin,policy,"gmie_fixture",secret,
+                    return MbdcBrokerInput.authenticated(feed.owners.bind(feed.reopen(),pin),feed.stream,pin,policy,"gmie_fixture",secret,
                             List.of(nifty,vix),mapper,Clock.systemUTC());
                 }
                 void send(BrokerPin pin,long offset,UUID id,byte[] body) throws Exception {

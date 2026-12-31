@@ -50,7 +50,75 @@ public final class OperationalEvidenceJournal {
     private final OperationalRepository repository;
     private final Clock clock;
 
+    private final Lease lease;
+
+    /** Last actual clock samples for one owned journal. Never persisted, logged or used to infer eligibility. */
+    public record AdmissionTiming(Instant qualification, Instant firstSample, Instant resample) { }
+    private volatile AdmissionTiming timing;
+    public AdmissionTiming timing() { return timing; }
+
+    public record Lease(UUID subscription, UUID instance, UUID incarnation, long generation) {
+        public Lease {
+            Objects.requireNonNull(subscription);
+            Objects.requireNonNull(instance);
+            Objects.requireNonNull(incarnation);
+            if (generation<1) throw new IllegalArgumentException("Invalid reader generation");
+        }
+        @Override public String toString() { return "MBDC lease generation " + generation; }
+    }
+
+    public static final class Fenced extends RuntimeException {
+        public Fenced() { super("MBDC reader lost ownership"); }
+    }
+
+    public boolean approved(Stream stream, BrokerPin pin, UUID permission, Set<UUID> scopes, List<String> bindings, List<String> exclusions) {
+        requireEnvironment(stream);
+        return repository.query("SELECT gmie_operational.mbdc_reader_plan(?,?,?::text[],?,?::uuid[],?::text[],?::text[])",
+                row -> row.getBoolean(1),pin.subscription(),stream.id(),stream.key(),permission,
+                scopes.toArray(UUID[]::new),bindings.toArray(String[]::new),exclusions.toArray(String[]::new)).orElse(false);
+    }
+
+    /** Empty denotes contention. A fresh random incarnation is never reused after reconnect. */
+    public Optional<Lease> acquire(BrokerPin pin, UUID instance, Duration duration) {
+        var nonce=UUID.randomUUID();
+        long next=ownership(pin.subscription(),instance,nonce,0,ttl(duration));
+        if (next<0) throw new Fenced();
+        return next==0 ? Optional.empty() : Optional.of(new Lease(pin.subscription(),instance,nonce,next));
+    }
+
+    public boolean renew(Lease owner, Duration duration) {
+        return ownership(owner.subscription(),owner.instance(),owner.incarnation(),owner.generation(),ttl(duration))
+                ==owner.generation();
+    }
+
+    public boolean release(Lease owner) {
+        return ownership(owner.subscription(),owner.instance(),owner.incarnation(),owner.generation(),0)==owner.generation();
+    }
+
+    private static int ttl(Duration value) {
+        if (value.toMillis()<100 || value.toMillis()>300000) throw new IllegalArgumentException("Invalid ownership duration");
+        return Math.toIntExact(value.toMillis());
+    }
+
+    private long ownership(UUID subscription, UUID instance, UUID incarnation, long generation, int millis) {
+        return repository.query("SELECT gmie_operational.mbdc_reader_lease_at(?,?,?,?,?)",row -> row.getLong(1),
+                subscription,Objects.requireNonNull(instance),incarnation,generation,millis).orElseThrow();
+    }
+
+    public OperationalEvidenceJournal owned(Lease owner) {
+        return new OperationalEvidenceJournal(repository,clock,Objects.requireNonNull(owner));
+    }
+
+    public boolean ownsPin(BrokerPin pin) {
+        return lease!=null && lease.subscription().equals(pin.subscription());
+    }
+
     public OperationalEvidenceJournal(OperationalRepository repository, Clock clock) {
+        this(repository,clock,null);
+    }
+
+    private OperationalEvidenceJournal(OperationalRepository repository, Clock clock, Lease lease) {
+        this.lease=lease;
         this.repository = Objects.requireNonNull(repository);
         this.clock = Objects.requireNonNull(clock);
     }
@@ -129,11 +197,13 @@ public final class OperationalEvidenceJournal {
         if (offset<0 || start.isAfter(end) || end.isAfter(identity.receipt()) || stream.category()!=Category.MARKET) return false;
         var decision=identity.decision().orElseGet(() -> brokerDecision(stream,pin,identity,start,end,exclusion));
         if (decision.scope()!=BrokerScope.EXCLUDED) return false;
-        return repository.query("SELECT gmie_operational.exclude_pinned_mbdc(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        if (environment()==OperationalRepository.Environment.PRODUCTION && !ownsPin(pin)) throw new Fenced();
+        return repository.query("SELECT gmie_operational.exclude_owned_mbdc(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 row -> row.getBoolean(1), pin.subscription(), stream.id(), pin.cluster(), pin.topicId(), pin.topic(), pin.partition(),
                 offset, identity.provider(),identity.instrument(),identity.token(),sessionPoint(start),
                 start.equals(end) ? sessionPoint(end) : exclusiveBound(end),exclusiveBound(identity.receipt()),exclusion,
-                decision.scopeEdition(),decision.permissionEdition())
+                decision.scopeEdition(),decision.permissionEdition(),lease==null ? null : lease.incarnation(),
+                lease==null ? null : lease.generation())
                 .orElse(false);
     }
 
@@ -213,6 +283,12 @@ public final class OperationalEvidenceJournal {
         var claim = observation.claim();
         var clocks = observation.temporal();
         var at = clock.instant();
+        Instant qualification=null;
+        if (lease!=null) {
+            qualification=Optional.ofNullable(clocks.clocks().get(Field.QUALIFICATION))
+                    .flatMap(TemporalEvidence.Stamp::bounds).map(TemporalEvidence.Bounds::latest).orElse(null);
+            timing=new AdmissionTiming(qualification,at,null);
+        }
         var sourceAt = sourceClock(observation);
         // The database confers consumer durability. A delivery's declaration cannot do that.
         var processing = new EnumMap<Field, TemporalEvidence.Stamp>(Field.class);
@@ -241,7 +317,8 @@ public final class OperationalEvidenceJournal {
             sql = authority.isEmpty() ? "SELECT gmie_operational.admit_mbdc(?,?,?,?,?,?,?,?::text[],?,?,?,?,?,?::jsonb,?::jsonb)"
                     : "SELECT gmie_operational.admit_authenticated_mbdc(?,?,?,?,?,?,?,?::text[],?,?,?,?,?,?::jsonb,?::jsonb,?,?,?,?)";
             if (authority.filter(a -> !a.reference().isEmpty()).isPresent()) {
-                sql = "SELECT gmie_operational.admit_pinned_mbdc(?,?,?,?,?,?,?,?::text[],?,?,?,?,?,?::jsonb,?::jsonb,?,?,?,?,?,?,?,?,?)";
+                if (!ownsPin(pin)) throw new Fenced();
+                sql = "SELECT gmie_operational.admit_owned_mbdc(?,?,?,?,?,?,?,?::text[],?,?,?,?,?,?::jsonb,?::jsonb,?,?,?,?,?,?,?,?,?,?,?)";
             }
         }
         arguments.addAll(java.util.Arrays.asList(stream.id(), stream.key(), claim.revision().logicalId().key(),
@@ -262,14 +339,18 @@ public final class OperationalEvidenceJournal {
             // Direct journal writes have no prior decision. SQL selects current authority under the write locks.
             arguments.add(approval.map(BrokerDecision::scopeEdition).orElse(null));
             arguments.add(approval.map(BrokerDecision::permissionEdition).orElse(null));
+            arguments.add(lease.incarnation());
+            arguments.add(lease.generation());
         }
         if (!calendarScope.isEmpty()) {
             sql = "SELECT gmie_operational.admit_mbdc_calendar(?,?::text[],?,?,?,?,?,?::jsonb,?::jsonb,?,?,?,?,?)";
             arguments.addAll(calendarScope);
         }
         if (retryClock) {
+            var qualified=qualification;
             return repository.admitAfterClockTie(sql, arguments.toArray(), () -> {
                 var observed = admissionTime(at, clock, clocks, true);
+                if (lease!=null) timing=new AdmissionTiming(qualified,at,observed);
                 return observed.isAfter(at) && admissible(check, observed, mode(stream), validationMode);
             });
         }
@@ -278,6 +359,8 @@ public final class OperationalEvidenceJournal {
 
     public int witness(Stream stream) {
         requireEnvironment(stream);
+        if (lease!=null) return repository.query("SELECT gmie_operational.witness_owned_mbdc(?,?,?,?,?)",
+                row -> row.getInt(1),lease.subscription(),stream.id(),lease.incarnation(),lease.generation(),256).orElseThrow();
         return repository.query("SELECT gmie_operational.witness_normalized(?,?)", row -> row.getInt(1), stream.id(), 256).orElseThrow();
     }
 

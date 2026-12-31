@@ -111,9 +111,13 @@ public final class OperationalRepository {
     }
 
     public static final class Unavailable extends RuntimeException {
+        private final boolean denied;
         Unavailable(String boundary, String sqlState) {
             super("GMIE operational " + boundary + " unavailable" + (sqlState == null ? "" : " (SQLSTATE " + sqlState + ")"));
+            denied="installation identity".equals(boundary) || sqlState!=null &&
+                    (sqlState.startsWith("28") || sqlState.startsWith("42"));
         }
+        public boolean denied() { return denied; }
     }
 
     private final DataSource runtime;
@@ -128,6 +132,11 @@ public final class OperationalRepository {
         this.runtime = Objects.requireNonNull(runtime);
         this.installation = Objects.requireNonNull(installation);
         this.environment = Objects.requireNonNull(environment);
+    }
+
+    /** Reader-only boot can wait for PostgreSQL. Every operation still verifies the connection before use. */
+    public static OperationalRepository supervised(DataSource runtime, UUID installation) {
+        return new OperationalRepository(runtime,installation,Environment.PRODUCTION);
     }
 
     public static OperationalRepository open(DataSource runtime, UUID installation, Environment environment) {
@@ -391,6 +400,7 @@ public final class OperationalRepository {
             verify(connection, installation, environment, RUNTIME);
             return execute(connection, sql, read, arguments);
         } catch (SQLException failure) {
+            if ("P0F01".equals(failure.getSQLState())) throw new OperationalEvidenceJournal.Fenced();
             throw new Unavailable("transaction", failure.getSQLState());
         }
     }
@@ -404,6 +414,7 @@ public final class OperationalRepository {
             if (!advanced.getAsBoolean()) return Admission.ORDER_UNPROVEN;
             return execute(connection, sql, row -> Admission.valueOf(row.getString(1)), arguments).getFirst();
         } catch (SQLException failure) {
+            if ("P0F01".equals(failure.getSQLState())) throw new OperationalEvidenceJournal.Fenced();
             throw new Unavailable("broker admission", failure.getSQLState());
         }
     }

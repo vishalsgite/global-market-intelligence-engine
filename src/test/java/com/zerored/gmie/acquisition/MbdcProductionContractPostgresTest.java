@@ -150,7 +150,8 @@ final class MbdcProductionContractPostgresTest {
             var candle=open.plusSeconds(300);
             var wire=candle(canonical,token,open,candle);
             producer.send(record(TOPIC,canonical,wire)).get(10,TimeUnit.SECONDS);
-            try (var denied=MbdcBrokerInput.authenticated(journal,market,pin,policy,"gmie_fixture",brokerSecret,binding,mapper,Clock.systemUTC())) {
+            var owners=new MbdcReplayPostgresTest.Owners();
+            try (var denied=MbdcBrokerInput.authenticated(owners.bind(journal,pin),market,pin,policy,"gmie_fixture",brokerSecret,binding,mapper,Clock.systemUTC())) {
                 assertEquals(MbdcBrokerInput.Status.UNAUTHORIZED,observe(denied));
                 assertEquals(0L,journal.nextPosition(market,pin).orElseThrow());
             }
@@ -160,7 +161,7 @@ final class MbdcProductionContractPostgresTest {
                         effective_from,effective_to,ends_at,authority_ref)
                     VALUES('%s','%s','KITE','%s',%d,'INCLUDED','%s','%s',clock_timestamp()+interval '10 minutes','%s')
                     """.formatted(UUID.randomUUID(),pin.subscription(),canonical,token,open,end,binding.reference()));
-            try (var qualified=MbdcBrokerInput.authenticated(journal,market,pin,policy,"gmie_fixture",brokerSecret,binding,mapper,Clock.systemUTC())) {
+            try (var qualified=MbdcBrokerInput.authenticated(owners.bind(journal,pin),market,pin,policy,"gmie_fixture",brokerSecret,binding,mapper,Clock.systemUTC())) {
                 assertEquals(MbdcBrokerInput.Status.STORED,observe(qualified));
                 assertEquals(1L,journal.nextPosition(market,pin).orElseThrow());
             }
@@ -175,7 +176,7 @@ final class MbdcProductionContractPostgresTest {
             assertEquals(candle,fact.temporal().clocks().get(TemporalEvidence.Field.CANDLE_END).bounds().orElseThrow().latest());
             sql("UPDATE mbdc_instrument_scope SET revoked_at=clock_timestamp() WHERE subscription='"+pin.subscription()+"'");
             producer.send(record(TOPIC,canonical,wire)).get(10,TimeUnit.SECONDS);
-            try (var restart=MbdcBrokerInput.authenticated(journal,market,pin,policy,"gmie_fixture",brokerSecret,binding,mapper,Clock.systemUTC())) {
+            try (var restart=MbdcBrokerInput.authenticated(owners.bind(journal,pin),market,pin,policy,"gmie_fixture",brokerSecret,binding,mapper,Clock.systemUTC())) {
                 assertEquals(MbdcBrokerInput.Status.UNAUTHORIZED,observe(restart));
                 assertEquals(1L,journal.nextPosition(market,pin).orElseThrow());
             }
@@ -249,6 +250,7 @@ final class MbdcProductionContractPostgresTest {
                             UUID.randomUUID(),pin.subscription(),other,start,window.until(),MbdcInput.exclusionReference(binding.sourceInstance())));
             }
             class Reader {
+                final MbdcReplayPostgresTest.Owners owners=new MbdcReplayPostgresTest.Owners();
                 OperationalEvidenceJournal reopen() {
                     return new OperationalEvidenceJournal(OperationalRepository.open(db("runtime",FIXTURE),installation,
                             OperationalRepository.Environment.PRODUCTION),Clock.systemUTC());
@@ -262,7 +264,7 @@ final class MbdcProductionContractPostgresTest {
                 }
                 void check(String topic, MbdcBrokerInput.Status expected, long next) {
                     var journal = reopen();
-                    try (var input = MbdcBrokerInput.authenticated(journal,stream,pins.get(topic),policy,
+                    try (var input = MbdcBrokerInput.authenticated(owners.bind(journal,pins.get(topic)),stream,pins.get(topic),policy,
                             "gmie_fixture",brokerSecret,bindings.get(topic),mapper,Clock.systemUTC())) {
                         assertEquals(expected,observe(input),topic);
                         assertEquals(next,journal.nextPosition(stream,pins.get(topic)).orElseThrow());

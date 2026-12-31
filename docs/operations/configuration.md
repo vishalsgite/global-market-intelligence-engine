@@ -1,6 +1,6 @@
 # Configuration
 
-[GMIE-02B](../status/gmie-02b.md) requires operational Flyway through V15. See [reader prerequisites](#gmie-02b-reader-prerequisites). [GMIE-02A](../status/gmie-02a.md) introduced V11 admission and V12 history. V13 supersedes the historical visibility rule. Keep commit tracking enabled and preserve independent scope, stream epoch, position and evidence grants. No new property, worker, retry count or retention override. The authenticated broker samples a tied clock at most once more during the existing connection check. See [recovery](runbook.md#gmie-02a-admission-recovery).
+[GMIE-02C](../status/gmie-02c.md) requires operational Flyway through V16. The [GMIE-02B](../status/gmie-02b.md) baseline used V15. See [reader prerequisites](#gmie-02b-reader-prerequisites). [GMIE-02A](../status/gmie-02a.md) introduced V11 admission and V12 history. V13 supersedes the historical visibility rule. Keep commit tracking enabled and preserve independent scope, stream epoch, position and evidence grants. No new property, worker, retry count or retention override. The authenticated broker samples a tied clock at most once more during the existing connection check. See [recovery](runbook.md#gmie-02a-admission-recovery).
 
 ## Controlled pre-live configuration check
 
@@ -211,8 +211,89 @@ gmie:
 
 ## GMIE-02B reader prerequisites
 
-The authenticated reader requires the operational schema through V15. No new profile, environment switch, secret, endpoint, supervisor or enabled provider was added. The [authority matrix](../status/gmie-02b.md) governs the bounded Java reader. Keep it disconnected from shared infrastructure. A production-shaped installation in the tests is disposable and receives invented records only.
+At GMIE-02B the authenticated reader required V15 and had no runtime supervisor. Apply the V16 settings below for the current implementation. The [authority matrix](../status/gmie-02b.md) governs the bounded Java reader. Keep it disconnected from shared infrastructure. A production-shaped installation in the tests is disposable and receives invented records only.
 
 * Provision an immutable subscription with the exact stream, cluster, topic identity, partition and authorized complete prefix. A topic name alone cannot authorize a new epoch. New nonzero starts have no supported prefix certificate.
 * Independently approve the exact `BrokerBinding.reference()` for each inclusion and `mbdc-exclusion-v1` for each exclusion. Compare the underlying definition with the authoritative inventory before granting it. A digest supplied by a worker cannot authorize itself. Use one provider and source instance per plan, at most 64 bindings, and at most 64 exact master/generation pairs per binding. Legacy ticks require explicit approval. The old convenience constructor grants no tick captures by default.
 * Use a new scope UUID for a replacement. Rights operators may insert or revoke scopes and cannot rewrite the definition in place. Issue a distinct permission edition when replacing a grant. Never clear a revocation to recover offsets. Coordinate database and reader upgrades with writers stopped. [Recovery checks](runbook.md#gmie-02b-authority-recovery) apply before resumption.
+
+## GMIE-02C supervised reader
+
+Keep `gmie-operational.mbdc-enabled=false`. The operational profile also defaults storage, quote acquisition and serving to off. No actual broker or new provider is authorized. Boot rejects MBDC activation without the exclusive `operational` profile and `gmie-operational.enabled=true`. The maintenance profile cannot start a reader.
+
+Only an independently approved installation may supply an immutable subject inventory, TLS trust, restricted credentials and the broker continuity guarantee. The switch controls just the assigned MBDC market reader. Quoting, calendar HTTP, consumer APIs and maintenance have separate contracts. No discovery by topic pattern, hot configuration reload or consumer group occurs. A new assignment, changed grant, master or calendar requires a reviewed plan and a controlled restart.
+
+### Binding reference
+
+The [settings record](../../src/main/java/com/zerored/gmie/acquisition/MbdcReaderSettings.java) accepts these fields under `gmie-operational.mbdc` when enabled. Unknown nested properties fail binding. Use a distinct instance UUID for each deployment. One assignment is one pinned partition, worker, consumer, Admin client and at most one fetched batch. Workers execute serial SQL calls with no task queue or pool in this runtime. The cap also bounds concurrent connection use by readers. The quote and serving budgets are separate.
+
+| Setting | Default and validation |
+| --- | --- |
+| `instance`, `principal`, `credential-edition` | Required UUID, 1–80 permitted identifier characters and restricted mount filename. Put the broker secret in its own restricted POSIX directory set by the sibling `gmie-operational.mbdc-secret-directory`. Resolve this edition on each client construction. Never put the token in configuration or a log. |
+| `tls.bootstrap`, `tls.advertised`, `tls.trust-pem`, `tls.authentication`, `tls.source-provider` | One to eight bootstrap endpoints within at most sixteen approved advertised endpoints. Absolute normalized regular PEM file. SASL over TLS with hostname verification. `PLAIN` or `SCRAM_SHA_512`. Only the existing `KITE` source contract. |
+| `immutable-topics` | No implicit approval. Require an operator guarantee of stable cluster, topic UUID, append-only history, partition identity and restricted administration across the entire acquisition interval. A flag cannot independently prove broker policy. |
+| `max-readers`, `batch` | 2 and 8. From 1 to 16 each. Kafka may fetch 16. The processing budget can leave a suffix. The reader re-seeks the durable next offset. |
+| `poll`, `work` | 500 ms and 3 s. Poll 100–4000 ms. Work 100 ms–30 s from receipt of a batch, checked between records. One transaction that has started may complete. It still needs the SQL fence. |
+| `lease`, `renew` | 30 s and 8 s. Lease 5–300 s, renewal 500 ms–120 s. Renewal plus poll plus work must be less than the lease. Select headroom for dependency stalls and commit tails. Database time decides expiry. Standbys retry at the renewal cadence. |
+| `startup`, `shutdown` | 20 s and 25 s. Each 1–120 s. Startup bounds reaching the first successful polling cycle per attempt. Local join uses one budget across workers. Spring completion waits for disposal. Coordinate the Spring shutdown phase and external grace period with JDBC and Kafka timeouts. |
+| `retries`, `backoff`, `max-backoff`, `budget` | 8 retries after the first attempt, 250 ms, 5 s and 90 s. 1–50 retries, initial 100 ms–10 s, maximum from the initial delay to 60 s and budget from the maximum delay to 600 s. Apply random half-to-full capped exponential delay. No clock resampling waits. |
+| `health-age` | 15 s, 500 ms–300 s, longer than the poll and at most the lease. A fresh successful cycle with a locally unexpired grant is necessary. Health is sampled and never used to authorize writes. |
+
+Use the existing verified operational PostgreSQL installation, database certificate and runtime secret settings. Reader-only boot performs database identity checks at each use inside the retry boundary. Quote or output boot retains its eager qualification. JDBC connect/socket bounds are 3/5 s, identity and query timeouts 3/5 s. Kafka requests have a 3.5 s limit and client API operations use 4 s. These are individual operation bounds. Do not infer a guaranteed end-to-end deadline.
+
+### Example structure
+
+The following disabled illustration has unresolved placeholders. Provision independent subscription and rights rows first. Use one `assignments` item per distinct subscription and topic partition on the same cluster. No automatic new instrument selection is allowed. For a candle plan omit captures and leave `legacy-ticks` false. An accepted-live tick plan needs the exact approved source suffix and at least one capture pair or explicit legacy authority. A capture-specific exclusion must use the exact publisher, master and generation.
+
+```yaml
+gmie-operational:
+  enabled: false
+  mbdc-enabled: false
+  mbdc-secret-directory: ${READER_SECRET_MOUNT}
+  mbdc:
+    instance: ${READER_INSTANCE_UUID}
+    principal: ${READER_PRINCIPAL}
+    credential-edition: ${READER_SECRET_FILE}
+    immutable-topics: false
+    tls:
+      bootstrap: [ "${PINNED_BROKER}" ]
+      advertised: [ "${PINNED_BROKER}" ]
+      trust-pem: ${READER_CA_PATH}
+      authentication: SCRAM_SHA_512
+      source-provider: KITE
+    assignments:
+      - pin:
+          subscription: ${SUBSCRIPTION_UUID}
+          cluster: ${CLUSTER_ID}
+          topic-id: ${TOPIC_UUID}
+          topic: marketdata.ticks.normalized
+          partition: ${PARTITION_NUMBER}
+        stream-id: ${STREAM_UUID}
+        dataset-name: ${APPROVED_DATASET}
+        entitlement: ${ENTITLEMENT_REFERENCE}
+        permission: ${PERMISSION_EDITION_UUID}
+        scopes: [ "${INCLUSION_EDITION_UUID}" ]
+        source-instance: ${EXACT_S1_ACCEPTED_LIVE_INSTANCE}
+        legacy-ticks: false
+        captures:
+          - master: ${MASTER_UUID}
+            generation: ${GENERATION_UUID}
+        session-id: ${SESSION_ID}
+        venue: ${VENUE}
+        calendar: ${CALENDAR_VERSION}
+        zone: Asia/Kolkata
+        date: ${SESSION_DATE}
+        segment: REGULAR
+        opens: ${OPEN_UTC_INSTANT}
+        closes: ${CLOSE_UTC_INSTANT}
+        instruments:
+          - canonical: ${S1_CANONICAL_UUID}
+            token: ${AUTHORIZED_TOKEN}
+            definition: ${DEFINITION_EVIDENCE}
+            underlying: NIFTY_50
+            origin: S1_NIFTY_SPOT
+            effective-from: ${EFFECTIVE_START_UTC}
+            effective-until: ${EXCLUSIVE_END_UTC}
+```
+
+The plan describes one session and one publisher per partition, 1–64 distinct instruments and tokens, at most 64 capture pairs and 1–128 exact current scope editions including exclusions. V16 checks membership and binding references before subscribing. V15 rechecks each effective interval and edition under the write locks. Current v1 authority supports the approved cash-index representation for spot and contextual India VIX only. No derivative eligibility can be inferred from a segment close.

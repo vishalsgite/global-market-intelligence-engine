@@ -1,6 +1,8 @@
 package com.zerored.gmie.operational;
 
 import com.zerored.gmie.acquisition.MountedQuoteCredential;
+import com.zerored.gmie.acquisition.MbdcReaderSettings;
+import com.zerored.gmie.acquisition.MbdcReaderSupervisor;
 import com.zerored.gmie.acquisition.OperationalQuoteWorker;
 import com.zerored.gmie.storage.OperationalRepository;
 import java.nio.file.Path;
@@ -29,6 +31,11 @@ class OperationalRuntimeConfiguration {
     @ConditionalOnProperty(prefix = "gmie-operational", name = "enabled", havingValue = "true")
     @ConditionalOnMissingBean(OperationalRepository.class)
     OperationalRepository operationalRepository(Environment settings) {
+        if (settings.getProperty(PREFIX+"mbdc-enabled",Boolean.class,false)
+                && !settings.getProperty(PREFIX+"quote-enabled",Boolean.class,false)
+                && !settings.getProperty(PREFIX+"output-enabled",Boolean.class,false)) {
+            return OperationalRepository.supervised(operationalDatasource(settings,"runtime"),installation(settings));
+        }
         return OperationalRepository.open(operationalDatasource(settings, "runtime"), installation(settings),
                 OperationalRepository.Environment.PRODUCTION);
     }
@@ -112,10 +119,34 @@ class OperationalRuntimeConfiguration {
                 Clock.systemUTC());
     }
 
+    @Configuration(proxyBeanMethods=false)
+    @Profile("operational")
+    @ConditionalOnProperty(prefix="gmie-operational",name={"enabled","mbdc-enabled"},havingValue="true")
+    @org.springframework.boot.context.properties.EnableConfigurationProperties(MbdcReaderSettings.class)
+    static class Readers {
+        @Bean
+        @ConditionalOnMissingBean(OperationalQuoteWorker.Credential.class)
+        OperationalQuoteWorker.Credential mbdcCredential(Environment settings) {
+            return new MountedQuoteCredential(path(settings,"mbdc-secret-directory"));
+        }
+
+        @Bean
+        io.micrometer.core.instrument.binder.MeterBinder mbdcMetrics(MbdcReaderSupervisor readers) {
+            return readers::bind;
+        }
+
+        @Bean
+        MbdcReaderSupervisor mbdcReaderSupervisor(OperationalRepository repository, MbdcReaderSettings settings,
+                                                   OperationalQuoteWorker.Credential credential) {
+            return new MbdcReaderSupervisor(repository,settings,credential,Clock.systemUTC());
+        }
+    }
+
     @Bean
     @Profile("operational")
     HealthIndicator operationalReadiness(org.springframework.beans.factory.ObjectProvider<OperationalQuoteWorker> worker,
                                          org.springframework.beans.factory.ObjectProvider<OperationalRepository> storage,
+                                         org.springframework.beans.factory.ObjectProvider<MbdcReaderSupervisor> readers,
                                          org.springframework.beans.factory.ObjectProvider<OperationalContextController> output) {
         return () -> {
             var active = worker.getIfAvailable();
@@ -126,8 +157,16 @@ class OperationalRuntimeConfiguration {
                 }
                 boolean serving = output.getIfAvailable() != null;
                 var coverage = active == null ? new OperationalQuoteWorker.Coverage(0,0) : active.coverage();
-                var health = (active == null ? serving : coverage.complete()) ? Health.up() : Health.outOfService();
-                return health.withDetail("storage","AVAILABLE").withDetail("servingEnabled",serving)
+                var supervisor=readers.getIfAvailable();
+                var snapshots=supervisor==null ? java.util.List.<MbdcReaderSupervisor.Snapshot>of() : supervisor.snapshots();
+                long available=snapshots.stream().filter(MbdcReaderSupervisor.Snapshot::ready).count();
+                boolean ready=(active!=null || serving || supervisor!=null) && (active==null || coverage.complete())
+                        && available==snapshots.size();
+                var health=ready ? Health.up() : Health.outOfService();
+                return health.withDetail("mbdcAcquisition",supervisor==null ? "DISABLED"
+                                : available==snapshots.size() ? "READY" : "UNAVAILABLE")
+                        .withDetail("mbdcReaders",snapshots).withDetail("mbdcReady",available)
+                        .withDetail("storage","AVAILABLE").withDetail("servingEnabled",serving)
                         .withDetail("quoteAcquisition",active == null ? "DISABLED" : active.state().name())
                         .withDetail("requiredRoutes",coverage.required()).withDetail("currentRoutes",coverage.current())
                         .withDetail("planCoverage","CHECK_PER_RESPONSE").withDetail("forecastEligible",false).build();

@@ -46,7 +46,23 @@ final class MbdcReplayPostgresTest {
             new MbdcInput.CaptureEpoch(new UUID(123,765),new UUID(123,901)),
             new MbdcInput.CaptureEpoch(new UUID(123,765),new UUID(123,902)));
 
+    // Legacy direct calls model a single effective owner across connection and reader restarts.
+    static final class Owners {
+        private final UUID instance=UUID.randomUUID();
+        private final Map<UUID,OperationalEvidenceJournal.Lease> leases=new java.util.concurrent.ConcurrentHashMap<>();
+
+        OperationalEvidenceJournal bind(OperationalEvidenceJournal journal,BrokerPin pin) {
+            return journal.owned(leases.computeIfAbsent(pin.subscription(),
+                    id -> journal.acquire(pin,instance,Duration.ofMinutes(4)).orElseThrow()));
+        }
+
+        int witness(OperationalEvidenceJournal journal,Stream stream) {
+            return leases.values().stream().mapToInt(owner -> journal.owned(owner).witness(stream)).sum();
+        }
+    }
+
     static final class Feed {
+        final Owners owners=new Owners();
         final UUID installation=UUID.fromString(System.getenv(FIXTURE+"MARKER"));
         final Stream stream;
         final GlobalMarketOfflineMapper mapper;
@@ -113,7 +129,7 @@ final class MbdcReplayPostgresTest {
 
         Admission append(OperationalEvidenceJournal journal,BrokerPin pin,long offset,Observation fact,String reference) {
             var at=fact.temporal().clocks().get(TemporalEvidence.Field.RECEIPT).bounds().orElseThrow().latest();
-            return journal.appendAuthenticatedBroker(stream,fact,pin,offset,new BrokerMarketIdentity("KITE",ID,234,at,reference));
+            return (reference.isEmpty() ? journal : owners.bind(journal,pin)).appendAuthenticatedBroker(stream,fact,pin,offset,new BrokerMarketIdentity("KITE",ID,234,at,reference));
         }
 
         void counts(int facts,int conflicts,int deliveries) throws Exception {
@@ -161,14 +177,14 @@ final class MbdcReplayPostgresTest {
                     var repository=OperationalRepository.open(db("runtime",FIXTURE),feed.installation,
                             OperationalRepository.Environment.PRODUCTION);
                     var frozen=new OperationalEvidenceJournal(repository,fixed);
-                    try (var reader=MbdcBrokerInput.authenticated(frozen,feed.stream,pin,policy,"gmie_fixture",brokerSecret,
+                    try (var reader=MbdcBrokerInput.authenticated(feed.owners.bind(frozen,pin),feed.stream,pin,policy,"gmie_fixture",brokerSecret,
                             feed.binding(topic),feed.mapper,fixed)) {
                         assertEquals(MbdcBrokerInput.Status.ORDER_UNPROVEN,observe(reader));
                         assertEquals(1L,journal.nextPosition(feed.stream,pin).orElseThrow());
                         feed.counts(1,0,1);
                     }
                 }
-                try (var reader=MbdcBrokerInput.authenticated(journal,feed.stream,pin,policy,"gmie_fixture",brokerSecret,
+                try (var reader=MbdcBrokerInput.authenticated(feed.owners.bind(journal,pin),feed.stream,pin,policy,"gmie_fixture",brokerSecret,
                         feed.binding(topic),feed.mapper,Clock.fixed(at,ZoneOffset.UTC))) {
                     var status=observe(reader);
                     long next=journal.nextPosition(feed.stream,pin).orElseThrow();
@@ -207,8 +223,8 @@ final class MbdcReplayPostgresTest {
         var restarted=feed.reopen();
         assertEquals(OperationalEvidenceJournal.Disposition.UNRESOLVED,
                 restarted.history(feed.stream,subject,cut(Instant.now())).getFirst().disposition());
-        assertEquals(1,restarted.witness(feed.stream));
-        assertEquals(0,restarted.witness(feed.stream));
+        assertEquals(1,feed.owners.witness(restarted,feed.stream));
+        assertEquals(0,feed.owners.witness(restarted,feed.stream));
         var row=restarted.history(feed.stream,subject,cut(Instant.now())).getFirst();
         var visible=row.visible().orElseThrow();
         assertEquals(OperationalEvidenceJournal.Disposition.LATER,restarted.history(feed.stream,subject,past).getFirst().disposition());
@@ -225,7 +241,7 @@ final class MbdcReplayPostgresTest {
         var first=packet(feed,0,CLOSE);
         var id=first.claim().revision().logicalId();
         assertEquals(Admission.STORED,feed.append(journal,pin,0,first));
-        journal.witness(feed.stream);
+        feed.owners.witness(journal,feed.stream);
         var before=cut(Instant.now());
         var original=journal.history(feed.stream,id,before).getFirst();
         assertTrue(original.observation().isPresent());
@@ -246,7 +262,7 @@ final class MbdcReplayPostgresTest {
         var journal=feed.reopen();
         var first=packet(feed,0,CLOSE);
         assertEquals(Admission.STORED,feed.append(journal,pin,0,first));
-        journal.witness(feed.stream);
+        feed.owners.witness(journal,feed.stream);
         sql("UPDATE evidence_permission SET edition=gen_random_uuid() WHERE stream_id='"+feed.stream.id()+"'");
         assertEquals(OperationalEvidenceJournal.Disposition.EXPIRED,
                 journal.history(feed.stream,first.claim().revision().logicalId(),cut(Instant.now())).getFirst().disposition());
@@ -320,7 +336,7 @@ final class MbdcReplayPostgresTest {
             for (var result:results) counts.merge(result.get(20,TimeUnit.SECONDS),1,Integer::sum);
             assertEquals(Map.of(Admission.STORED,1,Admission.DUPLICATE,7),counts);
         }
-        assertEquals(1,j.witness(feed.stream));
+        assertEquals(1,feed.owners.witness(j,feed.stream));
         var first=j.history(feed.stream,original.claim().revision().logicalId(),cut(Instant.now())).getFirst();
         assertEquals(Admission.DUPLICATE,feed.append(feed.reopen(),pin,1,after));
         assertEquals(first,j.history(feed.stream,original.claim().revision().logicalId(),cut(Instant.now())).getFirst());
@@ -334,7 +350,7 @@ final class MbdcReplayPostgresTest {
             assertEquals(Set.of(Admission.STORED,Admission.CONFLICT),
                     Set.of(a.get(20,TimeUnit.SECONDS),b.get(20,TimeUnit.SECONDS)));
         }
-        j.witness(feed.stream);
+        feed.owners.witness(j,feed.stream);
         assertEquals(OperationalEvidenceJournal.Disposition.CONFLICT,
                 j.history(feed.stream,epoch.claim().revision().logicalId(),cut(Instant.now())).getFirst().disposition());
         assertEquals(3L,j.nextPosition(feed.stream,pin).orElseThrow());
@@ -386,11 +402,11 @@ final class MbdcReplayPostgresTest {
                 assertEquals(Admission.STORED,feed.append(feed.reopen(),changes,0,first.fact().orElseThrow()));
             } else assertEquals(Admission.STORED,admitted);
         }
-        j.witness(feed.stream);
+        feed.owners.witness(j,feed.stream);
         var cut1=cut(Instant.now());
         assertEquals(2,j.history(feed.stream,id,cut1).size());
         assertEquals(Admission.STORED,feed.append(j,changes,1,second.fact().orElseThrow()));
-        j.witness(feed.stream);
+        feed.owners.witness(j,feed.stream);
         var repeated=feed.decode(fixture("change1"),CHANGES,2,CLOSE.plusSeconds(3600),Optional.of(original));
         assertEquals(Admission.DUPLICATE,feed.append(feed.reopen(),changes,2,repeated.fact().orElseThrow()));
         assertEquals(Admission.DUPLICATE,feed.append(j,bars,1,original.fact().orElseThrow()));
@@ -420,7 +436,7 @@ final class MbdcReplayPostgresTest {
         assertEquals(subject,two.claim().revision().logicalId());
         assertNotEquals(one.claim().revision(),two.claim().revision());
         assertEquals(Admission.STORED,feed.append(j,pin,0,one));
-        j.witness(feed.stream);
+        feed.owners.witness(j,feed.stream);
         var before=cut(Instant.now());
         assertEquals(Admission.CONFLICT,feed.append(j,pin,1,two));
         assertTrue(j.history(feed.stream,subject,before).getFirst().observation().isPresent());
@@ -439,7 +455,7 @@ final class MbdcReplayPostgresTest {
         var changed=new String(fixture("bar"),StandardCharsets.UTF_8)
                 .replace("\"volume\":100","\"volume\":101").getBytes(StandardCharsets.UTF_8);
         assertEquals(Admission.STORED,feed.append(j,pin,0,one.fact().orElseThrow()));
-        j.witness(feed.stream);
+        feed.owners.witness(j,feed.stream);
         assertEquals(Admission.CONFLICT,feed.append(j,pin,1,feed.decode(changed,BARS,1,CLOSE,Optional.empty()).fact().orElseThrow()));
         assertEquals(Admission.CONFLICT,feed.append(feed.reopen(),changes,0,child));
         assertEquals(0L,j.nextPosition(feed.stream,changes).orElseThrow());
@@ -527,16 +543,16 @@ final class MbdcReplayPostgresTest {
         var grant=journal.brokerDecision(feed.stream,pin,identity,OPEN,end,"");
         assertEquals(OperationalEvidenceJournal.BrokerScope.INCLUDED,grant.scope());
         sql("UPDATE evidence_permission SET edition=gen_random_uuid() WHERE stream_id='"+feed.stream.id()+"'");
-        assertEquals(Admission.DENIED,journal.appendAuthenticatedBroker(feed.stream,fact,pin,0,identity.pinned(grant)));
+        assertEquals(Admission.DENIED,feed.owners.bind(journal,pin).appendAuthenticatedBroker(feed.stream,fact,pin,0,identity.pinned(grant)));
         var scope=journal.brokerDecision(feed.stream,pin,identity,OPEN,end,"");
         assertNotEquals(grant.permissionEdition(),scope.permissionEdition());
         replaceScope(pin,"INCLUDED",identity.reference());
-        assertEquals(Admission.DENIED,journal.appendAuthenticatedBroker(feed.stream,fact,pin,0,identity.pinned(scope)));
+        assertEquals(Admission.DENIED,feed.owners.bind(journal,pin).appendAuthenticatedBroker(feed.stream,fact,pin,0,identity.pinned(scope)));
         var approval=journal.brokerDecision(feed.stream,pin,identity,OPEN,end,"");
         assertNotEquals(scope.scopeEdition(),approval.scopeEdition());
         assertEquals(0L,journal.nextPosition(feed.stream,pin).orElseThrow());
         feed.counts(0,0,0);
-        assertEquals(Admission.STORED,journal.appendAuthenticatedBroker(feed.stream,fact,pin,0,identity.pinned(approval)));
+        assertEquals(Admission.STORED,feed.owners.bind(journal,pin).appendAuthenticatedBroker(feed.stream,fact,pin,0,identity.pinned(approval)));
         feed.counts(1,0,1);
 
         var excluded=feed.grant(BARS);
@@ -545,10 +561,10 @@ final class MbdcReplayPostgresTest {
         var skip=journal.brokerDecision(feed.stream,excluded,identity,OPEN,end,exclusion);
         assertEquals(OperationalEvidenceJournal.BrokerScope.EXCLUDED,skip.scope());
         replaceScope(excluded,"EXCLUDED",exclusion);
-        assertFalse(journal.excludeBroker(feed.stream,excluded,0,identity.pinned(skip),OPEN,end,exclusion));
+        assertFalse(feed.owners.bind(journal,excluded).excludeBroker(feed.stream,excluded,0,identity.pinned(skip),OPEN,end,exclusion));
         assertEquals(0L,journal.nextPosition(feed.stream,excluded).orElseThrow());
         var fresh=journal.brokerDecision(feed.stream,excluded,identity,OPEN,end,exclusion);
-        assertTrue(journal.excludeBroker(feed.stream,excluded,0,identity.pinned(fresh),OPEN,end,exclusion));
+        assertTrue(feed.owners.bind(journal,excluded).excludeBroker(feed.stream,excluded,0,identity.pinned(fresh),OPEN,end,exclusion));
         assertEquals(1L,journal.nextPosition(feed.stream,excluded).orElseThrow());
         feed.counts(1,0,1);
     }
@@ -564,10 +580,11 @@ final class MbdcReplayPostgresTest {
         try (var pool=java.util.concurrent.Executors.newSingleThreadExecutor();
              var rights=db("migrator",FIXTURE).getConnection();
              var statement=rights.createStatement()) {
+            feed.owners.bind(journal,pin);
             rights.setAutoCommit(false);
             assertEquals(1,statement.executeUpdate("UPDATE gmie_operational.mbdc_instrument_scope "
                     +"SET revoked_at=clock_timestamp() WHERE edition='"+decision.scopeEdition()+"'"));
-            var writer=pool.submit(() -> journal.appendAuthenticatedBroker(feed.stream,fact,pin,0,identity.pinned(decision)));
+            var writer=pool.submit(() -> feed.owners.bind(journal,pin).appendAuthenticatedBroker(feed.stream,fact,pin,0,identity.pinned(decision)));
             // Confirm an actual lock wait before releasing the change. A scheduling delay proves nothing.
             boolean waiting=false;
             var deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(2);
@@ -701,13 +718,13 @@ final class MbdcReplayPostgresTest {
         var older=packet(feed,1,CLOSE.plusSeconds(1),"04:00:11Z","04:00:10Z","1767758411","1767758410",
                 "\"frame\":12","\"frame\":11");
         assertEquals(Admission.STORED,feed.append(j,pin,0,newer));
-        j.witness(feed.stream);
+        feed.owners.witness(j,feed.stream);
         var early=cut(Instant.now());
         var subject=newer.claim().revision().logicalId();
         var original=j.history(feed.stream,subject,early).getFirst();
         assertTrue(original.observation().isPresent());
         assertEquals(Admission.STORED,feed.append(j,pin,1,older));
-        j.witness(feed.stream);
+        feed.owners.witness(j,feed.stream);
         var late=older.claim().revision().logicalId();
         assertNotEquals(subject,late);
         assertEquals(OperationalEvidenceJournal.Disposition.LATER,j.history(feed.stream,late,early).getFirst().disposition());

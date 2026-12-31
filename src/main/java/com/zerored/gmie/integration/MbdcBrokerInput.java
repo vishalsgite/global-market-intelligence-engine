@@ -32,7 +32,50 @@ public final class MbdcBrokerInput implements AutoCloseable {
     private static final Duration IO = Duration.ofSeconds(4);
     private static final int MAX_BYTES = 65_536;
     public enum Status { IDLE, STORED, EXCLUDED, UNQUALIFIED, CONTRADICTORY, UNAUTHORIZED, MISSING_PREDECESSOR,
-        GAP, RETENTION_LOST, SCOPE_CHANGED, UNAVAILABLE, ORDER_UNPROVEN }
+        GAP, RETENTION_LOST, SCOPE_CHANGED, UNAVAILABLE, ORDER_UNPROVEN, FENCED, CANCELLED }
+
+    /** A bounded poll may leave a fetched suffix. The next seek always uses the durable cursor. */
+    public record Control(int batch, Duration work, UUID permission, Set<UUID> scopes, List<String> bindings, List<String> exclusions) {
+        public boolean approved(OperationalEvidenceJournal journal, OperationalEvidenceJournal.Stream stream,
+                                OperationalEvidenceJournal.BrokerPin pin) {
+            return journal.approved(stream,pin,permission,scopes,bindings,exclusions);
+        }
+        public Control {
+            bindings=List.copyOf(bindings);
+            exclusions=List.copyOf(exclusions);
+            scopes=Set.copyOf(scopes);
+            Objects.requireNonNull(permission);
+            if (batch<1 || batch>16 || work.toMillis()<1 || work.toSeconds()>120 || scopes.isEmpty() || scopes.size()>128)
+                throw new IllegalArgumentException("Invalid reader limits");
+        }
+    }
+
+    public record Progress(long next, long highWater, int stored, int duplicates, int excluded, int witnessed,
+                           String stage) { }
+    public record Diagnostic(String stage,Instant receipt,int historyRows,int withheldRows,
+                             OperationalEvidenceJournal.AdmissionTiming timing) { }
+    private Instant receipt;
+    private int historyRows,withheldRows;
+
+    public Diagnostic diagnostic() {
+        return new Diagnostic(stage,receipt,historyRows,withheldRows,admitting ? journal.timing() : null);
+    }
+
+    private boolean admitting;
+    private volatile boolean stopping;
+    private long nextOffset=-1, highWater=-1;
+    private int stored,duplicates,excluded,witnessed;
+    private String stage="START";
+
+    public Progress progress() {
+        return new Progress(nextOffset,highWater,stored,duplicates,excluded,witnessed,stage);
+    }
+
+    /** Only wakeup may cross the consumer thread boundary. */
+    public void cancel() {
+        stopping=true;
+        consumer.wakeup();
+    }
 
     @FunctionalInterface
     public interface Decoder {
@@ -43,13 +86,18 @@ public final class MbdcBrokerInput implements AutoCloseable {
     // Optional<Observation> cannot attest a production record or recover its predecessor.
     private record BoundDecoder(List<MbdcInput.BrokerBinding> bindings, GlobalMarketOfflineMapper mapper,
                                 OperationalEvidenceJournal journal, OperationalEvidenceJournal.Stream stream, Clock clock) implements Decoder {
-        MbdcInput.Market market(byte[] wire, MbdcInput.Delivery delivery, Instant received, MbdcInput.BrokerBinding binding) {
+        MbdcInput.Market market(byte[] wire, MbdcInput.Delivery delivery, Instant received, MbdcInput.BrokerBinding binding,
+                                java.util.function.Consumer<List<OperationalEvidenceJournal.Entry>> inspect) {
             var arrival = new MbdcInput.Arrival("mbdc-broker-receipt",received,received,received,received,
                     TemporalEvidence.Origin.CONTEMPORANEOUS);
             var cut = new TemporalEvidence.Cut(received,received,TemporalEvidence.Mode.LIVE,
                     TemporalEvidence.Use.KNOWN_CONTEXT,Optional.empty());
             return MbdcInput.acceptedBroker(wire,delivery,binding,arrival,mapper,Optional.empty(),
-                    Optional.of(new MbdcInput.History(clock,subject -> journal.history(stream,subject,cut))));
+                    Optional.of(new MbdcInput.History(clock,subject -> {
+                        var entries=journal.history(stream,subject,cut);
+                        inspect.accept(entries);
+                        return entries;
+                    })));
         }
 
         @Override public Optional<Observation> decode(byte[] wire, MbdcInput.Delivery delivery, Instant received) {
@@ -136,7 +184,7 @@ public final class MbdcBrokerInput implements AutoCloseable {
         if (bindings.isEmpty() || bindings.size()>64) throw new IllegalArgumentException("Invalid binding count");
         var plan = List.copyOf(bindings);
         if (journal.environment() != OperationalRepository.Environment.PRODUCTION
-                || stream.namespace()!=Namespace.LIVE
+                || stream.namespace()!=Namespace.LIVE || !journal.ownsPin(pin)
                 || plan.stream().anyMatch(b -> !b.provider().equals(policy.sourceProvider()) || !b.dataset().equals(stream.dataset().id())
                     || !b.sourceInstance().equals(plan.getFirst().sourceInstance()))) {
             throw new IllegalArgumentException("Incompatible authenticated market stream");
@@ -189,50 +237,106 @@ public final class MbdcBrokerInput implements AutoCloseable {
     }
 
     /** Database position controls each bounded poll. A Kafka group commit alone cannot advance evidence. */
-    public Status poll(Duration wait) {
+    public Status poll(Duration wait) { return poll(wait,null); }
+
+    public Status poll(Duration wait, Control control) {
         if (wait.isNegative() || wait.compareTo(IO) > 0) throw new IllegalArgumentException("Invalid MBDC polling bound");
+        stored=duplicates=excluded=witnessed=0;
+        stage="POSITION";
+        receipt=null;
+        historyRows=withheldRows=0;
+        admitting=false;
+        if (stopping) return Status.CANCELLED;
         try {
             var position = journal.readerPosition(stream, pin);
             if (position.isEmpty()) return Status.UNAUTHORIZED;
+            if (control!=null && !control.approved(journal,stream,pin)) return Status.UNAUTHORIZED;
+            stage="METADATA";
             if (!pinnedTopic()) return Status.SCOPE_CHANGED;
             if (!consumer.assignment().contains(partition)) consumer.assign(java.util.List.of(partition));
             long next = position.orElseThrow().next();
-            if (consumer.beginningOffsets(java.util.List.of(partition), IO).get(partition) > next) return Status.RETENTION_LOST;
-            if (!position.get().completePrefix() || consumer.endOffsets(List.of(partition),IO).get(partition) < next) return Status.GAP;
-            journal.witness(stream);
+            nextOffset=next;
+            if (consumer.beginningOffsets(List.of(partition),IO).get(partition)>next)
+                return pinnedTopic() ? Status.RETENTION_LOST : Status.SCOPE_CHANGED;
+            highWater=consumer.endOffsets(List.of(partition),IO).get(partition);
+            if (!position.get().completePrefix() || highWater<next)
+                return pinnedTopic() ? Status.GAP : Status.SCOPE_CHANGED;
+            if (stopping) return Status.CANCELLED;
+            stage="WITNESS";
+            witnessed=journal.witness(stream);
+            stage="POLL";
             consumer.seek(partition, next);
             Status state = Status.IDLE;
-            for (var record : consumer.poll(wait).records(partition)) {
-                if (record.offset() != next) return Status.GAP;
+            List<ConsumerRecord<String,byte[]>> records;
+            try {
+                records=consumer.poll(wait).records(partition);
+            } catch (org.apache.kafka.clients.consumer.OffsetOutOfRangeException changed) {
+                // A replacement topic can shrink to offset zero between metadata and fetch.
+                if (!pinnedTopic()) return Status.SCOPE_CHANGED;
+                return consumer.beginningOffsets(List.of(partition),IO).get(partition)>next
+                        ? Status.RETENTION_LOST : Status.GAP;
+            }
+            long started=System.nanoTime();
+            for (var record : records) {
+                if (stopping) return Status.CANCELLED;
+                if (control!=null && state!=Status.IDLE && (stored+duplicates+excluded>=control.batch()
+                        || System.nanoTime()-started>=control.work().toNanos())) return state;
+                stage="RECORD";
+                if (record.offset()!=next) return pinnedTopic() ? Status.GAP : Status.SCOPE_CHANGED;
                 var received = clock.instant();
+                receipt=received;
+                historyRows=withheldRows=0;
+                admitting=false;
                 if (!pinnedTopic()) return Status.SCOPE_CHANGED;
                 if (record.value() == null || record.value().length > MAX_BYTES || !canonicalKey(record)) return Status.UNQUALIFIED;
                 var delivery = new MbdcInput.Delivery(live ? MbdcInput.DeliveryLane.AUTHENTICATED_BROKER
                         : MbdcInput.DeliveryLane.ACCEPTED_STREAM_FIXTURE, sourceProvider,
                         record.topic(), record.key(), record.partition(), record.offset());
                 if (live && !compatibleHeaders(record)) return Status.UNQUALIFIED;
-                state = process(record.value(),delivery,received);
-                if (state == Status.STORED) journal.witness(stream);
-                else if (state != Status.EXCLUDED) return state;
-                next++;
+                state = process(record.value(),delivery,received,control);
+                if (state!=Status.STORED && state!=Status.EXCLUDED) return state;
+                nextOffset=++next;
+                if (state==Status.STORED) {
+                    stage="WITNESS";
+                    witnessed+=journal.witness(stream);
+                } else excluded++;
             }
-            return consumer.position(partition, IO) > next ? Status.GAP : state;
+            stage="POSITION";
+            if (consumer.position(partition, IO)>next) return pinnedTopic() ? Status.GAP : Status.SCOPE_CHANGED;
+            if (control!=null && !pinnedTopic()) return Status.SCOPE_CHANGED;
+            stage="COMPLETE";
+            return state;
+        } catch (OperationalEvidenceJournal.Fenced lost) {
+            return Status.FENCED;
+        } catch (org.apache.kafka.common.errors.WakeupException cancelled) {
+            return stopping ? Status.CANCELLED : Status.UNAVAILABLE;
+        } catch (org.apache.kafka.common.errors.AuthenticationException | org.apache.kafka.common.errors.AuthorizationException denied) {
+            return Status.UNAUTHORIZED;
         } catch (org.apache.kafka.clients.consumer.OffsetOutOfRangeException lost) {
             return Status.RETENTION_LOST;
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             return Status.UNAVAILABLE;
-        } catch (org.apache.kafka.common.KafkaException | java.util.concurrent.ExecutionException |
-                 java.util.concurrent.TimeoutException | OperationalRepository.Unavailable unavailable) {
+        } catch (java.util.concurrent.ExecutionException failed) {
+            var cause=failed.getCause();
+            if (cause instanceof org.apache.kafka.common.errors.AuthenticationException
+                    || cause instanceof org.apache.kafka.common.errors.AuthorizationException) return Status.UNAUTHORIZED;
+            if (cause instanceof org.apache.kafka.common.errors.UnknownTopicOrPartitionException) return Status.SCOPE_CHANGED;
+            return Status.UNAVAILABLE;
+        } catch (OperationalRepository.Unavailable failure) {
+            return failure.denied() ? Status.UNAUTHORIZED : Status.UNAVAILABLE;
+        } catch (org.apache.kafka.common.KafkaException | java.util.concurrent.TimeoutException unavailable) {
             return Status.UNAVAILABLE;
         }
     }
 
-    private Status process(byte[] wire, MbdcInput.Delivery delivery, Instant received) {
+    private Status process(byte[] wire, MbdcInput.Delivery delivery, Instant received, Control control)
+            throws InterruptedException, java.util.concurrent.ExecutionException, java.util.concurrent.TimeoutException {
         if (!live) {
             var fact = decoder.decode(wire,delivery,received);
             if (fact.isPresent()) return result(journal.appendBroker(stream,fact.get(),pin,delivery.offset()));
         }
+        stage="IDENTITY";
         var parsed = MbdcInput.exclusionKey(wire,delivery,received);
         if (parsed.isEmpty()) return Status.UNQUALIFIED;
         var key = parsed.get();
@@ -243,23 +347,40 @@ public final class MbdcBrokerInput implements AutoCloseable {
         var reference = matches.isEmpty() ? "" : matches.getFirst().reference();
         var exclusion = live ? key.exclusion() : "";
         var identity = new OperationalEvidenceJournal.BrokerMarketIdentity(sourceProvider,key.instrument(),key.token(),received,reference);
+        stage="AUTHORITY";
         var decision = journal.brokerDecision(stream,pin,identity,key.start(),key.observed(),exclusion);
         var scope = decision.scope();
         if (scope==OperationalEvidenceJournal.BrokerScope.CONTRADICTORY) return Status.CONTRADICTORY;
         if (scope==OperationalEvidenceJournal.BrokerScope.UNKNOWN) return live ? Status.UNAUTHORIZED : Status.UNQUALIFIED;
+        if (control!=null && (!control.permission().equals(decision.permissionEdition())
+                || !control.scopes().contains(decision.scopeEdition()))) return Status.UNAUTHORIZED;
         identity = identity.pinned(decision);
         if (scope==OperationalEvidenceJournal.BrokerScope.EXCLUDED) {
+            if (control!=null && !pinnedTopic()) return Status.SCOPE_CHANGED;
+            if (stopping) return Status.CANCELLED;
             return journal.excludeBroker(stream,pin,delivery.offset(),identity,key.start(),key.observed(),exclusion)
                     ? Status.EXCLUDED : Status.UNAUTHORIZED;
         }
         if (matches.isEmpty()) return Status.UNQUALIFIED;
-        var market = bound.market(wire,delivery,received,matches.getFirst());
+        stage="DECODE";
+        var market = bound.market(wire,delivery,received,matches.getFirst(),entries -> {
+            historyRows=entries.size();
+            withheldRows=(int)entries.stream().filter(row -> row.observation().isEmpty()).count();
+        });
+        stage="DECODE_"+market.state().name();
         if (market.state()==MbdcInput.State.MISSING_PREDECESSOR) return Status.MISSING_PREDECESSOR;
         if (market.state()!=MbdcInput.State.QUALIFIED) return Status.UNQUALIFIED;
+        if (control!=null && !pinnedTopic()) return Status.SCOPE_CHANGED;
+        if (stopping) return Status.CANCELLED;
+        stage="ADMISSION";
+        admitting=true;
         return result(journal.appendAuthenticatedBroker(stream,market.fact().orElseThrow(),pin,delivery.offset(),identity));
     }
 
-    private static Status result(OperationalRepository.Admission admission) {
+    private Status result(OperationalRepository.Admission admission) {
+        stage=admission.name();
+        if (admission==OperationalRepository.Admission.STORED) stored++;
+        if (admission==OperationalRepository.Admission.DUPLICATE) duplicates++;
         return switch (admission) {
             case STORED, DUPLICATE -> Status.STORED;
             case CONFLICT -> Status.CONTRADICTORY;

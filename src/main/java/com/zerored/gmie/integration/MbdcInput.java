@@ -91,9 +91,14 @@ public final class MbdcInput {
 
     record ExclusionKey(UUID instrument, long token, Instant observed, Instant start, String instance, Optional<CaptureEpoch> epoch) {
         String exclusion() {
-            return epoch.map(e -> versionedSourceKey("mbdc-exclusion-v1",instance,e.master().toString(),e.generation().toString()))
+            return epoch.map(e -> exclusionReference(instance,e))
                     .orElseGet(() -> exclusionReference(instance));
         }
+    }
+
+    public static String exclusionReference(String instance, CaptureEpoch epoch) {
+        return versionedSourceKey("mbdc-exclusion-v1",sourceInstance(instance,true),
+                epoch.master().toString(),epoch.generation().toString());
     }
 
     public static String exclusionReference(String instance) {

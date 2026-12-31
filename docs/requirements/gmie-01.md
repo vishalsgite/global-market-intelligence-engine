@@ -6,6 +6,8 @@
 
 [GMIE-02B evidence](../status/gmie-02b.md) extends R02/R07/R09 and G1. GMIE-02A-R01 concerns normalized visibility only. B01–B12 cover S1 input authority, exclusions, eligibility, prefix and lineage. The [roadmap](../project/GMIE_ROADMAP.md) carries forward unresolved dependencies.
 
+[GMIE-02C evidence](../status/gmie-02c.md) traces R01/R02/R07/R09, F02 and F31 to C01–C09. The supervisor must bind each new client to the effective assignment, stop stale writes inside the cursor transaction and resume without skipping a pending record. This increment covers the broker path. Calendar polling, approved installations, A17 and broader G2 qualification remain separate.
+
 ## Acceptance and dependency order
 
 P0 blocks the affected data path even in a pilot. P1 blocks the full service. P2 is a research choice requiring positive incremental evidence. S4 owns engineering unless explicitly assigned. Paths are relative to `src/main/java/com/zerored/gmie`, tests to its test counterpart and V numbers to `src/main/resources/db/gmie-operational`. Synthetic means only invented inputs. Integration means local dependencies with invented inputs. A proposed exit is pending unless the ledger explicitly verifies it.
