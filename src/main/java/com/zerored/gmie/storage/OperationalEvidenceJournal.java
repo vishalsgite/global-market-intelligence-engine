@@ -85,19 +85,19 @@ public final class OperationalEvidenceJournal {
     public BrokerScope brokerScope(Stream stream, BrokerPin pin, String provider, UUID instrument, long token,
                                    Instant source, Instant receipt) {
         requireEnvironment(stream);
-        if (nextPosition(stream, pin).isEmpty()) return BrokerScope.UNKNOWN;
+        if (source.isAfter(receipt) || nextPosition(stream, pin).isEmpty()) return BrokerScope.UNKNOWN;
         return repository.query("SELECT gmie_operational.mbdc_scope_at(?,?,?,?,?,?)",
                 row -> BrokerScope.valueOf(row.getString(1)), pin.subscription(), provider, instrument, token,
-                OperationalRepository.sqlTime(source), OperationalRepository.sqlTime(receipt)).orElseThrow();
+                sessionPoint(source), exclusiveBound(receipt)).orElseThrow();
     }
 
     public boolean excludeBroker(Stream stream, BrokerPin pin, long offset, String provider, UUID instrument, long token,
                                  Instant source, Instant receipt) {
         requireEnvironment(stream);
-        if (offset < 0 || token < 1 || stream.category() != Category.MARKET) return false;
+        if (offset < 0 || token < 1 || source.isAfter(receipt) || stream.category() != Category.MARKET) return false;
         return repository.query("SELECT gmie_operational.exclude_mbdc(?,?,?,?,?,?,?,?,?,?,?,?)",
                 row -> row.getBoolean(1), pin.subscription(), stream.id(), pin.cluster(), pin.topicId(), pin.topic(), pin.partition(),
-                offset, provider, instrument, token, OperationalRepository.sqlTime(source), OperationalRepository.sqlTime(receipt))
+                offset, provider, instrument, token, sessionPoint(source), exclusiveBound(receipt))
                 .orElse(false);
     }
 
@@ -123,6 +123,9 @@ public final class OperationalEvidenceJournal {
         if (offset<0 || stream.category()!=Category.MARKET || environment()!=OperationalRepository.Environment.PRODUCTION) {
             return OperationalRepository.Admission.INCOMPATIBLE;
         }
+        var receipt = observation.temporal().clocks().get(Field.RECEIPT);
+        if (receipt == null || receipt.bounds().filter(bounds -> bounds.earliest().equals(authority.receipt())
+                && bounds.latest().equals(authority.receipt())).isEmpty()) return OperationalRepository.Admission.INCOMPATIBLE;
         return append(stream,observation,Optional.of(pin),offset,Optional.of(authority),List.of());
     }
 
@@ -134,13 +137,16 @@ public final class OperationalEvidenceJournal {
     // A broker read may finish on the same clock tick as qualification. Only a new
     // observation of the clock can establish order. Never advance a supplied decision cut.
     static Instant admissionTime(Clock clock, TemporalEvidence clocks, boolean broker) {
-        var at = clock.instant();
+        return admissionTime(clock.instant(), clock, clocks, broker);
+    }
+
+    private static Instant admissionTime(Instant first, Clock clock, TemporalEvidence clocks, boolean broker) {
+        return broker && tied(first, clocks) ? clock.instant() : first;
+    }
+
+    private static boolean tied(Instant at, TemporalEvidence clocks) {
         var stamp = clocks.clocks().get(Field.QUALIFICATION);
-        if (broker && stamp != null && stamp.bounds().map(TemporalEvidence.Bounds::latest).filter(at::equals).isPresent()) {
-            java.util.concurrent.locks.LockSupport.parkNanos(Duration.ofMillis(1).toNanos());
-            return clock.instant();
-        }
-        return at;
+        return stamp != null && stamp.bounds().map(TemporalEvidence.Bounds::latest).filter(at::equals).isPresent();
     }
 
     private OperationalRepository.Admission append(Stream stream, Observation observation, Optional<BrokerPin> broker, long offset,
@@ -148,8 +154,7 @@ public final class OperationalEvidenceJournal {
         requireEnvironment(stream);
         var claim = observation.claim();
         var clocks = observation.temporal();
-        var at = admissionTime(clock, clocks, authority.isPresent());
-        var cutoff = new TemporalEvidence.Cut(at, at, mode(stream), TemporalEvidence.Use.KNOWN_CONTEXT, Optional.empty());
+        var at = clock.instant();
         var sourceAt = sourceClock(observation);
         // The database confers consumer durability. A delivery's declaration cannot do that.
         var processing = new EnumMap<Field, TemporalEvidence.Stamp>(Field.class);
@@ -160,13 +165,13 @@ public final class OperationalEvidenceJournal {
                 : TemporalEvidence.Mode.HISTORICAL_RESEARCH;
         if (!claim.revision().scope().dataset().equals(stream.dataset().id()) || claim.revision().scope().namespace() != stream.namespace()
                 || observation.category() != stream.category() || !EvidenceValidator.validate(observation, stream.dataset()).valid()
-                || sourceAt.isEmpty() || !sourceAt.orElseThrow().isBefore(at)
-                || !hasProcessingEvidence(processing, cutoff)
-                || !new TemporalEvidence(processing, Optional.empty(), Optional.empty()).at(
-                        new TemporalEvidence.Cut(at, at, validationMode, cutoff.use(), cutoff.position()), Duration.ZERO).eligible()
+                || sourceAt.isEmpty() || sourceAt.orElseThrow().isAfter(at)
                 || (stream.namespace() != Namespace.SYNTHETIC && processing.get(Field.PRODUCER_DURABLE) == null)) {
             return OperationalRepository.Admission.INCOMPATIBLE;
         }
+        var check = new TemporalEvidence(processing, Optional.empty(), Optional.empty());
+        boolean retryClock = authority.isPresent() && tied(at, clocks);
+        if (!retryClock && !admissible(check, at, mode(stream), validationMode)) return OperationalRepository.Admission.INCOMPATIBLE;
         var normalized = withClocks(observation, acceptedClock);
         processing.keySet().removeAll(DELIVERY_CLOCKS);
         var assertion = withClocks(observation, new TemporalEvidence(processing, clocks.valid(), clocks.effective()));
@@ -180,13 +185,20 @@ public final class OperationalEvidenceJournal {
         }
         arguments.addAll(java.util.Arrays.asList(stream.id(), stream.key(), claim.revision().logicalId().key(),
                 claim.revision().revisionId().key(), claim.predecessor().map(ref -> ref.revisionId().key()).orElse(null),
-                claim.change().name(), OperationalRepository.sqlTime(sourceAt.orElseThrow()),
+                claim.change().name(), authority.isPresent() ? sessionPoint(sourceAt.orElseThrow())
+                        : OperationalRepository.sqlTime(sourceAt.orElseThrow()),
                 EvidenceDocument.encode(normalized), EvidenceDocument.encode(assertion)));
         authority.ifPresent(value -> arguments.addAll(List.of(value.provider(),value.instrument(),value.token(),
-                OperationalRepository.sqlTime(value.receipt()))));
+                exclusiveBound(value.receipt()))));
         if (!calendarScope.isEmpty()) {
             sql = "SELECT gmie_operational.admit_mbdc_calendar(?,?::text[],?,?,?,?,?,?::jsonb,?::jsonb,?,?,?,?,?)";
             arguments.addAll(calendarScope);
+        }
+        if (retryClock) {
+            return repository.admitAfterClockTie(sql, arguments.toArray(), () -> {
+                var observed = admissionTime(at, clock, clocks, true);
+                return observed.isAfter(at) && admissible(check, observed, mode(stream), validationMode);
+            });
         }
         return repository.query(sql, row -> OperationalRepository.Admission.valueOf(row.getString(1)), arguments.toArray()).orElseThrow();
     }
@@ -227,9 +239,22 @@ public final class OperationalEvidenceJournal {
             var expires = Optional.ofNullable(OperationalRepository.optionalTime(row, "expires"));
             if (observation.isPresent()) expires.ifPresent(repository::boundReadUntil);
             return new Entry(revision, Disposition.valueOf(disposition), visible, expires, observation);
-        }, stream.id(), stream.id(), stream.key(), subject.key(), OperationalRepository.sqlTime(cut.decisionAt()));
+        }, stream.id(), stream.id(), stream.key(), subject.key(), exclusiveBound(cut.decisionAt()));
         if (entries.size() > RevisionRules.MAX_HISTORY) throw new OperationalRepository.Unavailable("normalized history bound", null);
         return entries;
+    }
+
+    // For [from, until) on the database's microsecond grid, membership of the original
+    // instant is exactly membership of its floor. Never use that projection as source evidence.
+    private static java.time.OffsetDateTime sessionPoint(Instant source) {
+        return OperationalRepository.sqlTime(source.truncatedTo(java.time.temporal.ChronoUnit.MICROS));
+    }
+
+    // For a PostgreSQL microsecond instant v, v < cut iff v < ceilToMicrosecond(cut).
+    // This is a query bound only. Neither the decision nor a stored clock is modified.
+    private static java.time.OffsetDateTime exclusiveBound(Instant cut) {
+        int remainder = cut.getNano() % 1000;
+        return OperationalRepository.sqlTime(remainder == 0 ? cut : cut.plusNanos(1000 - remainder));
     }
 
     public <T> T snapshot(Supplier<T> read) { return repository.readSnapshot(read); }
@@ -258,12 +283,14 @@ public final class OperationalEvidenceJournal {
                 .flatMap(TemporalEvidence.Stamp::bounds).map(TemporalEvidence.Bounds::earliest);
     }
 
-    private static boolean hasProcessingEvidence(EnumMap<Field, TemporalEvidence.Stamp> processing, TemporalEvidence.Cut cut) {
+    private static boolean admissible(TemporalEvidence check, Instant at, TemporalEvidence.Mode mode,
+                                      TemporalEvidence.Mode validationMode) {
+        var cut = new TemporalEvidence.Cut(at, at, mode, TemporalEvidence.Use.KNOWN_CONTEXT, Optional.empty());
         for (var field : List.of(Field.RECEIPT, Field.FIRST_OBSERVED, Field.FIRST_KNOWN, Field.QUALIFICATION, Field.AVAILABILITY)) {
-            var stamp = processing.get(field);
+            var stamp = check.clocks().get(field);
             if (stamp == null || !TemporalEvidence.check(field, stamp, cut, Duration.ZERO).eligible()) return false;
         }
-        return true;
+        return check.at(new TemporalEvidence.Cut(at, at, validationMode, cut.use(), cut.position()), Duration.ZERO).eligible();
     }
 
     private static Observation withDurable(Observation fact, TemporalEvidence.Mode mode, Instant actual) {

@@ -2,6 +2,8 @@
 
 ## 0.1.0-SNAPSHOT
 
+- [GMIE-02A](docs/status/gmie-02a.md) preserves first knowledge across authenticated broker retries. V11 compares exact numeric values, holds conflicted or expired evidence, rejects withdrawal branches and keeps existing conflict history. V12 preserves earlier and unresolved cuts during correction and withdrawal replay. MBDC follows predecessor links and reports unresolved clock ties. Added populated upgrades, replay, transaction failure, precision, concurrency and sequence tests. All acquisition defaults and retention limits remain unchanged.
+
 - [GMIE-01](docs/status/gmie-01.md) checks accepted Kite capture identity, decimal fidelity, broker scope, derivative calendar boundaries and durable candle predecessors. Operational migrations V9 and V10 expose joinable quote lineage and stabilize fixed-cutoff selection. Readiness requires assigned route coverage. Added subscription maintenance, offline median equivalence intervals, consumer and regression checks, and a [qualification register](docs/requirements/gmie-01.md). Activation remains blocked.
 
 - Added sealed operational quote plans for both intelligence audiences, metadata-only MBDC exclusions, dedicated TLS verification and an independently authorized calendar input. [Phase 4.4A-R.3](docs/status/phase-4.4a-r.3.md) records the verified paths and remaining domain prerequisites.

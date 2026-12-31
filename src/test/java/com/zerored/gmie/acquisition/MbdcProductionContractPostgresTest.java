@@ -182,7 +182,7 @@ final class MbdcProductionContractPostgresTest {
         }
     }
 
-    private static ProducerRecord<String,byte[]> record(String topic,UUID id,byte[] value) {
+    static ProducerRecord<String,byte[]> record(String topic,UUID id,byte[] value) {
         var record = new ProducerRecord<>(topic,0,id.toString(),value);
         if (!topic.equals("marketdata.ticks.normalized")) {
             record.headers().add("mbdc-candle-scope","UNVERIFIED_V1".getBytes(StandardCharsets.US_ASCII));
@@ -190,7 +190,7 @@ final class MbdcProductionContractPostgresTest {
         return record;
     }
 
-    private static byte[] fixture(String name) throws Exception {
+    static byte[] fixture(String name) throws Exception {
         try (var input = MbdcProductionContractPostgresTest.class.getResourceAsStream("/mbdc/"+name+".json")) {
             return input.readAllBytes();
         }
@@ -369,14 +369,14 @@ final class MbdcProductionContractPostgresTest {
         }
     }
 
-    private static MbdcBrokerInput.Status observe(MbdcBrokerInput broker) {
+    static MbdcBrokerInput.Status observe(MbdcBrokerInput broker) {
         var deadline=System.nanoTime()+Duration.ofSeconds(8).toNanos();
         MbdcBrokerInput.Status status;
         do status=broker.poll(Duration.ofMillis(600)); while(status==MbdcBrokerInput.Status.IDLE && System.nanoTime()<deadline);
         return status;
     }
 
-    private static byte[] candle(UUID canonical,long token,Instant start,Instant end) {
+    static byte[] candle(UUID canonical,long token,Instant start,Instant end) {
         return """
                 {"metadata":{"eventId":"%s","eventType":"CANDLE_FIVE_MINUTE","schemaVersion":1,
                     "canonicalInstrumentId":"%s","instrumentToken":%d,"timestamp":"%s","sourceInstanceId":"invented-mbdc-process"},
@@ -387,7 +387,7 @@ final class MbdcProductionContractPostgresTest {
                 .getBytes(StandardCharsets.UTF_8);
     }
 
-    private static OperationalEvidenceJournal.Stream stream(SourceCatalog.ProviderId source, String name, SourceCatalog.Category category,
+    static OperationalEvidenceJournal.Stream stream(SourceCatalog.ProviderId source, String name, SourceCatalog.Category category,
             SourceCatalog.Route route, SourceCatalog.Capability capability, String schema) throws Exception {
         var dataset=new SourceCatalog.Dataset(new SourceCatalog.DatasetId(source,name),route,Set.of(capability),Set.of(category),
                 SourceCatalog.Qualification.CONDITIONAL,schema,"invented-stream-rights");
@@ -420,9 +420,9 @@ final class MbdcProductionContractPostgresTest {
         return tls;
     }
 
-    private static TemporalEvidence.Cut cut(Instant at) {
+    static TemporalEvidence.Cut cut(Instant at) {
         return new TemporalEvidence.Cut(at,at,TemporalEvidence.Mode.LIVE,TemporalEvidence.Use.KNOWN_CONTEXT,Optional.empty());
     }
 
-    private static void sql(String command) throws Exception { admin(command,FIXTURE); }
+    static void sql(String command) throws Exception { admin(command,FIXTURE); }
 }

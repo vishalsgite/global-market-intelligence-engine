@@ -404,7 +404,7 @@ public final class MbdcInput {
                 return map(binding, history.map(h -> h.qualified(arrival)).orElse(arrival), mapper, subject,
                         new Edition(capture.orElse(event), Observation.Change.ORIGINAL, Optional.empty()),
                         observed, Optional.empty(), ingress, published, decimal(payload, "lastPrice"), Optional.empty(), 0,
-                        capture.map(key -> "mbdc-tick-v1:" + fingerprint(JSON.writeValueAsBytes(payload))));
+                        capture.map(key -> tickWitness(payload)));
             }
             if ("CANDLE_CORRECTED".equals(type) && "marketdata.candles.corrected".equals(topic)) {
                 var before = bar(payload.path("originalCandle"), binding.token());
@@ -423,18 +423,30 @@ public final class MbdcInput {
                     if (sequence > entries.size() || entries.stream().anyMatch(e -> e.observation().isEmpty())) {
                         return withheld(State.MISSING_PREDECESSOR);
                     }
-                    // Admission order alone does not prove lineage. Check every retained link.
-                    Optional<Observation.RevisionRef> link = Optional.empty();
-                    for (int i=0;i<entries.size();i++) {
-                        var claim = entries.get(i).observation().orElseThrow().claim();
-                        if (!claim.reason().startsWith("mbdc-bar-v1:"+i+":")) return withheld(State.MISSING_PREDECESSOR);
-                        if (!claim.predecessor().equals(link)) return withheld(State.INCOMPATIBLE);
-                        link = Optional.of(claim.revision());
+                    // Equal or regressing database stamps cannot order editions. Walk the one
+                    // bounded chain from its native root, consuming each retained link exactly once.
+                    var successors = new java.util.HashMap<Optional<Observation.RevisionRef>,Observation>();
+                    for (var row : entries) {
+                        var fact = row.observation().orElseThrow();
+                        if (!nativeKey.matches(fact) || successors.put(fact.claim().predecessor(),fact)!=null) {
+                            return withheld(State.INCOMPATIBLE);
+                        }
                     }
-                    var prior = entries.get(sequence-1).observation().orElseThrow();
-                    if (!nativeKey.matches(prior) || !prior.claim().reason().equals(before.witness(sequence-1))
-                            || entries.size() > sequence && !entries.get(sequence).observation().orElseThrow()
-                                    .claim().revision().sourceEdition().equals(correction)) return withheld(State.INCOMPATIBLE);
+                    Optional<Observation.RevisionRef> link = Optional.empty();
+                    var chain = new ArrayList<Observation>(entries.size());
+                    for (int i=0;i<entries.size();i++) {
+                        var next = successors.remove(link);
+                        if (next==null || !next.claim().reason().startsWith("mbdc-bar-v1:"+i+":")) {
+                            return withheld(State.MISSING_PREDECESSOR);
+                        }
+                        chain.add(next);
+                        link = Optional.of(next.claim().revision());
+                    }
+                    var prior = chain.get(sequence-1);
+                    if (!prior.claim().reason().equals(before.witness(sequence-1))
+                            || chain.size() > sequence && !chain.get(sequence).claim().revision().sourceEdition().equals(correction)) {
+                        return withheld(State.INCOMPATIBLE);
+                    }
                     parent = prior.claim().revision().sourceEdition();
                 } else {
                     if (previous.isEmpty()) return withheld(binding instanceof BrokerBinding ? State.MISSING_PREDECESSOR : State.INCOMPATIBLE);
@@ -513,6 +525,27 @@ public final class MbdcInput {
                     openInterest.map(Object::toString).orElse("absent"),Long.toString(ticks));
             return "mbdc-bar-v1:" + sequence + ":" + fingerprint(canonical.getBytes(StandardCharsets.US_ASCII));
         }
+    }
+
+    // Only S1 BigDecimal fields have scale-independent identity. Keep every integer,
+    // capture coordinate, null, clock and unknown property in the sorted payload.
+    private static String tickWitness(JsonNode payload) {
+        var copy = payload.deepCopy();
+        canonicalPrice(copy, "lastPrice");
+        canonicalPrice(copy, "averagePrice");
+        var fields = copy.path("wireObservation").path("fields");
+        for (var field : List.of("dayOpen", "dayHigh", "dayLow", "close")) canonicalPrice(fields, field);
+        for (var side : List.of("bids", "asks")) {
+            for (var level : copy.path("marketDepth").path(side)) canonicalPrice(level, "price");
+        }
+        return "mbdc-tick-v2:" + fingerprint(JSON.writeValueAsBytes(copy));
+    }
+
+    private static void canonicalPrice(JsonNode parent, String field) {
+        if (!(parent instanceof tools.jackson.databind.node.ObjectNode node) || !node.path(field).isNumber()) return;
+        var price = node.path(field).decimalValue();
+        if (price.precision() > 30 || Math.abs((long)price.scale()) > 18) throw new IllegalArgumentException(field);
+        node.put(field, new BigDecimal(price.stripTrailingZeros().toPlainString()));
     }
 
     private static String fingerprint(byte[] normalized) {

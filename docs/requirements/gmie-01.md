@@ -2,6 +2,8 @@
 
 2026-12-30 | v1 | **Hold activation**. This is the current index for [R01-R11](requirements.md). Earlier phase ledgers describe their own installations. Read across by ID. [Findings and execution](../status/gmie-01.md) give the pinned sources, reproduction, result and residual risk. [Dataset decisions](../data-providers/gmie-01.md), [financial questions](../financial-research/gmie-01.md), [methods](../financial-research/methods.md) and [scenarios](../testing/gmie-01.md) refine the rows below. Children inherit their parent's purpose, priority, owner, scope, tests and open status unless a narrower result is recorded. No implicit pass by association. IDs never get reused.
 
+[GMIE-02A evidence](../status/gmie-02a.md) extends R07/R09 and G1 with A01–A17, the temporal contract, V11 admission and V12 historical reads. Retain the original GMIE-01 results and all unrelated gates. F31 remains unresolved as a historical incident.
+
 ## Acceptance and dependency order
 
 P0 blocks the affected data path even in a pilot. P1 blocks the full service. P2 is a research choice requiring positive incremental evidence. S4 owns engineering unless explicitly assigned. Paths are relative to `src/main/java/com/zerored/gmie`, tests to its test counterpart and V numbers to `src/main/resources/db/gmie-operational`. Synthetic means only invented inputs. Integration means local dependencies with invented inputs. A proposed exit is pending unless the ledger explicitly verifies it.

@@ -1,5 +1,7 @@
 # Configuration
 
+[GMIE-02A](../status/gmie-02a.md) requires operational Flyway V11 for normalized admission and V12 for historical reads. Keep commit tracking enabled and preserve independent scope, stream epoch, position and evidence grants. No new property, worker, retry count or retention override. The authenticated broker samples a tied clock at most once more during the existing connection check. See [recovery](runbook.md#gmie-02a-admission-recovery).
+
 ## Controlled pre-live configuration check
 
 Start the packaged application with `--spring.profiles.active=prelive` on loopback. The profile is exclusive with `verification`, `local` and `integration`. The default provider list stays empty and the fixture database must be disabled. No provider account, application credential, PostgreSQL server, Kafka broker or downstream application is needed for this check.

@@ -9,6 +9,7 @@ import com.zerored.gmie.source.SourceCatalog;
 import com.zerored.gmie.source.global.GlobalMarketOfflineMapper;
 import com.zerored.gmie.source.global.GlobalSession;
 import com.zerored.gmie.temporal.TemporalEvidence;
+import com.zerored.gmie.storage.OperationalEvidenceJournal;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -138,5 +139,32 @@ class MbdcWireTest {
         assertEquals(MbdcInput.State.INCOMPATIBLE,read(wire("change2"),CHANGES,BASE,bar).state());
         var changed = new String(wire("change1"), StandardCharsets.UTF_8).replace("127","126");
         assertEquals(MbdcInput.State.INCOMPATIBLE,read(changed.getBytes(StandardCharsets.UTF_8),CHANGES,BASE,bar).state());
+    }
+
+    @Test void durableSequenceFollowsLinksEvenWhenAdmissionTimesTieOrRegress() throws Exception {
+        var bar=read(wire("bar"),BARS,BASE,null);
+        var first=read(wire("change1"),CHANGES,BASE,bar);
+        var root=visible(bar);
+        var child=visible(first);
+        var clock=java.time.Clock.fixed(NOW,java.time.ZoneOffset.UTC);
+        var arrival=new MbdcInput.Arrival("receipt",NOW,NOW,NOW,NOW,TemporalEvidence.Origin.CONTEMPORANEOUS);
+        for (var order:java.util.List.of(java.util.List.of(root,child),java.util.List.of(child,root))) {
+            var history=new MbdcInput.History(clock,ignored -> order);
+            var result=MbdcInput.acceptedBroker(wire("change2"),delivery(CHANGES),binding(BASE),arrival,mapper,
+                    Optional.empty(),Optional.of(history));
+            assertEquals(MbdcInput.State.QUALIFIED,result.state());
+            assertEquals(first.fact().orElseThrow().claim().revision(),
+                    result.fact().orElseThrow().claim().predecessor().orElseThrow());
+        }
+        var fork=new MbdcInput.History(clock,ignored -> java.util.List.of(root,child,child));
+        assertNotEquals(MbdcInput.State.QUALIFIED,MbdcInput.acceptedBroker(wire("change2"),delivery(CHANGES),
+                binding(BASE),arrival,mapper,Optional.empty(),Optional.of(fork)).state());
+    }
+
+    private static OperationalEvidenceJournal.Entry visible(MbdcInput.Market market) {
+        return new OperationalEvidenceJournal.Entry(
+                market.fact().orElseThrow().claim().revision().revisionId().key(),
+                OperationalEvidenceJournal.Disposition.VISIBLE,
+                Optional.of(NOW.minusSeconds(1)),Optional.of(NOW.plusSeconds(60)),market.fact());
     }
 }

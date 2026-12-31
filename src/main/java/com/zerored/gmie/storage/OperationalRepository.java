@@ -39,7 +39,7 @@ public final class OperationalRepository {
     public enum Audience { SERVICE_3, CONSTITUENT_ENGINE }
     public enum Disclosure { QUALIFIED, CORRECTED, WITHDRAWN, CONFLICTING, UNAVAILABLE, STALE, SESSION_CLOSED }
     public enum ReservationState { RESERVED, ACCOUNT_LIMIT, DATASET_LIMIT, ROUTE_LIMIT, DENIED }
-    public enum Admission { STORED, DUPLICATE, CONFLICT, REPLAY, FENCED, DENIED, INCOMPATIBLE }
+    public enum Admission { STORED, DUPLICATE, CONFLICT, REPLAY, FENCED, DENIED, INCOMPATIBLE, ORDER_UNPROVEN }
 
     public record Route(UUID id, String dataset, String instrument) {
         public Route {
@@ -392,6 +392,19 @@ public final class OperationalRepository {
             return execute(connection, sql, read, arguments);
         } catch (SQLException failure) {
             throw new Unavailable("transaction", failure.getSQLState());
+        }
+    }
+
+    // The connection identity check is required on every write. On a local clock tie it
+    // also separates two real clock samples without a sleep, extra query or second write.
+    Admission admitAfterClockTie(String sql, Object[] arguments, java.util.function.BooleanSupplier advanced) {
+        if (readWindow.get() != null) throw new IllegalStateException("Broker admission in read snapshot");
+        try (var connection = runtime.getConnection()) {
+            verify(connection, installation, environment, RUNTIME);
+            if (!advanced.getAsBoolean()) return Admission.ORDER_UNPROVEN;
+            return execute(connection, sql, row -> Admission.valueOf(row.getString(1)), arguments).getFirst();
+        } catch (SQLException failure) {
+            throw new Unavailable("broker admission", failure.getSQLState());
         }
     }
 

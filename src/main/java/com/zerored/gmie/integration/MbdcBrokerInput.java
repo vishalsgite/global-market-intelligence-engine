@@ -31,7 +31,7 @@ public final class MbdcBrokerInput implements AutoCloseable {
     private static final Duration IO = Duration.ofSeconds(4);
     private static final int MAX_BYTES = 65_536;
     public enum Status { IDLE, STORED, EXCLUDED, UNQUALIFIED, CONTRADICTORY, UNAUTHORIZED, MISSING_PREDECESSOR,
-        GAP, RETENTION_LOST, SCOPE_CHANGED, UNAVAILABLE }
+        GAP, RETENTION_LOST, SCOPE_CHANGED, UNAVAILABLE, ORDER_UNPROVEN }
 
     @FunctionalInterface
     public interface Decoder {
@@ -236,6 +236,7 @@ public final class MbdcBrokerInput implements AutoCloseable {
                     state = switch (result) {
                         case STORED, DUPLICATE -> Status.STORED;
                         case CONFLICT -> Status.CONTRADICTORY;
+                        case ORDER_UNPROVEN -> Status.ORDER_UNPROVEN;
                         case DENIED -> Status.UNAUTHORIZED;
                         default -> Status.UNQUALIFIED;
                     };

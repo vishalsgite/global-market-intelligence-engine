@@ -712,6 +712,21 @@ class OperationalQuotePostgresTest {
     }
 
     @Test
+    void withdrawalIsTerminalAcrossOldAndNewCuts() throws Exception {
+        com.zerored.gmie.verification.OperationalHistoryFixture.terminal(open(), OperationalQuotePostgresTest::admin);
+    }
+
+    @Test
+    void pendingAmendmentPreservesBothEarlierAndUnresolvedCuts() throws Exception {
+        com.zerored.gmie.verification.OperationalHistoryFixture.pendingAmendment(open(), OperationalQuotePostgresTest::admin);
+    }
+
+    @Test
+    void normalizedDecimalScaleAndChangedUnitHaveDistinctOutcomes() throws Exception {
+        com.zerored.gmie.verification.OperationalHistoryFixture.equivalentValues(open(), OperationalQuotePostgresTest::admin);
+    }
+
+    @Test
     void operationalDatabaseRestartRestoresRetainedEvidenceAndCheckpoint() throws Exception {
         UUID route = approvedRoute();
         var repository = open();
@@ -745,7 +760,7 @@ class OperationalQuotePostgresTest {
         System.out.printf(java.util.Locale.ROOT, "GMIE operational database_restart_ms=%.1f%n", (System.nanoTime() - start) / 1e6);
     }
 
-    private static String docker(String... arguments) throws Exception {
+    static String docker(String... arguments) throws Exception {
         var command = new java.util.ArrayList<String>();
         command.add("docker");
         command.addAll(List.of(arguments));
