@@ -10,6 +10,7 @@ import com.zerored.gmie.evidence.Observation;
 import com.zerored.gmie.storage.OperationalEvidenceJournal;
 import com.zerored.gmie.storage.OperationalRepository;
 import com.zerored.gmie.storage.OperationalRepository.Admission;
+import com.zerored.gmie.temporal.TemporalEvidence;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.concurrent.TimeUnit;
@@ -39,13 +40,19 @@ final class MbdcReplayUpgradeIT {
         assertEquals("mbdc-tick-v2:"+digest,decoded.claim().reason());
         var oldClaim=new Observation.Claim(decoded.claim().revision(),decoded.claim().change(),
                 decoded.claim().predecessor(),"mbdc-tick-v1:"+digest);
-        var current=new Observation(oldClaim,decoded.category(),decoded.role(),decoded.value(),decoded.temporal(),
+        var oldClocks=new java.util.EnumMap<>(decoded.temporal().clocks());
+        var field=TemporalEvidence.Field.PRODUCER_DURABLE;
+        var stamp=oldClocks.get(field);
+        oldClocks.put(field,TemporalEvidence.Stamp.exact(stamp.bounds().orElseThrow().latest(),
+                stamp.origin(),"mbdc-authenticated-broker-read-witness"));
+        var legacy=new TemporalEvidence(oldClocks,decoded.temporal().valid(),decoded.temporal().effective());
+        var current=new Observation(oldClaim,decoded.category(),decoded.role(),decoded.value(),legacy,
                 decoded.provenance(),decoded.quality(),decoded.coverage());
         var id=current.claim().revision().logicalId();
         var other=packet(feed,1,CLOSE.minusSeconds(1),"000000000385","000000000386");
         var otherId=other.claim().revision().logicalId();
-        assertEquals(Admission.STORED,feed.append(prior,pin,0,current));
-        assertEquals(Admission.STORED,feed.append(prior,pin,1,other));
+        assertEquals(Admission.STORED,feed.append(prior,pin,0,current,""));
+        assertEquals(Admission.STORED,feed.append(prior,pin,1,other,""));
         assertEquals(2,prior.witness(feed.stream));
         var at=cut(Instant.now());
         var historical=prior.history(feed.stream,id,at);
@@ -53,7 +60,7 @@ final class MbdcReplayUpgradeIT {
         assertTrue(historical.getFirst().observation().isPresent());
         assertTrue(previous.getFirst().observation().isPresent());
         assertEquals(Admission.CONFLICT,feed.append(prior,pin,2,
-                packet(feed,2,CLOSE.minusSeconds(1),"000000000385","000000000386","123.12","123.13")));
+                packet(feed,2,CLOSE.minusSeconds(1),"000000000385","000000000386","123.12","123.13"),""));
         feed.counts(2,1,2);
         // Seed the old JDBC nearest-microsecond index projection without touching the exact document.
         var timed=new Feed("legacy-clock",false);
@@ -61,7 +68,7 @@ final class MbdcReplayUpgradeIT {
         var wire=new String(MbdcProductionContractPostgresTest.fixture("live"),java.nio.charset.StandardCharsets.UTF_8)
                 .replace("04:00:11Z","04:00:11.999999999Z").getBytes(java.nio.charset.StandardCharsets.UTF_8);
         var precise=timed.decode(wire,TICKS,0,CLOSE,java.util.Optional.empty()).fact().orElseThrow();
-        assertEquals(Admission.STORED,timed.append(prior,tick,0,precise));
+        assertEquals(Admission.STORED,timed.append(prior,tick,0,precise,""));
         MbdcProductionContractPostgresTest.sql("UPDATE normalized_evidence SET source_at='2026-01-07T04:00:12Z' WHERE stream_id='"
                 +timed.stream.id()+"'");
         assertEquals(1,prior.witness(timed.stream));

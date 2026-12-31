@@ -97,7 +97,9 @@ class ContextAlignmentTest {
         assertNotEquals(first.proof(),amended.proof());
         var expiring = first.indexFutureSession(date,date).orElseThrow().window().orElseThrow();
         assertTrue(expiring.contains(instant(299)));
+        assertTrue(expiring.contains(instant(300).minusNanos(1)));
         assertFalse(expiring.contains(instant(300)));
+        assertFalse(expiring.contains(instant(300).plusNanos(1)));
         assertTrue(first.indexFutureSession(date,date.plusDays(1)).orElseThrow().window().orElseThrow().contains(instant(300)));
         assertEquals(instant(400),amended.indexFutureSession(date,date).orElseThrow().window().orElseThrow().until());
         assertTrue(unknown.indexFutureSession(date,date).isEmpty());

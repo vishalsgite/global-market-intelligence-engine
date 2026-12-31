@@ -42,6 +42,9 @@ final class MbdcReplayPostgresTest {
     static final String TICKS="marketdata.ticks.normalized";
     static final String BARS="marketdata.candles.5m";
     static final String CHANGES="marketdata.candles.corrected";
+    static final Set<MbdcInput.CaptureEpoch> CAPTURES=Set.of(
+            new MbdcInput.CaptureEpoch(new UUID(123,765),new UUID(123,901)),
+            new MbdcInput.CaptureEpoch(new UUID(123,765),new UUID(123,902)));
 
     static final class Feed {
         final UUID installation=UUID.fromString(System.getenv(FIXTURE+"MARKER"));
@@ -73,7 +76,7 @@ final class MbdcReplayPostgresTest {
             };
             return new MbdcInput.BrokerBinding(ID,234,MbdcInput.Segment.NSE_EQUITY,session,instrument,
                     stream.dataset().id(),session.window().orElseThrow(),"KITE",instance,DomesticAuthority.Underlying.NIFTY_50,
-                    ContextModel.MarketOrigin.S1_NIFTY_SPOT);
+                    ContextModel.MarketOrigin.S1_NIFTY_SPOT,topic.equals(TICKS) ? CAPTURES : Set.of(),topic.equals(TICKS));
         }
 
         OperationalEvidenceJournal reopen() {
@@ -88,9 +91,9 @@ final class MbdcReplayPostgresTest {
                     SET ROLE gmie_ops_rights;
                     INSERT INTO mbdc_instrument_scope(edition,subscription,provider,instrument,provider_token,disposition,
                         effective_from,effective_to,known_at,ends_at,authority_ref)
-                    VALUES('%s','%s','KITE','%s',234,'INCLUDED','%s','%s','%s',clock_timestamp()+interval '10 minutes','test');
+                    VALUES('%s','%s','KITE','%s',234,'INCLUDED','%s','%s','%s',clock_timestamp()+interval '10 minutes','%s');
                     """.formatted(pin.subscription(),stream.id(),cluster,topicId,topic,UUID.randomUUID(),pin.subscription(),
-                            ID,OPEN,session.window().orElseThrow().until(),OPEN));
+                            ID,OPEN,session.window().orElseThrow().until(),OPEN,binding(topic).reference()));
             return pin;
         }
 
@@ -105,8 +108,12 @@ final class MbdcReplayPostgresTest {
         }
 
         Admission append(OperationalEvidenceJournal journal,BrokerPin pin,long offset,Observation fact) {
+            return append(journal,pin,offset,fact,binding(pin.topic()).reference());
+        }
+
+        Admission append(OperationalEvidenceJournal journal,BrokerPin pin,long offset,Observation fact,String reference) {
             var at=fact.temporal().clocks().get(TemporalEvidence.Field.RECEIPT).bounds().orElseThrow().latest();
-            return journal.appendAuthenticatedBroker(stream,fact,pin,offset,new BrokerMarketIdentity("KITE",ID,234,at));
+            return journal.appendAuthenticatedBroker(stream,fact,pin,offset,new BrokerMarketIdentity("KITE",ID,234,at,reference));
         }
 
         void counts(int facts,int conflicts,int deliveries) throws Exception {
@@ -439,12 +446,243 @@ final class MbdcReplayPostgresTest {
         feed.counts(1,1,1);
     }
 
+    @Test void wholeCandleRequiresOneEditionButNotItsExclusiveEndpoint() throws Exception {
+        var feed=new Feed("interval",true);
+        var pin=feed.grant(BARS);
+        var j=feed.reopen();
+        var fact=feed.decode(fixture("bar"),BARS,0,CLOSE,Optional.empty()).fact().orElseThrow();
+        sql("UPDATE mbdc_instrument_scope SET effective_from='"+OPEN.plusSeconds(1)+"' WHERE subscription='"+pin.subscription()+"'");
+        var partial=feed.append(j,pin,0,fact);
+        var next=j.nextPosition(feed.stream,pin).orElseThrow();
+        var exact=feed.grant(BARS);
+        sql("UPDATE mbdc_instrument_scope SET effective_to='"+OPEN.plusSeconds(300)+"' WHERE subscription='"+exact.subscription()+"'");
+        var full=feed.append(j,exact,0,fact);
+        assertAll(() -> assertEquals(Admission.DENIED,partial), () -> assertEquals(0L,next),
+                () -> assertEquals(Admission.STORED,full), () -> assertEquals(1L,j.nextPosition(feed.stream,exact).orElseThrow()));
+    }
+
+    @Test void aNewInstanceCannotInheritAnUnrelatedParentOrRewriteTheEpoch() throws Exception {
+        var feed=new Feed("foreign-parent",true);
+        var root=feed.grant(BARS);
+        var changes=feed.grant(CHANGES);
+        var journal=feed.reopen();
+        var first=feed.decode(fixture("bar"),BARS,0,CLOSE,Optional.empty());
+        var correction=feed.decode(fixture("change1"),CHANGES,0,CLOSE,Optional.of(first)).fact().orElseThrow();
+        var original=first.fact().orElseThrow();
+        assertEquals(Admission.DENIED,journal.append(feed.stream,original));
+        assertEquals(Admission.STORED,feed.append(journal,root,0,original));
+        var other=feed.binding("another-instance").reference();
+        sql("UPDATE mbdc_instrument_scope SET authority_ref='"+other+"' WHERE subscription='"+changes.subscription()+"'");
+        assertEquals(Admission.DENIED,feed.append(journal,changes,0,correction,other));
+        var wrong=new BrokerPin(root.subscription(),root.cluster(),UUID.randomUUID().toString(),BARS,0);
+        assertTrue(journal.readerPosition(feed.stream,wrong).isEmpty());
+        try (var connection=db("migrator",FIXTURE).getConnection(); var statement=connection.createStatement()) {
+            var failure=assertThrows(java.sql.SQLException.class,() -> statement.executeUpdate(
+                    "UPDATE gmie_operational.mbdc_subscription SET topic_id='"+wrong.topicId()+"' WHERE id='"+root.subscription()+"'"));
+            assertEquals("P0001",failure.getSQLState());
+        }
+        assertEquals(0L,journal.nextPosition(feed.stream,changes).orElseThrow());
+        assertEquals(1L,journal.nextPosition(feed.stream,root).orElseThrow());
+        feed.counts(1,0,1);
+    }
+
+    @Test void anotherPublisherCannotAcquireParentAuthorityByRetransmission() throws Exception {
+        var feed=new Feed("second-publisher",true);
+        var root=feed.grant(BARS);
+        var copy=feed.grant(BARS);
+        var changes=feed.grant(CHANGES);
+        var other=feed.binding("another-instance");
+        sql("UPDATE mbdc_instrument_scope SET authority_ref='"+other.reference()+"' WHERE subscription IN ('"
+                +copy.subscription()+"','"+changes.subscription()+"')");
+        var journal=feed.reopen();
+        var original=feed.decode(fixture("bar"),BARS,0,CLOSE,Optional.empty()).fact().orElseThrow();
+        assertEquals(Admission.STORED,feed.append(journal,root,0,original));
+        var retransmission=otherPublisher(feed,other,"bar",BARS,Optional.empty());
+        assertEquals(original.claim(),retransmission.fact().orElseThrow().claim());
+        var correction=otherPublisher(feed,other,"change1",CHANGES,Optional.of(retransmission));
+        var duplicate=feed.append(journal,copy,0,retransmission.fact().orElseThrow(),other.reference());
+        var child=feed.append(feed.reopen(),changes,0,correction.fact().orElseThrow(),other.reference());
+        assertAll(() -> assertEquals(Admission.DENIED,duplicate), () -> assertEquals(Admission.DENIED,child),
+                () -> assertEquals(0L,journal.nextPosition(feed.stream,copy).orElseThrow()),
+                () -> assertEquals(0L,journal.nextPosition(feed.stream,changes).orElseThrow()));
+        feed.counts(1,0,1);
+    }
+
+    private static MbdcInput.Market otherPublisher(Feed feed,MbdcInput.BrokerBinding other,String name,String topic,
+                                                   Optional<MbdcInput.Market> parent) throws Exception {
+        var wire=new String(fixture(name),StandardCharsets.UTF_8).replace("invented-node",other.sourceInstance());
+        return MbdcInput.acceptedBroker(wire.getBytes(StandardCharsets.UTF_8),new MbdcInput.Delivery(
+                MbdcInput.DeliveryLane.AUTHENTICATED_BROKER,"KITE",topic,ID.toString(),0,0),other,
+                new MbdcInput.Arrival("mbdc-broker-receipt",CLOSE,CLOSE,CLOSE,CLOSE,
+                        TemporalEvidence.Origin.CONTEMPORANEOUS),feed.mapper,parent);
+    }
+
+    @Test void preflightCannotChangeGrantOrScopeBetweenReadAndWrite() throws Exception {
+        var feed=new Feed("decision-editions",true);
+        var journal=feed.reopen();
+        var pin=feed.grant(BARS);
+        var identity=new BrokerMarketIdentity("KITE",ID,234,CLOSE,feed.binding(BARS).reference());
+        var fact=feed.decode(fixture("bar"),BARS,0,CLOSE,Optional.empty()).fact().orElseThrow();
+        var end=OPEN.plusSeconds(300);
+        var grant=journal.brokerDecision(feed.stream,pin,identity,OPEN,end,"");
+        assertEquals(OperationalEvidenceJournal.BrokerScope.INCLUDED,grant.scope());
+        sql("UPDATE evidence_permission SET edition=gen_random_uuid() WHERE stream_id='"+feed.stream.id()+"'");
+        assertEquals(Admission.DENIED,journal.appendAuthenticatedBroker(feed.stream,fact,pin,0,identity.pinned(grant)));
+        var scope=journal.brokerDecision(feed.stream,pin,identity,OPEN,end,"");
+        assertNotEquals(grant.permissionEdition(),scope.permissionEdition());
+        replaceScope(pin,"INCLUDED",identity.reference());
+        assertEquals(Admission.DENIED,journal.appendAuthenticatedBroker(feed.stream,fact,pin,0,identity.pinned(scope)));
+        var approval=journal.brokerDecision(feed.stream,pin,identity,OPEN,end,"");
+        assertNotEquals(scope.scopeEdition(),approval.scopeEdition());
+        assertEquals(0L,journal.nextPosition(feed.stream,pin).orElseThrow());
+        feed.counts(0,0,0);
+        assertEquals(Admission.STORED,journal.appendAuthenticatedBroker(feed.stream,fact,pin,0,identity.pinned(approval)));
+        feed.counts(1,0,1);
+
+        var excluded=feed.grant(BARS);
+        var exclusion=MbdcInput.exclusionReference("invented-node");
+        replaceScope(excluded,"EXCLUDED",exclusion);
+        var skip=journal.brokerDecision(feed.stream,excluded,identity,OPEN,end,exclusion);
+        assertEquals(OperationalEvidenceJournal.BrokerScope.EXCLUDED,skip.scope());
+        replaceScope(excluded,"EXCLUDED",exclusion);
+        assertFalse(journal.excludeBroker(feed.stream,excluded,0,identity.pinned(skip),OPEN,end,exclusion));
+        assertEquals(0L,journal.nextPosition(feed.stream,excluded).orElseThrow());
+        var fresh=journal.brokerDecision(feed.stream,excluded,identity,OPEN,end,exclusion);
+        assertTrue(journal.excludeBroker(feed.stream,excluded,0,identity.pinned(fresh),OPEN,end,exclusion));
+        assertEquals(1L,journal.nextPosition(feed.stream,excluded).orElseThrow());
+        feed.counts(1,0,1);
+    }
+
+    @Test void scopeRevocationWhileAdmissionWaitsCannotAdvanceTheOffset() throws Exception {
+        var feed=new Feed("revocation-wait",true);
+        var pin=feed.grant(BARS);
+        var journal=feed.reopen();
+        var identity=new BrokerMarketIdentity("KITE",ID,234,CLOSE,feed.binding(BARS).reference());
+        var decision=journal.brokerDecision(feed.stream,pin,identity,OPEN,OPEN.plusSeconds(300),"");
+        assertEquals(OperationalEvidenceJournal.BrokerScope.INCLUDED,decision.scope());
+        var fact=feed.decode(fixture("bar"),BARS,0,CLOSE,Optional.empty()).fact().orElseThrow();
+        try (var pool=java.util.concurrent.Executors.newSingleThreadExecutor();
+             var rights=db("migrator",FIXTURE).getConnection();
+             var statement=rights.createStatement()) {
+            rights.setAutoCommit(false);
+            assertEquals(1,statement.executeUpdate("UPDATE gmie_operational.mbdc_instrument_scope "
+                    +"SET revoked_at=clock_timestamp() WHERE edition='"+decision.scopeEdition()+"'"));
+            var writer=pool.submit(() -> journal.appendAuthenticatedBroker(feed.stream,fact,pin,0,identity.pinned(decision)));
+            // Confirm an actual lock wait before releasing the change. A scheduling delay proves nothing.
+            boolean waiting=false;
+            var deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(2);
+            for (int probe=0;probe<512 && !waiting && System.nanoTime()<deadline;probe++) {
+                try (var rows=statement.executeQuery("""
+                        SELECT 1 FROM pg_locks WHERE NOT granted
+                          AND pg_backend_pid()=ANY(pg_blocking_pids(pid)) LIMIT 1
+                        """)) {
+                    waiting=rows.next();
+                }
+            }
+            rights.commit();
+            assertTrue(waiting);
+            assertEquals(Admission.DENIED,writer.get(5,TimeUnit.SECONDS));
+        }
+        assertEquals(0L,journal.nextPosition(feed.stream,pin).orElseThrow());
+        feed.counts(0,0,0);
+    }
+
+    private static void replaceScope(BrokerPin pin,String disposition,String reference) throws Exception {
+        sql("""
+                SET ROLE gmie_ops_rights;
+                UPDATE mbdc_instrument_scope SET revoked_at=clock_timestamp()
+                    WHERE subscription='%1$s' AND revoked_at IS NULL;
+                INSERT INTO mbdc_instrument_scope(edition,subscription,provider,instrument,provider_token,disposition,
+                    effective_from,effective_to,known_at,ends_at,authority_ref)
+                VALUES(gen_random_uuid(),'%1$s','KITE','%2$s',234,'%3$s','%4$s','%5$s','%4$s',
+                    clock_timestamp()+interval '10 minutes','%6$s');
+                """.formatted(pin.subscription(),ID,disposition,OPEN,CLOSE,reference));
+    }
+
+    @Test void generatedScopeTransitionsAgainstIntegerIntervalOracle() throws Exception {
+        var feed=new Feed("scope-model",true);
+        var seed=20261231L;
+        var random=new SplittableRandom(seed);
+        var pins=List.of(feed.grant(BARS),feed.grant(CHANGES));
+        var exclusion=MbdcInput.exclusionReference("invented-node");
+        var reference=feed.binding(BARS).reference();
+        // Independent integer model: one minute per cell. Touching a second edition never fills a gap.
+        for (var pin:pins) {
+            sql("""
+                    UPDATE mbdc_instrument_scope SET effective_to='%2$s' WHERE subscription='%1$s';
+                    INSERT INTO mbdc_instrument_scope(edition,subscription,provider,instrument,provider_token,disposition,
+                         effective_from,effective_to,known_at,ends_at,revoked_at,authority_ref)
+                    VALUES('%3$s','%1$s','KITE','%4$s',234,'EXCLUDED','%2$s','%5$s','%6$s',clock_timestamp()+interval '5 minutes',NULL,'%7$s'),
+                          ('%8$s','%1$s','KITE','%4$s',234,'INCLUDED','%5$s','%9$s','%6$s',clock_timestamp()+interval '5 minutes',clock_timestamp(),'%10$s'),
+                          ('%11$s','%1$s','KITE','%4$s',234,'INCLUDED','%9$s','%12$s','%6$s','%12$s',NULL,'%10$s');
+                    """.formatted(pin.subscription(),OPEN.plusSeconds(600),UUID.randomUUID(),ID,OPEN.plusSeconds(1200),OPEN,
+                            exclusion,UUID.randomUUID(),OPEN.plusSeconds(1500),reference,UUID.randomUUID(),CLOSE));
+        }
+        int included=0,excluded=0;
+        try (var connection=db("runtime",FIXTURE).getConnection(); var query=connection.prepareStatement("""
+                SELECT * FROM gmie_operational.mbdc_decision(?, 'KITE', ?, ?, ?, ?, ?, ?, ?)
+                """)) {
+            query.setQueryTimeout(5);
+            int start=0, width=0;
+            for (int i=0;i<12288;i++) {
+                var pin=pins.get(random.nextInt(2));
+                boolean duplicate=i%7==6;
+                if (!duplicate) {
+                    start=random.nextInt(-5,32);
+                    width=pin.topic().equals(BARS) ? 5 : new int[]{1,5,15}[random.nextInt(3)];
+                }
+                int end=start+width;
+                int identity=random.nextInt(8);
+                boolean stale=random.nextInt(5)==0, missing=random.nextInt(7)==0;
+                var expected="UNKNOWN";
+                if (!missing && start<20 && end>0 && identity!=0) {
+                    if (identity<3 || start<10 && end>10) expected="CONTRADICTORY";
+                    else if (!stale && start>=0 && end<=10) expected="INCLUDED";
+                    else if (!stale && start>=10 && end<=20) expected="EXCLUDED";
+                }
+                query.setObject(1,missing ? new UUID(0,i) : pin.subscription());
+                query.setObject(2,identity==0 || identity==1 ? new UUID(1,2) : ID);
+                query.setLong(3,identity==0 || identity==2 ? 999 : 234);
+                query.setObject(4,OPEN.plusSeconds(60L*start).atOffset(ZoneOffset.UTC));
+                query.setObject(5,OPEN.plusSeconds(60L*end).atOffset(ZoneOffset.UTC));
+                query.setObject(6,CLOSE.plusSeconds(3600).atOffset(ZoneOffset.UTC));
+                query.setString(7,stale ? "unapproved" : reference);
+                query.setString(8,stale ? "foreign" : exclusion);
+                try (var rows=query.executeQuery()) {
+                    assertTrue(rows.next());
+                    assertEquals(expected,rows.getString(1),"seed="+seed+" transition="+i);
+                    boolean decided=expected.equals("INCLUDED") || expected.equals("EXCLUDED");
+                    assertEquals(decided,rows.getObject(2)!=null);
+                    assertEquals(decided,rows.getObject(3)!=null);
+                    assertFalse(rows.next());
+                }
+                if (expected.equals("INCLUDED")) included++;
+                if (expected.equals("EXCLUDED")) excluded++;
+            }
+        }
+        assertTrue(included>0 && excluded>0);
+        System.out.printf("GMIE02B seed=%d transitions=12288 included=%d excluded=%d%n",seed,included,excluded);
+        feed.counts(0,0,0);
+    }
+
     @Test void databaseScopeRespectsHalfOpenNanosecondBoundaries() throws Exception {
         var feed=new Feed("scope-precision",true);
         var pin=feed.grant(TICKS);
         var journal=feed.reopen();
         var included=OperationalEvidenceJournal.BrokerScope.INCLUDED;
         var unknown=OperationalEvidenceJournal.BrokerScope.UNKNOWN;
+        var ticks=new BrokerMarketIdentity("KITE",ID,234,CLOSE.plusSeconds(60),feed.binding(TICKS).reference());
+        var bars=feed.grant(BARS);
+        var candle=new BrokerMarketIdentity("KITE",ID,234,CLOSE.plusSeconds(60),feed.binding(BARS).reference());
+        for (long delta : new long[]{-1,0,1}) {
+            var at=CLOSE.plusNanos(delta);
+            assertEquals(delta<0 ? included : unknown,journal.brokerDecision(feed.stream,pin,ticks,at,at,"").scope());
+            assertEquals(delta<=0 ? included : unknown,
+                    journal.brokerDecision(feed.stream,bars,candle,at.minusSeconds(300),at,"").scope());
+            var start=OPEN.plusNanos(delta);
+            assertEquals(delta>=0 ? included : unknown,
+                    journal.brokerDecision(feed.stream,bars,candle,start,start.plusSeconds(300),"").scope());
+        }
         assertAll(
                 () -> assertEquals(unknown,journal.brokerScope(feed.stream,pin,"KITE",ID,234,OPEN.minusNanos(1),CLOSE)),
                 () -> assertEquals(included,journal.brokerScope(feed.stream,pin,"KITE",ID,234,OPEN,CLOSE)),

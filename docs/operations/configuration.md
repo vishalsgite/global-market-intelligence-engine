@@ -1,6 +1,6 @@
 # Configuration
 
-[GMIE-02A](../status/gmie-02a.md) requires operational Flyway V11 for normalized admission and V12 for historical reads. Keep commit tracking enabled and preserve independent scope, stream epoch, position and evidence grants. No new property, worker, retry count or retention override. The authenticated broker samples a tied clock at most once more during the existing connection check. See [recovery](runbook.md#gmie-02a-admission-recovery).
+[GMIE-02B](../status/gmie-02b.md) requires operational Flyway through V15. See [reader prerequisites](#gmie-02b-reader-prerequisites). [GMIE-02A](../status/gmie-02a.md) introduced V11 admission and V12 history. V13 supersedes the historical visibility rule. Keep commit tracking enabled and preserve independent scope, stream epoch, position and evidence grants. No new property, worker, retry count or retention override. The authenticated broker samples a tied clock at most once more during the existing connection check. See [recovery](runbook.md#gmie-02a-admission-recovery).
 
 ## Controlled pre-live configuration check
 
@@ -208,3 +208,11 @@ gmie:
 ```
 
 [Provider and dataset readiness checklist](../data-providers/adapter-readiness.md) · [Runtime gates and evidence bridge](../architecture/lld/provider-acquisition.md)
+
+## GMIE-02B reader prerequisites
+
+The authenticated reader requires the operational schema through V15. No new profile, environment switch, secret, endpoint, supervisor or enabled provider was added. The [authority matrix](../status/gmie-02b.md) governs the bounded Java reader. Keep it disconnected from shared infrastructure. A production-shaped installation in the tests is disposable and receives invented records only.
+
+* Provision an immutable subscription with the exact stream, cluster, topic identity, partition and authorized complete prefix. A topic name alone cannot authorize a new epoch. New nonzero starts have no supported prefix certificate.
+* Independently approve the exact `BrokerBinding.reference()` for each inclusion and `mbdc-exclusion-v1` for each exclusion. Compare the underlying definition with the authoritative inventory before granting it. A digest supplied by a worker cannot authorize itself. Use one provider and source instance per plan, at most 64 bindings, and at most 64 exact master/generation pairs per binding. Legacy ticks require explicit approval. The old convenience constructor grants no tick captures by default.
+* Use a new scope UUID for a replacement. Rights operators may insert or revoke scopes and cannot rewrite the definition in place. Issue a distinct permission edition when replacing a grant. Never clear a revocation to recover offsets. Coordinate database and reader upgrades with writers stopped. [Recovery checks](runbook.md#gmie-02b-authority-recovery) apply before resumption.

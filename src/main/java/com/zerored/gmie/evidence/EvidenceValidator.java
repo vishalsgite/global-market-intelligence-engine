@@ -107,7 +107,7 @@ public final class EvidenceValidator {
         if (!dataset.categories().contains(observation.category())) {
             findings.add(Finding.UNSUPPORTED);
         }
-        if (MarketContext.nativeMarket(observation) && (!MarketContext.supports(observation, observation.role())
+        if (MarketContext.nativeMarket(observation) && (!MarketContext.compatibleBasis(observation, observation.role())
                 || observation.temporal().valid().isEmpty()
                 || !dataset.id().name().endsWith("-v2"))) {
             findings.add(Finding.INVALID);

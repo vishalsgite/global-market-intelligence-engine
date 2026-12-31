@@ -4,6 +4,7 @@ import com.zerored.gmie.evidence.Observation.MarketValue;
 import com.zerored.gmie.evidence.Observation.Role;
 import com.zerored.gmie.policy.Entitlement;
 import com.zerored.gmie.source.SourceCatalog.Category;
+import com.zerored.gmie.source.SourceCatalog.Family;
 import com.zerored.gmie.temporal.TemporalEvidence;
 import com.zerored.gmie.temporal.TemporalEvidence.Cut;
 import java.time.Duration;
@@ -22,6 +23,11 @@ public final class MarketContext {
     }
 
     static boolean supports(Observation observation, Role role) {
+        // MBDC v1 supplies transport evidence only, including rows retained before this guard.
+        return observation.claim().revision().scope().dataset().provider().family()!=Family.MBDC && compatibleBasis(observation,role);
+    }
+
+    static boolean compatibleBasis(Observation observation, Role role) {
         if (observation.claim().change() == Observation.Change.WITHDRAWAL && observation.value().isEmpty()) {
             // A tombstone carries no price or basis to reclassify. The caller still needs exact-role grants and lineage.
             return role == Role.CURRENT_MARKET || role == Role.OVERNIGHT || role == Role.LAST_VERIFIED_CLOSE

@@ -73,6 +73,15 @@ public final class OperationalEvidenceJournal {
                 pin.subscription(), stream.id(), pin.cluster(), pin.topicId(), pin.topic(), pin.partition());
     }
 
+    public record ReaderPosition(long next, boolean completePrefix) { }
+
+    public Optional<ReaderPosition> readerPosition(Stream stream, BrokerPin pin) {
+        requireEnvironment(stream);
+        return repository.query("SELECT * FROM gmie_operational.mbdc_reader_position(?,?,?,?,?,?) WHERE resume IS NOT NULL",
+                row -> new ReaderPosition(row.getLong(1),row.getBoolean(2)),
+                pin.subscription(),stream.id(),pin.cluster(),pin.topicId(),pin.topic(),pin.partition());
+    }
+
     public Optional<Instant> calendarAccess(Stream stream, String segment, String origin, String calendar, String venue, String version) {
         requireEnvironment(stream);
         return repository.query("SELECT gmie_operational.mbdc_calendar_access(?,?::text[],?,?,?,?,?)",
@@ -91,14 +100,48 @@ public final class OperationalEvidenceJournal {
                 sessionPoint(source), exclusiveBound(receipt)).orElseThrow();
     }
 
+    public record BrokerDecision(BrokerScope scope, UUID scopeEdition, UUID permissionEdition) {
+        public BrokerDecision {
+            Objects.requireNonNull(scope);
+            if ((scopeEdition==null)!=(permissionEdition==null)
+                    || (scope==BrokerScope.INCLUDED || scope==BrokerScope.EXCLUDED)!=(scopeEdition!=null)) {
+                throw new IllegalArgumentException("Incomplete authority decision");
+            }
+        }
+    }
+
+    public BrokerDecision brokerDecision(Stream stream, BrokerPin pin, BrokerMarketIdentity identity, Instant start,
+                                         Instant end, String exclusion) {
+        requireEnvironment(stream);
+        if (start.isAfter(end) || end.isAfter(identity.receipt()) || stream.category()!=Category.MARKET) {
+            return new BrokerDecision(BrokerScope.UNKNOWN,null,null);
+        }
+        return repository.query("SELECT * FROM gmie_operational.mbdc_decision(?,?,?,?,?,?,?,?,?)",
+                row -> new BrokerDecision(BrokerScope.valueOf(row.getString(1)),row.getObject(2,UUID.class),row.getObject(3,UUID.class)),
+                pin.subscription(),identity.provider(),identity.instrument(),identity.token(),
+                sessionPoint(start),start.equals(end) ? sessionPoint(end) : exclusiveBound(end),exclusiveBound(identity.receipt()),
+                identity.reference(),exclusion).orElseThrow();
+    }
+
+    public boolean excludeBroker(Stream stream, BrokerPin pin, long offset, BrokerMarketIdentity identity, Instant start,
+                                 Instant end, String exclusion) {
+        requireEnvironment(stream);
+        if (offset<0 || start.isAfter(end) || end.isAfter(identity.receipt()) || stream.category()!=Category.MARKET) return false;
+        var decision=identity.decision().orElseGet(() -> brokerDecision(stream,pin,identity,start,end,exclusion));
+        if (decision.scope()!=BrokerScope.EXCLUDED) return false;
+        return repository.query("SELECT gmie_operational.exclude_pinned_mbdc(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                row -> row.getBoolean(1), pin.subscription(), stream.id(), pin.cluster(), pin.topicId(), pin.topic(), pin.partition(),
+                offset, identity.provider(),identity.instrument(),identity.token(),sessionPoint(start),
+                start.equals(end) ? sessionPoint(end) : exclusiveBound(end),exclusiveBound(identity.receipt()),exclusion,
+                decision.scopeEdition(),decision.permissionEdition())
+                .orElse(false);
+    }
+
+    /** Only a synthetic point can be excluded without source-instance proof. */
     public boolean excludeBroker(Stream stream, BrokerPin pin, long offset, String provider, UUID instrument, long token,
                                  Instant source, Instant receipt) {
-        requireEnvironment(stream);
-        if (offset < 0 || token < 1 || source.isAfter(receipt) || stream.category() != Category.MARKET) return false;
-        return repository.query("SELECT gmie_operational.exclude_mbdc(?,?,?,?,?,?,?,?,?,?,?,?)",
-                row -> row.getBoolean(1), pin.subscription(), stream.id(), pin.cluster(), pin.topicId(), pin.topic(), pin.partition(),
-                offset, provider, instrument, token, sessionPoint(source), exclusiveBound(receipt))
-                .orElse(false);
+        return environment()==OperationalRepository.Environment.VERIFICATION && token>0
+                && excludeBroker(stream,pin,offset,new BrokerMarketIdentity(provider,instrument,token,receipt),source,source,"");
     }
 
     public OperationalRepository.Admission append(Stream stream, Observation observation) {
@@ -110,10 +153,25 @@ public final class OperationalEvidenceJournal {
         return append(stream, observation, Optional.of(pin), offset, Optional.empty(), List.of());
     }
 
-    public record BrokerMarketIdentity(String provider, UUID instrument, long token, Instant receipt) {
+    public record BrokerMarketIdentity(String provider, UUID instrument, long token, Instant receipt, String reference,
+                                       Optional<BrokerDecision> decision) {
+        public BrokerMarketIdentity(String provider, UUID instrument, long token, Instant receipt, String reference) {
+            this(provider,instrument,token,receipt,reference,Optional.empty());
+        }
+
+        public BrokerMarketIdentity pinned(BrokerDecision approval) {
+            return new BrokerMarketIdentity(provider,instrument,token,receipt,reference,Optional.of(approval));
+        }
+
+        public BrokerMarketIdentity(String provider, UUID instrument, long token, Instant receipt) {
+            this(provider,instrument,token,receipt,"");
+        }
+
         public BrokerMarketIdentity {
             Objects.requireNonNull(instrument);
             Objects.requireNonNull(receipt);
+            Objects.requireNonNull(reference);
+            Objects.requireNonNull(decision);
             if (provider==null || !provider.matches("[A-Z][A-Z0-9_-]{0,31}") || token<1) throw new IllegalArgumentException("Invalid broker market identity");
         }
     }
@@ -176,12 +234,15 @@ public final class OperationalEvidenceJournal {
         processing.keySet().removeAll(DELIVERY_CLOCKS);
         var assertion = withClocks(observation, new TemporalEvidence(processing, clocks.valid(), clocks.effective()));
         var arguments = new java.util.ArrayList<>();
-        var sql = "SELECT gmie_operational.admit_normalized(?,?::text[],?,?,?,?,?,?::jsonb,?::jsonb)";
+        var sql = "SELECT gmie_operational.admit_independent_evidence(?,?::text[],?,?,?,?,?,?::jsonb,?::jsonb)";
         if (broker.isPresent()) {
             var pin = broker.orElseThrow();
             arguments.addAll(List.of(pin.subscription(), pin.cluster(), pin.topicId(), pin.topic(), pin.partition(), offset));
             sql = authority.isEmpty() ? "SELECT gmie_operational.admit_mbdc(?,?,?,?,?,?,?,?::text[],?,?,?,?,?,?::jsonb,?::jsonb)"
                     : "SELECT gmie_operational.admit_authenticated_mbdc(?,?,?,?,?,?,?,?::text[],?,?,?,?,?,?::jsonb,?::jsonb,?,?,?,?)";
+            if (authority.filter(a -> !a.reference().isEmpty()).isPresent()) {
+                sql = "SELECT gmie_operational.admit_pinned_mbdc(?,?,?,?,?,?,?,?::text[],?,?,?,?,?,?::jsonb,?::jsonb,?,?,?,?,?,?,?,?,?)";
+            }
         }
         arguments.addAll(java.util.Arrays.asList(stream.id(), stream.key(), claim.revision().logicalId().key(),
                 claim.revision().revisionId().key(), claim.predecessor().map(ref -> ref.revisionId().key()).orElse(null),
@@ -190,6 +251,18 @@ public final class OperationalEvidenceJournal {
                 EvidenceDocument.encode(normalized), EvidenceDocument.encode(assertion)));
         authority.ifPresent(value -> arguments.addAll(List.of(value.provider(),value.instrument(),value.token(),
                 exclusiveBound(value.receipt()))));
+        if (authority.filter(a -> !a.reference().isEmpty()).isPresent()) {
+            var start = Optional.ofNullable(processing.get(Field.CANDLE_START)).flatMap(TemporalEvidence.Stamp::bounds)
+                    .map(TemporalEvidence.Bounds::earliest).orElse(sourceAt.orElseThrow());
+            var end = sourceAt.orElseThrow();
+            if (start.isAfter(end) || end.isAfter(authority.get().receipt())) return OperationalRepository.Admission.DENIED;
+            var approval = authority.get().decision();
+            if (approval.isPresent() && approval.get().scope()!=BrokerScope.INCLUDED) return OperationalRepository.Admission.DENIED;
+            arguments.addAll(List.of(sessionPoint(start),start.equals(end) ? sessionPoint(end) : exclusiveBound(end),authority.get().reference()));
+            // Direct journal writes have no prior decision. SQL selects current authority under the write locks.
+            arguments.add(approval.map(BrokerDecision::scopeEdition).orElse(null));
+            arguments.add(approval.map(BrokerDecision::permissionEdition).orElse(null));
+        }
         if (!calendarScope.isEmpty()) {
             sql = "SELECT gmie_operational.admit_mbdc_calendar(?,?::text[],?,?,?,?,?,?::jsonb,?::jsonb,?,?,?,?,?)";
             arguments.addAll(calendarScope);

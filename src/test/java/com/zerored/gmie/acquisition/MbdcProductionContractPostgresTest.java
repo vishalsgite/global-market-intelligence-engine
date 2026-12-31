@@ -158,8 +158,8 @@ final class MbdcProductionContractPostgresTest {
                     SET ROLE gmie_ops_rights;
                     INSERT INTO mbdc_instrument_scope(edition,subscription,provider,instrument,provider_token,disposition,
                         effective_from,effective_to,ends_at,authority_ref)
-                    VALUES('%s','%s','KITE','%s',%d,'INCLUDED','%s','%s',clock_timestamp()+interval '10 minutes','invented-market-scope')
-                    """.formatted(UUID.randomUUID(),pin.subscription(),canonical,token,open,end));
+                    VALUES('%s','%s','KITE','%s',%d,'INCLUDED','%s','%s',clock_timestamp()+interval '10 minutes','%s')
+                    """.formatted(UUID.randomUUID(),pin.subscription(),canonical,token,open,end,binding.reference()));
             try (var qualified=MbdcBrokerInput.authenticated(journal,market,pin,policy,"gmie_fixture",brokerSecret,binding,mapper,Clock.systemUTC())) {
                 assertEquals(MbdcBrokerInput.Status.STORED,observe(qualified));
                 assertEquals(1L,journal.nextPosition(market,pin).orElseThrow());
@@ -223,6 +223,7 @@ final class MbdcProductionContractPostgresTest {
             // Dedicated production-shaped fixture database. Other fixture tests may share a topic name
             // on partition zero. Use independent pinned partitions and never reset their offsets.
             var pins = new java.util.HashMap<String,OperationalEvidenceJournal.BrokerPin>();
+            var bindings = new java.util.HashMap<String,MbdcInput.BrokerBinding>();
             var other = UUID.randomUUID();
             for (var topic : List.of(TOPIC,changes,ticks)) {
                 if (!admin.listTopics().names().get(10,TimeUnit.SECONDS).contains(topic)) {
@@ -231,16 +232,21 @@ final class MbdcProductionContractPostgresTest {
                 var pin = new OperationalEvidenceJournal.BrokerPin(UUID.randomUUID(),admin.describeCluster().clusterId().get(10,TimeUnit.SECONDS),
                         admin.describeTopics(List.of(topic)).allTopicNames().get(10,TimeUnit.SECONDS).get(topic).topicId().toString(),topic,1);
                 pins.put(topic,pin);
+                var binding = new MbdcInput.BrokerBinding(id,234,MbdcInput.Segment.NSE_EQUITY,session,instrument,
+                        stream.dataset().id(),window,"KITE",topic.equals(ticks) ? "invented-node/kite/accepted-live-v1" : "invented-node",
+                        DomesticAuthority.Underlying.NIFTY_50,ContextModel.MarketOrigin.S1_NIFTY_SPOT,
+                        topic.equals(ticks) ? MbdcReplayPostgresTest.CAPTURES : Set.of(),topic.equals(ticks));
+                bindings.put(topic,binding);
                 sql("""
                         INSERT INTO mbdc_subscription VALUES('%s','%s','%s','%s','%s',1,0,clock_timestamp()+interval '10 minutes',NULL);
                         SET ROLE gmie_ops_rights;
                         INSERT INTO mbdc_instrument_scope(edition,subscription,provider,instrument,provider_token,disposition,
                             effective_from,effective_to,ends_at,authority_ref)
-                        VALUES('%s','%s','KITE','%s',234,'INCLUDED','%s','%s',clock_timestamp()+interval '10 minutes','test'),
-                              ('%s','%s','KITE','%s',235,'EXCLUDED','%s','%s',clock_timestamp()+interval '10 minutes','test');
+                        VALUES('%s','%s','KITE','%s',234,'INCLUDED','%s','%s',clock_timestamp()+interval '10 minutes','%s'),
+                              ('%s','%s','KITE','%s',235,'EXCLUDED','%s','%s',clock_timestamp()+interval '10 minutes','%s');
                         """.formatted(pin.subscription(),stream.id(),pin.cluster(),pin.topicId(),topic,
-                            UUID.randomUUID(),pin.subscription(),id,start,window.until(),
-                            UUID.randomUUID(),pin.subscription(),other,start,window.until()));
+                            UUID.randomUUID(),pin.subscription(),id,start,window.until(),binding.reference(),
+                            UUID.randomUUID(),pin.subscription(),other,start,window.until(),MbdcInput.exclusionReference(binding.sourceInstance())));
             }
             class Reader {
                 OperationalEvidenceJournal reopen() {
@@ -256,11 +262,8 @@ final class MbdcProductionContractPostgresTest {
                 }
                 void check(String topic, MbdcBrokerInput.Status expected, long next) {
                     var journal = reopen();
-                    var binding = new MbdcInput.BrokerBinding(id,234,MbdcInput.Segment.NSE_EQUITY,session,instrument,
-                            stream.dataset().id(),window,"KITE",topic.equals(ticks) ? "invented-node/kite/accepted-live-v1" : "invented-node",
-                            DomesticAuthority.Underlying.NIFTY_50,ContextModel.MarketOrigin.S1_NIFTY_SPOT);
                     try (var input = MbdcBrokerInput.authenticated(journal,stream,pins.get(topic),policy,
-                            "gmie_fixture",brokerSecret,binding,mapper,Clock.systemUTC())) {
+                            "gmie_fixture",brokerSecret,bindings.get(topic),mapper,Clock.systemUTC())) {
                         assertEquals(expected,observe(input),topic);
                         assertEquals(next,journal.nextPosition(stream,pins.get(topic)).orElseThrow());
                     }
@@ -342,6 +345,7 @@ final class MbdcProductionContractPostgresTest {
             var created = admin.describeTopics(List.of(lost)).allTopicNames().get(10,TimeUnit.SECONDS).get(lost);
             var lossPin = new OperationalEvidenceJournal.BrokerPin(UUID.randomUUID(),pin.cluster(),created.topicId().toString(),lost,1);
             pins.put(lost,lossPin);
+            bindings.put(lost,bindings.get(TOPIC));
             sql("""
                     INSERT INTO mbdc_subscription VALUES('%s','%s','%s','%s','%s',1,1,clock_timestamp()+interval '10 minutes',NULL)
                     """.formatted(lossPin.subscription(),stream.id(),lossPin.cluster(),lossPin.topicId(),lost));
@@ -349,6 +353,7 @@ final class MbdcProductionContractPostgresTest {
             for (long i=0; i<2; i++) {
                 assertEquals(i,producer.send(new ProducerRecord<>(lost,1,id.toString(),new byte[]{0})).get(10,TimeUnit.SECONDS).offset());
             }
+            reader.check(lost,MbdcBrokerInput.Status.GAP,1);
             assertEquals(created.topicId(),admin.describeTopics(List.of(lost)).allTopicNames().get(10,TimeUnit.SECONDS).get(lost).topicId());
             var partition = new org.apache.kafka.common.TopicPartition(lost,1);
             var truncation = org.apache.kafka.clients.admin.RecordsToDelete.beforeOffset(2);

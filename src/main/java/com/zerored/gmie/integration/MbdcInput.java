@@ -48,6 +48,7 @@ public final class MbdcInput {
     private MbdcInput() { }
 
     public enum Segment { NSE_EQUITY, NSE_FNO }
+    /** QUALIFIED describes transport decoding only, never analytics, coverage or rights. */
     public enum State { QUALIFIED_FIXTURE, QUALIFIED, INCOMPATIBLE, MISSING_SOURCE_CLOCK, MISSING_PREDECESSOR, UNAVAILABLE }
 
     public record Arrival(String reference, Instant received, Instant firstKnown, Instant qualified, Instant consumerDurable,
@@ -81,7 +82,23 @@ public final class MbdcInput {
         return market(bytes, delivery.topic(), binding, arrival, mapper, previous);
     }
 
-    record ExclusionKey(UUID instrument, long token, Instant observed) { }
+    public record CaptureEpoch(UUID master, UUID generation) {
+        public CaptureEpoch {
+            Objects.requireNonNull(master);
+            Objects.requireNonNull(generation);
+        }
+    }
+
+    record ExclusionKey(UUID instrument, long token, Instant observed, Instant start, String instance, Optional<CaptureEpoch> epoch) {
+        String exclusion() {
+            return epoch.map(e -> versionedSourceKey("mbdc-exclusion-v1",instance,e.master().toString(),e.generation().toString()))
+                    .orElseGet(() -> exclusionReference(instance));
+        }
+    }
+
+    public static String exclusionReference(String instance) {
+        return versionedSourceKey("mbdc-exclusion-v1",sourceInstance(instance,instance.contains("/")));
+    }
 
     private static final String KITE_LIVE = "/kite/accepted-live-v1";
 
@@ -108,15 +125,17 @@ public final class MbdcInput {
             var published = time(metadata, "timestamp");
             uuid(metadata, "eventId");
             decimal(payload, "lastPrice");
+            String instance = null;
+            var epoch = Optional.<CaptureEpoch>empty();
             if (delivery.lane() == DeliveryLane.AUTHENTICATED_BROKER) {
-                sourceInstance(string(metadata,"sourceInstanceId"),true);
-                capture(payload);
+                instance = sourceInstance(string(metadata,"sourceInstanceId"),true);
+                epoch = captureEpoch(payload,capture(payload));
             }
             if (instrument.toString().equals(delivery.key()) && integer(metadata, "schemaVersion") == 1
                     && "TICK_NORMALIZED".equals(string(metadata, "eventType")) && token > 0
                     && token == integer(payload, "instrumentToken") && "EXCHANGE_WIRE".equals(string(payload, "timestampSource"))
                     && !observed.isAfter(ingress) && !ingress.isAfter(published) && !published.isAfter(received)) {
-                return Optional.of(new ExclusionKey(instrument, token, observed));
+                return Optional.of(new ExclusionKey(instrument,token,observed,observed,instance,epoch));
             }
         } catch (RuntimeException invalid) {
             return Optional.empty();
@@ -149,6 +168,13 @@ public final class MbdcInput {
         return Optional.of("v1:KITE:"+generation+":"+frame+":"+packet+":"+component);
     }
 
+    private static Optional<CaptureEpoch> captureEpoch(JsonNode payload, Optional<String> capture) {
+        var wire=payload.path("wireObservation");
+        if (wire.isMissingNode() || wire.isNull()) return Optional.empty();
+        if (capture.isEmpty()) throw new IllegalArgumentException("Missing capture generation");
+        return Optional.of(new CaptureEpoch(uuid(wire,"masterVersion"),uuid(wire.path("delivery"),"generation")));
+    }
+
     private static Instant wireInstant(JsonNode fields, String key) {
         if (fields.path(key).isNull()) return null;
         long seconds = integer(fields,key);
@@ -165,7 +191,7 @@ public final class MbdcInput {
             var token = integer(metadata,"instrumentToken");
             var publication = time(metadata,"timestamp");
             var type = string(metadata,"eventType");
-            sourceInstance(string(metadata,"sourceInstanceId"),false);
+            var instance = sourceInstance(string(metadata,"sourceInstanceId"),false);
             var event = uuid(metadata,"eventId");
             if (!instrument.toString().equals(delivery.key()) || integer(metadata,"schemaVersion") != 1 || token < 1
                     || token != integer(payload,"instrumentToken") || publication.isAfter(received)) return Optional.empty();
@@ -178,7 +204,7 @@ public final class MbdcInput {
                 }
             } else if (!type.equals("CANDLE_"+after.frame()) || publication.isBefore(after.generated())
                     || !delivery.topic().equals("marketdata.candles."+FRAMES.get(after.frame())+"m")) return Optional.empty();
-            return Optional.of(new ExclusionKey(instrument,token,after.bucket().end()));
+            return Optional.of(new ExclusionKey(instrument,token,after.bucket().end(),after.bucket().start(),instance,Optional.empty()));
         } catch (RuntimeException incompatible) {
             return Optional.empty();
         }
@@ -251,20 +277,50 @@ public final class MbdcInput {
     public record BrokerBinding(UUID canonical, long token, Segment segment, GlobalSession session,
                                 GlobalMarketOfflineMapper.Instrument instrument, SourceCatalog.DatasetId dataset,
                                 Window effective, String provider, String sourceInstance, DomesticAuthority.Underlying underlying,
-                                ContextModel.MarketOrigin origin) implements MarketBinding {
+                                ContextModel.MarketOrigin origin, Set<CaptureEpoch> captures, boolean legacyTicks) implements MarketBinding {
+        public BrokerBinding(UUID canonical, long token, Segment segment, GlobalSession session,
+                             GlobalMarketOfflineMapper.Instrument instrument, SourceCatalog.DatasetId dataset,
+                             Window effective, String provider, String sourceInstance, DomesticAuthority.Underlying underlying,
+                             ContextModel.MarketOrigin origin) {
+            this(canonical,token,segment,session,instrument,dataset,effective,provider,sourceInstance,underlying,origin,Set.of(),false);
+        }
+
         public BrokerBinding {
+            Objects.requireNonNull(effective);
+            captures = Set.copyOf(captures);
             provider = SourceCatalog.identifier(provider);
             if (!"KITE".equals(provider)) throw new IllegalArgumentException("Unsupported MBDC provider");
             sourceInstance = MbdcInput.sourceInstance(sourceInstance, sourceInstance != null && sourceInstance.contains("/"));
-            if (dataset.provider().family()!=SourceCatalog.Family.MBDC || token<1 || !canonical.toString().equals(instrument.id())
+            if (captures.size()>64 || !sourceInstance.endsWith(KITE_LIVE) && (!captures.isEmpty() || legacyTicks)
+                    || dataset.provider().family()!=SourceCatalog.Family.MBDC || token<1 || !canonical.toString().equals(instrument.id())
                     || !instrument.venue().equals(session.venue()) || !instrument.calendarVersion().equals(session.calendarVersion())
                     || !NSE_ZONE.equals(session.zone()) || session.window().isEmpty()
-                    || !DomesticAuthority.matches(underlying,origin,instrument)
+                    || session.segment()!=GlobalSession.Segment.REGULAR && session.segment()!=GlobalSession.Segment.SPECIAL
+                    || underlying==null || !DomesticAuthority.matches(underlying,origin,instrument)
                     // v1 carries neither a contract expiry witness nor a join to the verified V46 calendar.
                     // Never authorize a derivative using the segment close alone.
                     || origin == ContextModel.MarketOrigin.S1_NIFTY_FUTURES || segment != Segment.NSE_EQUITY) {
                 throw new IllegalArgumentException("Incompatible authenticated MBDC binding");
             }
+        }
+
+        public String reference() {
+            var window = session.window().orElseThrow();
+            return versionedSourceKey("mbdc-binding-v1",provider,sourceInstance,dataset.provider().name(),dataset.name(),
+                    canonical.toString(),Long.toString(token),segment.name(),underlying.name(),origin.name(),
+                    instrument.identityEvidence(),instrument.venue(),instrument.basis().name(),instrument.unit().name(),
+                    instrument.currency().map(java.util.Currency::getCurrencyCode).orElse(""),session.calendarVersion(),
+                    session.id(),session.zone().getId(),session.sessionDate().toString(),session.segment().name(),
+                    window.from().toString(),window.until().toString(),effective.from().toString(),effective.until().toString(),
+                    Boolean.toString(legacyTicks),captures.stream().map(e -> e.master()+":"+e.generation()).sorted().toList().toString());
+        }
+
+        boolean covers(ExclusionKey key) {
+            if (!canonical.equals(key.instrument()) || token!=key.token() || !sourceInstance.equals(key.instance())) return false;
+            if (key.start().equals(key.observed()) && !key.epoch().map(captures::contains).orElse(legacyTicks)) return false;
+            var window=session.window().orElseThrow();
+            return effective.contains(key.start()) && window.contains(key.start())
+                    && !key.observed().isAfter(effective.until()) && !key.observed().isAfter(window.until());
         }
     }
 
@@ -400,6 +456,8 @@ public final class MbdcInput {
                     return withheld(State.INCOMPATIBLE);
                 }
                 var capture = binding instanceof BrokerBinding ? capture(payload) : Optional.<String>empty();
+                if (binding instanceof BrokerBinding broker && !captureEpoch(payload,capture)
+                        .map(broker.captures()::contains).orElse(broker.legacyTicks())) return withheld(State.INCOMPATIBLE);
                 var subject = capture.map(key -> UUID.nameUUIDFromBytes(key.getBytes(StandardCharsets.US_ASCII)).toString()).orElse(event);
                 return map(binding, history.map(h -> h.qualified(arrival)).orElse(arrival), mapper, subject,
                         new Edition(capture.orElse(event), Observation.Change.ORIGINAL, Optional.empty()),
@@ -411,7 +469,7 @@ public final class MbdcInput {
                 var after = bar(payload.path("correctedCandle"), binding.token());
                 int sequence = Math.toIntExact(integer(payload, "correctionSequence"));
                 var correction = uuid(payload, "correctionId").toString();
-                if (!validCorrection(payload,before,after,published) || !binding.effective().contains(after.bucket().start())
+                if (!validCorrection(payload,before,after,published) || !coversBar(binding,after)
                         || binding instanceof BrokerBinding && !correction.equals(event)) return withheld(State.INCOMPATIBLE);
                 var subject = candleEvent(binding,after);
                 String parent;
@@ -466,7 +524,7 @@ public final class MbdcInput {
             var candle = bar(payload, binding.token());
             var minutes = FRAMES.get(candle.frame());
             if (!type.equals("CANDLE_" + candle.frame()) || !topic.equals("marketdata.candles." + minutes + "m")
-                    || published.isBefore(candle.generated()) || !binding.effective().contains(candle.bucket().start())) {
+                    || published.isBefore(candle.generated()) || !coversBar(binding,candle)) {
                 return withheld(State.INCOMPATIBLE);
             }
             var subject = candleEvent(binding,candle);
@@ -477,6 +535,15 @@ public final class MbdcInput {
         } catch (RuntimeException invalid) {
             return withheld(State.INCOMPATIBLE);
         }
+    }
+
+    private static boolean coversBar(MarketBinding binding, Bar bar) {
+        var bucket=bar.bucket();
+        var session=binding.session().window().orElseThrow();
+        var elapsed=Duration.between(session.from(),bucket.start());
+        return binding.effective().contains(bucket.start()) && !bucket.end().isAfter(binding.effective().until())
+                && session.contains(bucket.start()) && !bucket.end().isAfter(session.until())
+                && elapsed.getNano()==0 && elapsed.getSeconds()%(60L*FRAMES.get(bar.frame()))==0;
     }
 
     private static String candleEvent(MarketBinding binding, Bar candle) {
@@ -498,12 +565,17 @@ public final class MbdcInput {
         var mapped = mapper.map(new GlobalMarketOfflineMapper.Sample(binding.dataset(), GlobalMarketOfflineMapper.SCHEMA,
                 instrument.id(), instrument.basis(), instrument.unit(), instrument.currency(), category, use, event, edition, Optional.of(value),
                 Observation.Coverage.OBSERVED, session.id(), session.sessionDate(), bar.map(Bar::bucket), Optional.empty(), clocks)).normalized();
-        if (mapped.isEmpty()) return withheld(State.UNAVAILABLE);
+        if (mapped.filter(m -> m.session().equals(session) && m.instrument().equals(instrument)).isEmpty()) {
+            return withheld(State.UNAVAILABLE);
+        }
         var fact = mapped.orElseThrow().observation();
         var joined = new EnumMap<>(fact.temporal().clocks());
         boolean synthetic = arrival.origin()==TemporalEvidence.Origin.SYNTHETIC;
         if (synthetic) joined.put(Field.CONSUMER_DURABLE, stamp(arrival.consumerDurable(), arrival));
-        else joined.put(Field.PRODUCER_DURABLE, Stamp.exact(arrival.qualified(), arrival.origin(), "mbdc-authenticated-broker-read-witness"));
+        else if (binding instanceof BrokerBinding broker) {
+            // Retained with the first delivery, outside the economic assertion and its retry comparison.
+            joined.put(Field.PRODUCER_DURABLE, Stamp.exact(arrival.qualified(), arrival.origin(), broker.reference()));
+        } else return withheld(State.INCOMPATIBLE);
         joined.put(Field.SOURCE_PUBLICATION, stamp(published, arrival));
         var claim = fact.claim();
         if (!synthetic && (bar.isPresent() || captureProof.isPresent())) {

@@ -4,6 +4,8 @@
 
 [GMIE-02A evidence](../status/gmie-02a.md) extends R07/R09 and G1 with A01–A17, the temporal contract, V11 admission and V12 historical reads. Retain the original GMIE-01 results and all unrelated gates. F31 remains unresolved as a historical incident.
 
+[GMIE-02B evidence](../status/gmie-02b.md) extends R02/R07/R09 and G1. GMIE-02A-R01 concerns normalized visibility only. B01–B12 cover S1 input authority, exclusions, eligibility, prefix and lineage. The [roadmap](../project/GMIE_ROADMAP.md) carries forward unresolved dependencies.
+
 ## Acceptance and dependency order
 
 P0 blocks the affected data path even in a pilot. P1 blocks the full service. P2 is a research choice requiring positive incremental evidence. S4 owns engineering unless explicitly assigned. Paths are relative to `src/main/java/com/zerored/gmie`, tests to its test counterpart and V numbers to `src/main/resources/db/gmie-operational`. Synthetic means only invented inputs. Integration means local dependencies with invented inputs. A proposed exit is pending unless the ledger explicitly verifies it.

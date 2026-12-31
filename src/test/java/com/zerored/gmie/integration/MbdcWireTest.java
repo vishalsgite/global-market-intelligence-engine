@@ -45,13 +45,35 @@ class MbdcWireTest {
 
     private MbdcInput.BrokerBinding binding(String instance) {
         return new MbdcInput.BrokerBinding(ID,234,MbdcInput.Segment.NSE_EQUITY,session,instrument,dataset.id(),
-                session.window().orElseThrow(),"KITE",instance,DomesticAuthority.Underlying.NIFTY_50,ContextModel.MarketOrigin.S1_NIFTY_SPOT);
+                session.window().orElseThrow(),"KITE",instance,DomesticAuthority.Underlying.NIFTY_50,ContextModel.MarketOrigin.S1_NIFTY_SPOT,
+                LIVE.equals(instance) ? Set.of(new MbdcInput.CaptureEpoch(new UUID(123,765),new UUID(123,901))) : Set.of(),
+                LIVE.equals(instance));
     }
 
     private static byte[] wire(String name) throws Exception {
         try (var in = MbdcWireTest.class.getResourceAsStream("/mbdc/" + name + ".json")) {
             return in.readAllBytes();
         }
+    }
+
+    @Test void wholeBucketNeedsOneDefinitionAndCannotBecomeAnAnalyticalView() throws Exception {
+        var bytes=wire("bar");
+        var arrival=new MbdcInput.Arrival("receipt",NOW,NOW,NOW,NOW,TemporalEvidence.Origin.CONTEMPORANEOUS);
+        var shortened=new MbdcInput.BrokerBinding(ID,234,MbdcInput.Segment.NSE_EQUITY,session,instrument,dataset.id(),
+                new TemporalEvidence.Window(START,START.plusSeconds(300).minusNanos(1)),"KITE",BASE,
+                DomesticAuthority.Underlying.NIFTY_50,ContextModel.MarketOrigin.S1_NIFTY_SPOT);
+        var stale=new GlobalMarketOfflineMapper.Instrument(ID.toString(),session.venue(),session.calendarVersion(),
+                instrument.basis(),instrument.unit(),instrument.currency(),"other-master");
+        var wrong=GlobalMarketOfflineMapper.mbdc(dataset,Map.of(ID.toString(),stale),Map.of(session.id(),session));
+        var original=read(bytes,BARS,BASE,null);
+        var change=read(wire("change1"),CHANGES,BASE,original);
+        assertAll(
+                () -> assertTrue(MbdcInput.acceptedBroker(bytes,delivery(BARS),shortened,arrival,mapper,Optional.empty()).fact().isEmpty()),
+                () -> assertTrue(MbdcInput.acceptedBroker(bytes,delivery(BARS),binding(BASE),arrival,wrong,Optional.empty()).fact().isEmpty()),
+                () -> assertThrows(IllegalArgumentException.class,() -> com.zerored.gmie.evidence.MarketContext.view(
+                        original.fact().orElseThrow(),Observation.Role.OVERNIGHT)),
+                () -> assertThrows(IllegalArgumentException.class,() -> com.zerored.gmie.evidence.MarketContext.view(
+                        change.fact().orElseThrow(),Observation.Role.HISTORICAL_RESEARCH)));
     }
 
     private static MbdcInput.Delivery delivery(String topic) {
@@ -93,6 +115,15 @@ class MbdcWireTest {
                 DomesticAuthority.Underlying.NIFTY_50,ContextModel.MarketOrigin.S1_NIFTY_FUTURES));
     }
 
+    @Test void captureMustMatchBothMasterAndGeneration() throws Exception {
+        var body = new String(wire("identified"),StandardCharsets.UTF_8);
+        for (var foreign : Set.of(body.replace("0000000002fd","0000000002fe"),body.replace("000000000385","000000000386"))) {
+            var bytes=foreign.getBytes(StandardCharsets.UTF_8);
+            assertTrue(read(bytes,TICKS,LIVE,null).fact().isEmpty());
+            assertNotEquals(MbdcInput.exclusionReference(LIVE),MbdcInput.exclusionKey(bytes,delivery(TICKS),NOW).orElseThrow().exclusion());
+        }
+    }
+
     @Test void acceptedLivePreservesDecimalAndExactInstance() throws Exception {
         var live = read(wire("live"),TICKS,LIVE,null);
         assertEquals(MbdcInput.State.QUALIFIED,live.state());
@@ -121,6 +152,35 @@ class MbdcWireTest {
         assertFalse(MbdcBrokerInput.compatibleHeaders(record));
         record.headers().remove("mbdc-candle-scope").add("mbdc-candle-scope",null);
         assertFalse(MbdcBrokerInput.compatibleHeaders(record));
+        for (var topic : java.util.List.of(BARS,CHANGES)) {
+            var packet=new org.apache.kafka.clients.consumer.ConsumerRecord<>(topic,0,0L,ID.toString(),new byte[0]);
+            for (var forged : Set.of("VERIFIED_V1","UNVERIFIED_V2","LOCAL_INVENTORY_V1")) {
+                packet.headers().remove("mbdc-candle-scope").add("mbdc-candle-scope",forged.getBytes(StandardCharsets.US_ASCII));
+                assertFalse(MbdcBrokerInput.compatibleHeaders(packet));
+            }
+            var marker="UNVERIFIED_V1".getBytes(StandardCharsets.US_ASCII);
+            packet.headers().remove("mbdc-candle-scope").add("mbdc-candle-scope",marker).add("mbdc-candle-scope",marker);
+            assertFalse(MbdcBrokerInput.compatibleHeaders(packet));
+        }
+    }
+
+    @Test void badCandleIsNotAnExclusionAndShiftedWindowIsNotAScheduledBar() throws Exception {
+        var body=new String(wire("bar"),StandardCharsets.UTF_8);
+        for (var bad : java.util.List.of(body.replace("\"isClosed\":true","\"isClosed\":false"),
+                body.replace("\"isSynthetic\":false","\"isSynthetic\":true"),body.replace("04:05:00Z","04:04:59Z"),
+                body.replace("04:05:00Z","04:35:00Z"),body.replace("\"schemaVersion\":1","\"schemaVersion\":2"),
+                body.replace("\"instrumentToken\":234","\"instrumentToken\":null"))) {
+            assertNotEquals(body,bad);
+            var bytes=bad.getBytes(StandardCharsets.UTF_8);
+            assertTrue(read(bytes,BARS,BASE,null).fact().isEmpty());
+            assertTrue(MbdcInput.exclusionKey(bytes,delivery(BARS),NOW).isEmpty());
+        }
+        var shifted=body.replace("04:00:00Z","04:00:01Z").replace("04:05:00Z","04:05:01Z");
+        assertTrue(read(shifted.getBytes(StandardCharsets.UTF_8),BARS,BASE,null).fact().isEmpty());
+        for (var role:Observation.Role.values()) {
+            var fact=read(wire("bar"),BARS,BASE,null).fact().orElseThrow();
+            assertThrows(IllegalArgumentException.class,() -> com.zerored.gmie.evidence.MarketContext.view(fact,role));
+        }
     }
 
     @Test void eligibleExclusionIdentityIncludesBothCandleKinds() throws Exception {
