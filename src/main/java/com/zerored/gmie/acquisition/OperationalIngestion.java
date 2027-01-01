@@ -122,6 +122,7 @@ public final class OperationalIngestion implements AutoCloseable {
     private final List<NewsLink> news;
     private final Map<Product, ReentrantLock> dispatch = new EnumMap<>(Product.class);
     private final Map<Product, Diagnostics> diagnostics = new EnumMap<>(Product.class);
+    private volatile NewsTurns newsTurns = new NewsTurns();
     private final AtomicInteger inProcessing = new AtomicInteger();
 
     public OperationalIngestion(ProviderAcquisition runtime, FixtureJournal journal, Map<Product, MarketLane> market) {
@@ -147,6 +148,15 @@ public final class OperationalIngestion implements AutoCloseable {
                     || product.historical() && lane.bootstrap().isPresent();
         })) throw new IllegalArgumentException("Ingestion is available only with authorized fixture infrastructure");
         for (var product : Product.values()) dispatch.put(product, new ReentrantLock());
+        meters.ifPresent(m -> {
+            String prefix = "gmie.verification.fixture.news.";
+            m.gauge(prefix + "distinct", this, worker -> worker.newsTurns.distinct());
+            m.gauge(prefix + "cycle.checked", this, worker -> worker.newsTurns.current());
+            m.gauge(prefix + "last.checked", this, worker -> worker.newsTurns.last());
+            m.gauge(prefix + "last.empty", this, worker -> worker.newsTurns.lastEmpty());
+            m.gauge(prefix + "cycles", this, worker -> worker.newsTurns.rounds());
+            m.gauge(prefix + "last.age.ms", this, worker -> worker.newsTurns.lastAgeMs());
+        });
     }
 
     public Report acquire(ProviderAcquisition.Plan plan) {
@@ -214,21 +224,28 @@ public final class OperationalIngestion implements AutoCloseable {
         if (initial.isEmpty()) return Optional.empty();
         var registration = new ProviderAcquisition.Plan(dataset, initial.getFirst(), Entitlement.Environment.SYNTHETIC);
         var turns = new NewsTurns();
-        meters.ifPresent(m -> m.gauge("gmie.verification.fixture.news.distinct", turns, NewsTurns::distinct));
-        return schedule(registration, () -> turns.next(planner.get().requests())
-                .map(request -> new ProviderAcquisition.Plan(dataset, request, Entitlement.Environment.SYNTHETIC)), report -> {
+        var registered = schedule(registration, () -> {
+            newsTurns = turns;
+            return turns.next(planner.get().requests())
+                    .map(request -> new ProviderAcquisition.Plan(dataset, request, Entitlement.Environment.SYNTHETIC));
+        }, report -> {
             turns.complete(report.acquisition());
             observer.accept(report);
         });
+        if (registered.isPresent()) newsTurns = turns;
+        return registered;
     }
 
-    // Fixed-delay callbacks are serialized. The gauge counts distinct transport checks for the
-    // current pinned request list, never publisher completeness, sentiment or economic coverage.
+    // One serialized scheduler per product. Keep pinned-plan history separate from a single
+    // traversal. A successful transport can still be empty or cover only part of an issuer.
     static final class NewsTurns {
         private List<ProviderRequest> plan = List.of();
         private final java.util.Set<String> checked = new java.util.HashSet<>();
-        private volatile int distinct;
-        private int cursor;
+        private final java.util.Set<String> cycle = new java.util.HashSet<>();
+        private final java.util.Set<String> empty = new java.util.HashSet<>();
+        private volatile int distinct, current, last = -1, lastEmpty = -1;
+        private volatile long rounds, finishedAt;
+        private int cursor, visited;
         private ProviderRequest pending;
 
         Optional<ProviderRequest> next(List<ProviderRequest> requests) {
@@ -236,28 +253,54 @@ public final class OperationalIngestion implements AutoCloseable {
                 if (requests.size() > 64) throw new IllegalArgumentException("Unbounded news cohort");
                 plan = List.copyOf(requests);
                 checked.clear();
-                distinct = 0;
+                distinct = visited = 0;
+                rounds = finishedAt = 0;
+                last = lastEmpty = -1;
                 // A freshly re-planned cohort must not repeatedly select only the first batch.
                 cursor = plan.isEmpty() ? 0 : cursor % plan.size();
+            }
+            if (visited == 0) {
+                cycle.clear();
+                empty.clear();
+                current = 0;
             }
             pending = plan.isEmpty() ? null : plan.get(cursor);
             return Optional.ofNullable(pending);
         }
 
         int distinct() { return distinct; }
+        int current() { return current; }
+        int last() { return last; }
+        int lastEmpty() { return lastEmpty; }
+        long rounds() { return rounds; }
+        long lastAgeMs() {
+            long ended = finishedAt;
+            return ended == 0 ? -1 : java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - ended);
+        }
 
         void complete(Optional<ProviderAcquisition.Diagnostics> result) {
-            var current = pending;
+            var request = pending;
             pending = null;
-            if (current == null || result.isEmpty()) return;
+            if (request == null || result.isEmpty()) return;
             var diagnostic = result.get();
             if (diagnostic.attempts() == 0 && (diagnostic.state() == ProviderAcquisition.State.BUSY
                     || diagnostic.state() == ProviderAcquisition.State.THROTTLED)) return;
             cursor = (cursor + 1) % plan.size();
             if (diagnostic.attempts() > 0 && (diagnostic.state() == ProviderAcquisition.State.COMPLETE
                     || diagnostic.state() == ProviderAcquisition.State.EMPTY_UNCONFIRMED)) {
-                checked.addAll(current.keys());
+                checked.addAll(request.keys());
+                cycle.addAll(request.keys());
+                if (diagnostic.state() == ProviderAcquisition.State.EMPTY_UNCONFIRMED) empty.addAll(request.keys());
                 distinct = checked.size();
+                current = cycle.size();
+            }
+            if (++visited == plan.size()) {
+                last = current;
+                lastEmpty = empty.size();
+                current = 0;
+                finishedAt = System.nanoTime();
+                rounds++;
+                visited = 0;
             }
         }
     }

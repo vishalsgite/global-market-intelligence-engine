@@ -72,6 +72,49 @@ class ProviderNewsScopeTest {
     }
 
     @Test
+    void laterCycleCannotBorrowAnEarlierTransportSuccess() {
+        var planner = planner(clockAt(60), Optional.empty(), true, 300, 200);
+        var a = news(planner, 60, A_KEY).orElseThrow();
+        var b = news(planner, 60, B_KEY).orElseThrow();
+        var plan = List.of(a, b);
+        var turns = new OperationalIngestion.NewsTurns();
+        var empty = Optional.of(new ProviderAcquisition.Diagnostics(EMPTY_UNCONFIRMED, 1,
+                Optional.of(at(60)), Optional.empty(), Optional.empty()));
+        for (var request : plan) {
+            assertSame(request, turns.next(plan).orElseThrow());
+            turns.complete(empty);
+        }
+        assertEquals(2, turns.distinct());
+        assertSame(a, turns.next(plan).orElseThrow());
+        turns.complete(empty);
+        assertSame(b, turns.next(plan).orElseThrow());
+        turns.complete(Optional.of(new ProviderAcquisition.Diagnostics(PARTIAL, 1,
+                Optional.of(at(61)), Optional.empty(), Optional.empty())));
+        assertEquals(2, turns.distinct());
+        assertEquals(2, turns.rounds());
+        assertTrue(turns.lastAgeMs() >= 0);
+        assertEquals(0, turns.current());
+        assertEquals(1, turns.last());
+        assertEquals(1, turns.lastEmpty());
+        assertSame(a, turns.next(plan).orElseThrow());
+        assertEquals(0, turns.current());
+        turns.complete(Optional.empty());
+        assertSame(a, turns.next(plan).orElseThrow());
+        assertEquals(1, turns.last());
+        turns.complete(empty);
+        assertSame(b, turns.next(plan).orElseThrow());
+        turns.complete(empty);
+        assertEquals(2, turns.last());
+        assertEquals(2, turns.lastEmpty());
+        turns.next(List.of(b, a));
+        assertEquals(-1, turns.last());
+        assertEquals(-1, turns.lastAgeMs());
+        assertEquals(0, turns.rounds());
+        assertEquals(0, turns.current());
+        assertEquals(0, turns.distinct());
+    }
+
+    @Test
     void currentAdditionAndRemovalUseHalfOpenEffectiveBoundaries() {
         var clock = clockAt(59);
         var planner = planner(clock, Optional.empty(), true, 300, 200);

@@ -91,8 +91,11 @@ class VerificationRuntimeTest {
             assertFalse(new String(IntelligenceWire.encode(constituents), StandardCharsets.UTF_8).contains("Aurora reported"));
             var monitored = await(() -> get(port, "/actuator/prometheus"),
                     metrics -> gauge(metrics, "gmie_verification_fixture_news_batch_instruments_sum") >= 50
-                            && gauge(metrics, "gmie_verification_fixture_news_distinct") == 50);
+                            && gauge(metrics, "gmie_verification_fixture_news_distinct") == 50
+                            && gauge(metrics, "gmie_verification_fixture_news_last_checked") == 50);
             assertEquals(50.0, gauge(monitored, "gmie_verification_fixture_news_distinct"));
+            assertEquals(50.0, gauge(monitored, "gmie_verification_fixture_news_last_empty"));
+            assertTrue(gauge(monitored, "gmie_verification_fixture_news_cycles") >= 1);
             assertTrue(monitored.contains("gmie_verification_authority_seconds_count"));
             assertTrue(monitored.contains("gmie_verification_dispatch_lag_seconds_count"));
             assertEquals(20.0, gauge(monitored, "gmie_verification_fixture_news_batch_instruments_max"));

@@ -46,6 +46,11 @@ final class MbdcSupervisorPostgresTest {
     }
 
     static BrokerPin subscribe(Admin admin,Feed feed,String topic,int partition) throws Exception {
+        return subscribe(admin,feed,topic,partition,10);
+    }
+
+    static BrokerPin subscribe(Admin admin,Feed feed,String topic,int partition,int grantMinutes) throws Exception {
+        assertTrue(grantMinutes==10 || grantMinutes==45);
         if (!admin.listTopics().names().get(10,TimeUnit.SECONDS).contains(topic)) {
             admin.createTopics(List.of(new NewTopic(topic,3,(short)1))).all().get(15,TimeUnit.SECONDS);
         }
@@ -66,7 +71,7 @@ final class MbdcSupervisorPostgresTest {
                     effective_from,effective_to,known_at,ends_at,authority_ref)
                 VALUES('%s','%s','KITE','%s',234,'INCLUDED','%s','%s','%s',clock_timestamp()+interval '10 minutes','%s'),
                       ('%s','%s','KITE','%s',235,'EXCLUDED','%s','%s','%s',clock_timestamp()+interval '10 minutes','%s')
-                """.formatted(pin.subscription(),feed.stream.id(),pin.cluster(),pin.topicId(),topic,partition,
+                """.replace("10 minutes",grantMinutes+" minutes").formatted(pin.subscription(),feed.stream.id(),pin.cluster(),pin.topicId(),topic,partition,
                 UUID.randomUUID(),pin.subscription(),ID,OPEN,CLOSE,OPEN,binding.reference(),
                 UUID.randomUUID(),pin.subscription(),OTHER,OPEN,CLOSE,OPEN,excluded));
         return pin;

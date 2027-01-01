@@ -317,3 +317,20 @@ gmie-operational:
 Use 1–16 connections, checkout 500 ms–5 s and maximum lifetime 1–30 minutes. Unknown pool keys fail binding. The minimum idle count is zero. Idle retirement uses the smaller of one minute and half the configured lifetime. Validation uses half the checkout timeout up to one second. Housekeeping and an active borrower can delay retirement. There is no acquisition or connection keepalive obligation when disabled. Preserve `verify-full` and the restricted POSIX mount. A reused database connection has already authenticated. Rotate a mounted credential by draining and restarting the enabled application with the new approved mount. Expire or revoke the database role separately as required. The pool cannot rotate secrets on its own.
 
 Four is a starting bound for offline qualification. Budget the sum across replicas, active assignments, overlapping consumer reads, quote work, migration and administrative reserve against the installation limit. Size from measured simultaneous borrowers and tail waits. A connection shortage may leave a reader without a timely renewal. Preserve the V16 rejection, expose unavailability and requalify the durable cursor. Do not use a larger lease or pool to hide sustained overload. See [evidence and limits](../status/gmie-03a.md).
+
+## GMIE-03B qualification settings
+
+[GMIE-03B](../status/gmie-03b.md) applies operational Flyway through V17. No application property or permission changes. Preserve preflight, role and installation checks on each pool checkout. The `-ReaderOnly` switch belongs exclusively to the disposable PowerShell verifier and requires a named selector plus `-Broker`. Never load test classes, child-process harnesses, relays or fixture credentials on operational hosts. The negative clock test must fail closed before installing tables.
+
+A verification runtime exposes the following bounded gauges under `gmie.verification.fixture.news.`. They describe only an authorized list of fixture batches. No meter can authorize text, issuers or a forecast.
+
+| Suffix | Interpretation |
+|---|---|
+| `distinct` | Historical union of keys in attempted COMPLETE or EMPTY_UNCONFIRMED batches for this pinned list. |
+| `cycle.checked` | Progress in the traversal underway, reset at the end of a traversal. |
+| `cycles` | Finished traversals, including traversals with failed batches. Compare at successive scrapes to detect stalled work. |
+| `last.checked` | Distinct keys in successful or unconfirmed empty transport batches of the last finished traversal. |
+| `last.empty` | Subset of those keys requested in at least one unconfirmed empty batch. Counts may overlap nonempty attempts for repeated keys. |
+| `last.age.ms` | Local monotonic elapsed time since traversal completion. It has no source-time or issuer freshness meaning. |
+
+Last-traversal values start at −1. Plan replacement, reorder or a fresh schedule resets the history. A zero-attempt BUSY or THROTTLED holds the pending turn. An unsuccessful attempted batch consumes the turn without adding a key. Empty, partial, denied and unresolved dispatches cannot establish publication completeness. Scrapes are diagnostic snapshots. Check successive cycles and underlying rights and pagination evidence before attributing missingness.

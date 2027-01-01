@@ -32,6 +32,10 @@ final class ApprovedIntelligencePostgresTest {
 
     @Test
     void approvedOperationalPlanUsesTheWorkersOriginalJournalAndIndependentRights(@TempDir Path temp) throws Exception {
+        exercise(temp, () -> {});
+    }
+
+    void exercise(Path temp, Runnable pressureReady) throws Exception {
         var marker = UUID.fromString(System.getenv(FIXTURE + "MARKER"));
         OperationalRepository.migrate(db("migrator", FIXTURE), marker, OperationalRepository.Environment.PRODUCTION);
         var repository = OperationalRepository.open(db("runtime", FIXTURE), marker, OperationalRepository.Environment.PRODUCTION);
@@ -165,6 +169,8 @@ final class ApprovedIntelligencePostgresTest {
                 assertEquals(view.logicalId(),withdrawn.fields().get("logicalObservationV1"));
                 assertFalse(withdrawn.fields().containsKey("value"));
 
+                cancellationDuringRead(client,port,feature);
+                pressureReady.run();
                 measureSameRoute(client, port, reopened, source, live, feature, constituent);
                 sql("UPDATE route SET calendar='invented-contradictory-calendar' WHERE id='" + source + "'");
                 assertEquals("AUTHORITY_MISMATCH", row(frame(client, port, feature, Instant.now()), "permitted-market").state());
@@ -198,6 +204,42 @@ final class ApprovedIntelligencePostgresTest {
         assertEquals(OperationalRepository.Admission.STORED, repository.append(repository.route(route).orElseThrow(), dispatch, correction));
         assertEquals(1, repository.recoverVisibility(route, 16));
         return Instant.now();
+    }
+
+    private static void cancellationDuringRead(java.net.http.HttpClient client,int port,Access feature) throws Exception {
+        try (var db=db("migrator",FIXTURE).getConnection();var lock=db.createStatement()) {
+            db.setAutoCommit(false);
+            lock.setQueryTimeout(3);
+            try {
+                lock.execute("LOCK TABLE gmie_operational.intelligence_plan_v2 IN ACCESS EXCLUSIVE MODE");
+                var path=feature.path(1,Instant.now());
+                var request=java.net.http.HttpRequest.newBuilder(java.net.URI.create("https://127.0.0.1:"+port+path))
+                        .header("Authorization","Bearer "+feature.token()).timeout(Duration.ofSeconds(8)).GET().build();
+                var future=client.sendAsync(request,java.net.http.HttpResponse.BodyHandlers.discarding());
+                long start=System.nanoTime();
+                while (true) {
+                    try (var rows=lock.executeQuery("""
+                            SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted
+                              AND relation='gmie_operational.intelligence_plan_v2'::regclass
+                              AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))
+                            """)) {
+                        assertTrue(rows.next());
+                        if (rows.getBoolean(1)) break;
+                    }
+                    assertTrue(System.nanoTime()-start<TimeUnit.SECONDS.toNanos(2),"No waiting intelligence read");
+                    TimeUnit.MILLISECONDS.sleep(10);
+                }
+                assertTrue(future.cancel(true));
+                // HttpClient may complete the exchange exceptionally before cancelling its wrapper.
+                var failure=assertThrows(Exception.class,() -> future.get(2,TimeUnit.SECONDS));
+                var cause=failure instanceof java.util.concurrent.ExecutionException ? failure.getCause() : failure;
+                assertInstanceOf(java.util.concurrent.CancellationException.class,cause);
+                System.out.println("GMIE03B client cancellation="+failure.getClass().getSimpleName()
+                        +" cause="+cause.getClass().getSimpleName());
+            } finally {
+                db.rollback();
+            }
+        }
     }
 
     private static void measureSameRoute(java.net.http.HttpClient client, int port, OperationalRepository repository, UUID route,

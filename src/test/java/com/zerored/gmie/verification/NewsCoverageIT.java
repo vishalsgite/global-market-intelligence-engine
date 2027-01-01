@@ -19,7 +19,7 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
 /** Explicit, isolated A17 probe. A pinned synthetic universe, no HTTP and no real provider credentials. */
 @EnabledIfSystemProperty(named = "gmie.fixture.it", matches = "true")
-final class NewsCoverageIT {
+public final class NewsCoverageIT {
     private static String env(String key) {
         return Objects.requireNonNull(System.getenv("GMIE_FIXTURE_IT_VERIFICATION_" + key));
     }
@@ -43,16 +43,62 @@ final class NewsCoverageIT {
         int distinct() { return (int)get("gmie.verification.fixture.news.distinct").gauge().value(); }
     }
 
-    @Test void competitionInBothDirectionsThenRestartAtPartialCoverage() throws Exception {
-        var database = FixtureDatabase.activate(new FixtureDatabase.Settings(true, Integer.parseInt(env("PORT")),
+    public static void pressure(CountDownLatch ready,CountDownLatch finish) throws Exception {
+        var database=database();
+        var clock=Clock.systemUTC();
+        var scenario=scenario(database,clock);
+        var cohort=scenario.news.plan(clock.instant(),20);
+        assertTrue(cohort.withheld().isEmpty());
+        var quote=scenario.quotePlan();
+        var news=new java.util.concurrent.atomic.AtomicInteger();
+        var quotes=new java.util.concurrent.atomic.AtomicInteger();
+        var busy=new java.util.concurrent.atomic.AtomicInteger();
+        try (var owner=database.tryAcquisitionOwner().orElseThrow();
+             var metrics=new Probe("no-delay");
+             var worker=scenario.ingestion(clock,owner,metrics)) {
+            worker.scheduleNewsCohort(scenario.providerNews().id(),() -> cohort,report -> {
+                var state=report.acquisition().orElseThrow().state();
+                if (state==EMPTY_UNCONFIRMED) news.incrementAndGet();
+                if (state==BUSY || state==THROTTLED) busy.incrementAndGet();
+            }).orElseThrow();
+            worker.schedule(quote,() -> Optional.of(quote),report -> {
+                var state=report.acquisition().orElseThrow().state();
+                if (state==COMPLETE) quotes.incrementAndGet();
+                if (state==BUSY || state==THROTTLED) busy.incrementAndGet();
+            }).orElseThrow();
+            ready.countDown();
+            assertTrue(finish.await(100,TimeUnit.SECONDS));
+            var rounds=metrics.get("gmie.verification.fixture.news.cycles").gauge().value();
+            var checked=metrics.get("gmie.verification.fixture.news.last.checked").gauge().value();
+            var empty=metrics.get("gmie.verification.fixture.news.last.empty").gauge().value();
+            System.out.printf("GMIE03B overlap cycles=%.0f transport=%.0f empty=%.0f news=%d quotes=%d busy=%d%n",
+                    rounds,checked,empty,news.get(),quotes.get(),busy.get());
+            assertTrue(quotes.get()>1);
+            assertTrue(rounds>=2);
+            assertEquals(50,checked);
+            assertEquals(50,empty);
+        }
+    }
+
+    private static FixtureDatabase.Session database() {
+        return FixtureDatabase.activate(new FixtureDatabase.Settings(true, Integer.parseInt(env("PORT")),
                 UUID.fromString(env("INSTANCE")), env("MIGRATOR"), env("RUNTIME"), 32, 4000, Duration.ofMinutes(15), 2));
-        var clock = Clock.systemUTC();
+    }
+
+    private static VerificationScenario scenario(FixtureDatabase.Session database, Clock clock) {
         var properties = new GmieProperties(GmieProperties.Underlying.NIFTY, Set.of(), List.of(1, 3, 5, 10, 15, 25),
                 EnumSet.allOf(GmieProperties.ResearchWindow.class), null, null);
         var settings = new VerificationSettings(clock.instant().minusSeconds(15), true, Duration.ofSeconds(1),
                 Duration.ofSeconds(1), 20, "a".repeat(64), "b".repeat(64));
         var scenario = new VerificationScenario(properties, settings, clock, new FixtureJournal(database, clock));
         scenario.initialize();
+        return scenario;
+    }
+
+    @Test void competitionInBothDirectionsThenRestartAtPartialCoverage() throws Exception {
+        var database = database();
+        var clock = Clock.systemUTC();
+        var scenario = scenario(database, clock);
         var cohort = scenario.news.plan(clock.instant(), 20);
         assertTrue(cohort.withheld().isEmpty());
         assertEquals(3, cohort.requests().size());
@@ -97,6 +143,8 @@ final class NewsCoverageIT {
             competition.get(4, TimeUnit.SECONDS);
             System.out.printf(Locale.ROOT, "GMIE03A busy=2 partial=20 restart=0 after=50 ms=%.1f%n",
                     (System.nanoTime()-start)/1e6);
+            assertEquals(50, probe.get("gmie.verification.fixture.news.last.checked").gauge().value());
+            assertEquals(50, probe.get("gmie.verification.fixture.news.last.empty").gauge().value());
             assertTrue(news.cancel(false));
             var quotes = new ArrayBlockingQueue<ProviderAcquisition.State>(8);
             worker.schedule(quote, () -> Optional.of(quote), report ->

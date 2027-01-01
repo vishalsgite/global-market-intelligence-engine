@@ -8,6 +8,8 @@
 
 [GMIE-02C evidence](../status/gmie-02c.md) traces R01/R02/R07/R09, F02 and F31 to C01–C09. The supervisor must bind each new client to the effective assignment, stop stale writes inside the cursor transaction and resume without skipping a pending record. This increment covers the broker path. Calendar polling, approved installations, A17 and broader G2 qualification remain separate.
 
+[GMIE-03B](../status/gmie-03b.md) extends R01/R02/R07/R09/R10 and G2. An interrupted writer must leave an atomic cursor and evidence disposition, recoverable under a new generation with immutable earlier knowledge. Every offered record stays in its deadline population. Verify each cycle of requested news separately from transport history and information availability. G2 still requires GMIE-03C and installation-specific evidence.
+
 [GMIE-03A](../status/gmie-03a.md) extends R01/R02/R07/R09/R10 and G2. Bound physical sessions, checkout and work queues. Preserve the V11–V16 transaction guarantees and every current authorization gate. A17 requires distinct authorized instrument checks. A repeated key or skipped dispatch cannot fill a missing obligation. Record F31 reasons and unexpected HTTP failures separately. See the [verification crosswalk](../testing/gmie-01.md).
 
 ## Acceptance and dependency order

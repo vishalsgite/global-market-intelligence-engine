@@ -1,6 +1,6 @@
 # Veryathis context for GMIE
 
-2026-12-31 · [GMIE roadmap](GMIE_ROADMAP.md) · [GMIE-02C status](../status/gmie-02c.md) · [Service contracts](../contracts/integration.md)
+2027-01-01 · [GMIE roadmap](GMIE_ROADMAP.md) · [GMIE-03B status](../status/gmie-03b.md) · [Service contracts](../contracts/integration.md)
 
 Veryathis separates domestic market data, quantitative analytics, external evidence and downstream decisions. **GMIE supplies external evidence as Service 4.** Its question is whether an external development adds information beyond the domestic evidence already available at a decision. A valid answer can be “insufficient evidence”. No new analytics or live integration is enabled by GMIE-02B.
 
@@ -57,7 +57,7 @@ For future learning, deduplicate by originating evidence before cohort splits. P
 
 The two-context and restart evidence uses isolated Kafka and PostgreSQL with invented records. The installed topic must be protected from deletion, recreation and silent history rewrites. Separate metadata calls cannot authenticate the UUID of an individual record. Calendar acquisition, real broker access, historical candle qualification and downstream eligibility remain gated. The F31 trigger is unknown. [GMIE-03A](../status/gmie-03a.md) reproduced the A17 counters under imposed delay. Preserve the original incident separately.
 
-Runtime JDBC handles share a bounded pool within one enabled operational application. Each repository checkout retains installation and role checks. Fixture planning groups reads within one validated pass and repeats the independent pass. Distinct checked keys are a transport diagnostic, never evidence of complete news, safe disclosure or timeliness at S3. Resume with the [03B and 03C gates](GMIE_ROADMAP.md#dependency-order-and-exit-evidence) for process and network failure, then restoration and final reliability. GMIE-04 must establish practical source availability, subscriptions and rights before any separately approved live work.
+Runtime JDBC handles share a bounded pool within one enabled operational application. Each repository checkout retains installation and role checks. Fixture planning groups reads within one validated pass and repeats the independent pass. Distinct checked keys are a transport diagnostic, never evidence of complete news, safe disclosure or timeliness at S3. The [03B evidence](../status/gmie-03b.md) extends this to packaged reader JVMs, lease loss, actual process death, dropped database responses and supervised recovery. V17 retains V16 fencing and filters previously witnessed evidence first. Reconcile the cursor and visibility independently. A completed news transport cycle can still consist entirely of unconfirmed empty responses. Resume with the [03C gate](GMIE_ROADMAP.md#dependency-order-and-exit-evidence) for controlled restoration and final reliability after separate authorization. GMIE-04 must establish practical source availability, subscriptions and rights before any separately approved live work.
 
 ## Recovering an interrupted session
 

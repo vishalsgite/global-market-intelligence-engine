@@ -1,10 +1,13 @@
 # Run from the GMIE checkout with Docker Desktop and Maven available.
 [CmdletBinding()]
-param([switch]$Offline, [ValidateSet('1', '2')][string]$DatabaseCpus = '1', [switch]$Broker)
+param([switch]$Offline, [ValidateSet('1', '2')][string]$DatabaseCpus = '1', [switch]$Broker, [switch]$ReaderOnly)
 $ErrorActionPreference = 'Stop'
 if (!(Test-Path 'src/main/resources/db/gmie-fixture/V1__fixture_evidence.sql') -or
     (git rev-parse --show-toplevel | Split-Path -Leaf) -ne 'global-market-intelligence-engine') {
     throw 'Run this verifier from the GMIE repository root.'
+}
+if ($ReaderOnly -and (!$Broker -or $env:MAVEN_ARGS -notmatch '^-Dtest=Mbdc(FreshCapacity|Process|Interruption|Network|WitnessUpgrade|ClockRefusal)IT( |$)')) {
+    throw 'ReaderOnly requires one explicit broker resilience selector.'
 }
 $run = [guid]::NewGuid().ToString('N')
 $fixtureName = "gmie-41d-$run"
@@ -30,6 +33,7 @@ try {
     # Separate journals preserve exact assertions. Operational restart must leave the peer's loopback binding intact.
     foreach ($name in @($fixtureName, "$fixtureName-peer", "$fixtureName-verification", "$fixtureName-operational", "$fixtureName-production-contract")) {
         $productionShape = $name -eq "$fixtureName-production-contract"
+        if ($ReaderOnly -and !$productionShape) { continue }
         $operational = $productionShape -or $name -eq "$fixtureName-operational"
         $instance = [guid]::NewGuid().ToString()
         $admin = [guid]::NewGuid().ToString('N')
@@ -47,7 +51,10 @@ try {
             '--network',"$network",'--memory','384m','--cpus',$DatabaseCpus,'--publish','127.0.0.1::5432',
             '--mount',"type=volume,source=$volume,destination=/var/lib/postgresql/data",
             '--env','POSTGRES_DB=gmie_fixture','--env',"POSTGRES_PASSWORD=$admin","$fixtureImage")
-        if ($operational -or $name -eq "$fixtureName-peer") {
+        # The refusal selector uses a new, empty PostgreSQL installation with the server default.
+        # No verification or application project is reconfigured to run without commit evidence.
+        $clockRefusal = $ReaderOnly -and $env:MAVEN_ARGS -match '^-Dtest=MbdcClockRefusalIT( |$)'
+        if (!$clockRefusal -and ($operational -or $name -eq "$fixtureName-peer")) {
             $dockerOptions += @('-c','track_commit_timestamp=on')
         }
         $container = docker @dockerOptions

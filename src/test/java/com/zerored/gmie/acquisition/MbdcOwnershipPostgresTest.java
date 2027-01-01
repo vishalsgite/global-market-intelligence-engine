@@ -44,6 +44,35 @@ final class MbdcOwnershipPostgresTest {
                 new BrokerMarketIdentity("KITE",ID,234,CLOSE,feed.binding(pin.topic()).reference()));
     }
 
+    @Test void witnessLimitAppliesOnlyToCurrentPermittedDeliveriesOnThisSubscription() throws Exception {
+        var feed=new Feed("pending-scope",true);
+        var other=feed.grant(TICKS);
+        var pin=feed.grant(TICKS);
+        var revoked=feed.grant(TICKS);
+        try (var pool=MbdcPoolPostgresTest.limits(2).open(db("runtime",FIXTURE))) {
+            var journal=new OperationalEvidenceJournal(com.zerored.gmie.storage.OperationalRepository.supervised(
+                    pool,feed.installation),Clock.systemUTC());
+            for (int i=0;i<260;i++) {
+                var fact=feed.decode(MbdcFreshCapacityIT.tick(i),TICKS,i,CLOSE,Optional.empty()).fact().orElseThrow();
+                var target=i==0?other:i==1?revoked:pin;
+                assertEquals(Admission.STORED,feed.append(journal,target,i<2?0:i-2,fact));
+            }
+            sql("""
+                    UPDATE mbdc_instrument_scope SET revoked_at=clock_timestamp() WHERE subscription='%s';
+                    UPDATE normalized_evidence SET expires_at=clock_timestamp() WHERE stream_id='%s'
+                      AND revision=(SELECT revision FROM mbdc_delivery WHERE subscription='%s' AND source_offset=0)
+                    """.formatted(revoked.subscription(),feed.stream.id(),pin.subscription()));
+            var active=feed.owners.bind(journal,pin);
+            assertEquals(256,active.witness(feed.stream));
+            assertEquals(1,active.witness(feed.stream));
+            assertEquals(0,active.witness(feed.stream));
+            assertEquals(0,feed.owners.bind(journal,revoked).witness(feed.stream));
+            assertEquals(1,feed.owners.bind(journal,other).witness(feed.stream));
+            assertEquals(258,journal.nextPosition(feed.stream,pin).orElseThrow());
+            feed.counts(260,0,260);
+        }
+    }
+
     @Test void simultaneousClaimThenExpiryFencesEveryMutationAndRelease() throws Exception {
         var feed=new Feed("takeover",true);
         var a=feed.reopen();

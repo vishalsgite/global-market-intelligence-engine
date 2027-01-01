@@ -2,6 +2,8 @@
 
 ## 0.1.0-SNAPSHOT
 
+- [GMIE-03B](docs/status/gmie-03b.md) qualifies packaged reader processes, owner death, connection loss and record deadlines on isolated fixtures. V17 selects pending witness candidates before checking delivery authority. Adds separate news cycle and empty-response metrics. All real acquisition and analytical activation gates remain closed.
+
 - [GMIE-03A](docs/status/gmie-03a.md) bounds runtime JDBC reuse, instruments Kafka reader stages, reuses one validated fixture snapshot per membership pass and measures distinct synthetic news transport coverage. No migration, authority change, forecast activation or provider access.
 - [GMIE-02C](docs/status/gmie-02c.md) adds an opt-in Spring lifecycle for pinned MBDC partitions, bounded retry and cancellation, operator metrics, independent takeover and a V16 generation fence on admission, exclusion and visibility. Upgrade with writers stopped. Prior authenticated readers lose write privileges. No acquisition, analytical eligibility or retention expansion is enabled.
 
