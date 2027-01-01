@@ -180,6 +180,42 @@ final class MbdcSupervisorPostgresTest {
 
     static MbdcReaderSupervisor.Snapshot first(MbdcReaderSupervisor s) { return s.snapshots().getFirst(); }
 
+    @Test void validFetchedPrefixIsWitnessedButBlockedSuffixIsStillOwedOnRestart() throws Exception {
+        var feed=new Feed("prefix-stop",true);
+        var journal=feed.reopen();
+        try(var admin=Admin.create(broker());var producer=MbdcFreshCapacityIT.offers();
+            var pool=MbdcPoolPostgresTest.limits(2).open(db("runtime",FIXTURE))) {
+            var pin=subscribe(admin,feed,TICKS,7);
+            for(int i=0;i<6;i++) {
+                var wire=MbdcFreshCapacityIT.tick(i==1?0:i);
+                var packet=MbdcFreshCapacityIT.message(pin,wire,i==2);
+                if (i==4) {
+                    var unknown=new UUID(123,789).toString();
+                    var missing=new String(wire,StandardCharsets.UTF_8).replace(ID.toString(),unknown)
+                            .replace("\"instrumentToken\":234,","\"instrumentToken\":237,");
+                    packet=new ProducerRecord<>(TICKS,pin.partition(),unknown,missing.getBytes(StandardCharsets.UTF_8));
+                }
+                assertEquals(i,producer.send(packet).get(12,TimeUnit.SECONDS).offset());
+            }
+            for(int run=0;run<2;run++) {
+                try(var app=context(feed,pool,properties(feed,pin))) {
+                    var reader=app.getBean(MbdcReaderSupervisor.class);
+                    await(() -> first(reader).state()==BLOCKED,reader);
+                    var state=first(reader);
+                    assertEquals(Status.UNAUTHORIZED,state.outcome());
+                    assertFalse(state.ready());
+                    assertEquals(4,state.next());
+                    assertEquals(4,journal.nextPosition(feed.stream,pin).orElseThrow());
+                    assertEquals(run==0?2:0,state.stored());
+                    assertEquals(state.stored(),state.witnessed());
+                    assertEquals(run==0?1:0,state.duplicates());
+                    assertEquals(state.duplicates(),state.excluded());
+                    feed.counts(2,0,3);
+                }
+            }
+        }
+    }
+
     @Test void twoSpringContextsHandoffWithPrefetchRetriesAndIndependentProgress() throws Exception {
         var feed=new Feed("supervised",true);
         var bars=feed.grant(BARS);

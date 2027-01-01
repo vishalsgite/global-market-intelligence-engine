@@ -17,7 +17,7 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 /** SQL cardinality probe only. Payload-free synthetic rows are never decoded or served. */
 @EnabledIfSystemProperty(named="gmie.fixture.it",matches="true")
 final class MbdcWitnessGrowthIT {
-    private static void add(Connection c,Feed feed,BrokerPin pin,int start,int end) throws Exception {
+    static void add(Connection c,Feed feed,BrokerPin pin,int start,int end) throws Exception {
         try(var stmt=c.createStatement()) {
             stmt.setQueryTimeout(60);
             assertEquals(end-start,stmt.executeUpdate("""
@@ -38,7 +38,7 @@ final class MbdcWitnessGrowthIT {
         }
     }
 
-    private static void plan(Connection c,Feed feed,BrokerPin pin,String tag) throws Exception {
+    static void plan(Connection c,Feed feed,BrokerPin pin,String tag) throws Exception {
         try(var stmt=c.createStatement()) {
             stmt.setQueryTimeout(30);
             for(var name:List.of("normalized_evidence","normalized_witness","mbdc_delivery"))
@@ -120,16 +120,16 @@ final class MbdcWitnessGrowthIT {
             OperationalRepository.migrate(migrator,feed.installation,OperationalRepository.Environment.PRODUCTION);
             System.out.println("GMIE03C migrationMs="+(System.nanoTime()-migration)/1000000);
             s.execute("ANALYZE mbdc_pending_witness");
-            plan(c,feed,pin,"v18-2048");
+            plan(c,feed,pin,"v19-2048");
             for(int i=0;i<8;i++) {
                 long start=System.nanoTime();
                 assertEquals(256,owner.witness(feed.stream));
                 System.out.println("GMIE03C backlog="+i+" us="+(System.nanoTime()-start)/1000);
             }
-            plan(c,feed,pin,"v18-drained");
+            plan(c,feed,pin,"v19-drained");
             measure(owner,feed,"drained");
             add(c,feed,pin,count+2048,count+2049);
-            plan(c,feed,pin,"v18-tail");
+            plan(c,feed,pin,"v19-tail");
             assertEquals(1,owner.witness(feed.stream));
             try(var rows=s.executeQuery("SELECT count(*) FROM mbdc_pending_witness")) {
                 assertTrue(rows.next());

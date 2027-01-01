@@ -29,23 +29,24 @@ import org.junit.jupiter.api.io.TempDir;
 @EnabledIfSystemProperty(named="gmie.fixture.it",matches="true")
 @EnabledIfSystemProperty(named="gmie.broker.it",matches="true")
 final class MbdcMixedCapacityIT {
-    private static final UUID VIX=new UUID(123,101);
+    static final UUID VIX=new UUID(123,101);
 
-    private static void includeVix(Map<String,Object> config,Feed feed,BrokerPin bars) throws Exception {
+    static void includeVix(Map<String,Object> config,Feed feed,BrokerPin pin,int slot) throws Exception {
         var definition=new GlobalMarketOfflineMapper.Instrument(VIX.toString(),feed.session.venue(),
                 feed.session.calendarVersion(),GlobalMarketOfflineMapper.Basis.CASH_INDEX,
                 Observation.Unit.INDEX_POINTS,Optional.empty(),"invented-vix-pin");
+        var route=feed.binding(pin.topic());
         var binding=new MbdcInput.BrokerBinding(VIX,236,MbdcInput.Segment.NSE_EQUITY,feed.session,definition,
-                feed.stream.dataset().id(),feed.session.window().orElseThrow(),"KITE","invented-node",
-                DomesticAuthority.Underlying.INDIA_VIX,ContextModel.MarketOrigin.S1_INDIA_VIX);
+                feed.stream.dataset().id(),feed.session.window().orElseThrow(),"KITE",route.sourceInstance(),
+                DomesticAuthority.Underlying.INDIA_VIX,ContextModel.MarketOrigin.S1_INDIA_VIX,route.captures(),route.legacyTicks());
         var scope=UUID.randomUUID();
         sql("""
                 SET ROLE gmie_ops_rights;
                 INSERT INTO mbdc_instrument_scope(edition,subscription,provider,instrument,provider_token,disposition,
                     effective_from,effective_to,known_at,ends_at,authority_ref)
                 VALUES('%s','%s','KITE','%s',236,'INCLUDED','%s','%s','%s',clock_timestamp()+interval '10 minutes','%s')
-                """.formatted(scope,bars.subscription(),VIX,OPEN,CLOSE,OPEN,binding.reference()));
-        String prefix=PREFIX+"assignments[1].";
+                """.formatted(scope,pin.subscription(),VIX,OPEN,CLOSE,OPEN,binding.reference()));
+        String prefix=PREFIX+"assignments["+slot+"].";
         config.put(prefix+"scopes[2]",scope.toString());
         String field=prefix+"instruments[1].";
         config.put(field+"canonical",VIX.toString());
@@ -80,7 +81,7 @@ final class MbdcMixedCapacityIT {
             var config=ReaderChild.plan(feed,ticks,bars,amendments);
             config.put(PREFIX+"max-readers","3");
             config.put(PREFIX+"lease","15s");
-            includeVix(config,feed,bars);
+            includeVix(config,feed,bars,1);
             try (var app=new ReaderChild(config)) {
                 for (int i=0;i<3;i++) app.until(i,v -> v.ready() && v.next()==0);
                 window("bars",observer,producer,bars,0,12,4,i -> edition(bars,i/2,0,i%2==1));

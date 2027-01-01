@@ -73,9 +73,12 @@ public final class OperationalEvidenceJournal {
         public Fenced() { super("MBDC reader lost ownership"); }
     }
 
+    private static final String PLAN = "gmie_operational.mbdc_reader_plan(?,?,?::text[],?,?::uuid[],?::text[],?::text[])";
+    private static final String POSITION = "SELECT * FROM gmie_operational.mbdc_reader_position(?,?,?,?,?,?) WHERE resume IS NOT NULL";
+
     public boolean approved(Stream stream, BrokerPin pin, UUID permission, Set<UUID> scopes, List<String> bindings, List<String> exclusions) {
         requireEnvironment(stream);
-        return repository.query("SELECT gmie_operational.mbdc_reader_plan(?,?,?::text[],?,?::uuid[],?::text[],?::text[])",
+        return repository.query("SELECT "+PLAN,
                 row -> row.getBoolean(1),pin.subscription(),stream.id(),stream.key(),permission,
                 scopes.toArray(UUID[]::new),bindings.toArray(String[]::new),exclusions.toArray(String[]::new)).orElse(false);
     }
@@ -147,9 +150,20 @@ public final class OperationalEvidenceJournal {
 
     public Optional<ReaderPosition> readerPosition(Stream stream, BrokerPin pin) {
         requireEnvironment(stream);
-        return repository.query("SELECT * FROM gmie_operational.mbdc_reader_position(?,?,?,?,?,?) WHERE resume IS NOT NULL",
+        return repository.query(POSITION,
                 row -> new ReaderPosition(row.getLong(1),row.getBoolean(2)),
                 pin.subscription(),stream.id(),pin.cluster(),pin.topicId(),pin.topic(),pin.partition());
+    }
+
+    /** One read-only poll preflight. Neither result replaces the locked checks at each write. */
+    public Optional<ReaderPosition> approvedPosition(Stream stream, BrokerPin pin, UUID permission, Set<UUID> scopes,
+                                                     List<String> bindings, List<String> exclusions) {
+        requireEnvironment(stream);
+        return repository.query(POSITION+" AND "+PLAN,
+                row -> new ReaderPosition(row.getLong(1),row.getBoolean(2)),
+                pin.subscription(),stream.id(),pin.cluster(),pin.topicId(),pin.topic(),pin.partition(),
+                pin.subscription(),stream.id(),stream.key(),permission,scopes.toArray(UUID[]::new),
+                bindings.toArray(String[]::new),exclusions.toArray(String[]::new));
     }
 
     public Optional<Instant> calendarAccess(Stream stream, String segment, String origin, String calendar, String venue, String version) {

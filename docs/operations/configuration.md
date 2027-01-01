@@ -348,3 +348,11 @@ Keep all operational switches off. There is no trust-on-restore property or reco
 | `mbdc_pending_witness` | Derived keys for transport visibility. A pending row can be unauthorized, expired or missing commit proof. Do not equate table count with eligible coverage. Apply normal maintenance after authorized release. |
 
 Installer-only tables and session helpers must remain inaccessible to runtime roles. Control the original primary, backup, archived WAL, timeline and isolated target outside the application. The additional verification process uses a pinned local JRE and task-owned container labels. Its test-only network namespace and temporary TLS files are independent of production configuration.
+
+## GMIE-03D reader capacity
+
+The [capacity verification](../status/gmie-03d.md) introduces no new activation flag. Keep reader and providers disabled. Existing `gmie-operational.mbdc` settings bound each explicit assignment. The default batch is eight, maximum sixteen. A supervised tick prefix can share a subsequent witness call. For individual confirmation between adjacent ticks use `batch=1` and repeat the measurements. Smaller turns reduce the number of earlier commits waiting behind later work. Longer turns consume lease and freshness budgets. Check the worst admission, metadata, scope, witness, scheduler and renewal delays together.
+
+Provision PostgreSQL and apply forward migrations in order through V19. V19 changes the owned witness function only. Follow the [V18 interlock](runbook.md#gmie-03c-recovery) on both new and existing installations. The recovery manifest still requires V18 and rejects failed or unknown future migrations. Match the source manifest and exact schema version before recovery. Apply any later upgrade separately. Replay and provider rights remain independent.
+
+The isolated [capacity procedure](runbook.md#gmie-03d-capacity) uses test selectors, never Spring activation defaults. `-Dgmie.reader.soak=true -Dgmie.steady=5` is for `MbdcRateIT` only. It selects 30 one-minute windows. Permitted fixture rates are 2, 5 or 8 per second. No production grant or retention limit changes.

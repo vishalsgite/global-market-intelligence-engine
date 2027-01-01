@@ -105,6 +105,7 @@ final class ReaderChild implements AutoCloseable {
 
     void run(String command) throws Exception { assertEquals("OK",ask(command)); }
     String health() throws Exception { return ask("HEALTH"); }
+    String profile() throws Exception { return ask("SUMMARY"); }
     String stats() throws Exception { return ask("STATS"); }
 
     record View(String state,long generation,long next,boolean ready,long retries,long fences,long stored,

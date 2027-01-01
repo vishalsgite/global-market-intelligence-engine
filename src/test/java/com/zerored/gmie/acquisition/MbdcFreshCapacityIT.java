@@ -42,7 +42,7 @@ final class MbdcFreshCapacityIT {
     static ProducerRecord<String,byte[]> message(BrokerPin pin,byte[] bytes,boolean exclude) {
         var key=exclude?OTHER:ID;
         if (exclude) bytes=new String(bytes,StandardCharsets.UTF_8).replace(ID.toString(),OTHER.toString())
-                .replace("234,","235,").getBytes(StandardCharsets.UTF_8);
+                .replace("\"instrumentToken\":234,","\"instrumentToken\":235,").getBytes(StandardCharsets.UTF_8);
         var value=record(pin.topic(),key,bytes);
         return new ProducerRecord<>(pin.topic(),pin.partition(),value.key(),bytes,value.headers());
     }
@@ -71,12 +71,18 @@ final class MbdcFreshCapacityIT {
 
     static int window(String name,Connection observer,KafkaProducer<String,byte[]> producer,BrokerPin pin,
                       int start,int size,int rate,Payload payload) throws Exception {
-        assertTrue(size>0 && size<=1000 && rate>=1 && rate<=50);
+        return measure(name,observer,producer,pin,start,size,rate,payload,null);
+    }
+
+    static int measure(String name,Connection observer,KafkaProducer<String,byte[]> producer,BrokerPin pin,
+                       int start,int size,int rate,Payload payload,LatencyLedger total) throws Exception {
+        assertTrue(size>0 && size<=1000 && rate>=1 && rate<=1000);
         var records=new ArrayList<ProducerRecord<String,byte[]>>();
         for (int i=0;i<size;i++) records.add(payload.at(i));
         long[] sent=new long[size],ack=new long[size],committed=new long[size],visible=new long[size];
         var offered=new AtomicInteger();
         var proofLag=new Distribution();
+        long[] proof=new long[size];
         int priorProof=0,excluded=0;
         long step=1000000000L/rate;
         try (var executor=Executors.newSingleThreadExecutor();var read=observer.prepareStatement("""
@@ -123,7 +129,10 @@ final class MbdcFreshCapacityIT {
                                 long nanos=rows.getLong(4);
                                 if (rows.wasNull()) excluded++;
                                 else if (nanos<0) priorProof++;
-                                else proofLag.add(nanos);
+                                else {
+                                    proof[i]=nanos;
+                                    proofLag.add(nanos);
+                                }
                             }
                         }
                     }
@@ -137,7 +146,9 @@ final class MbdcFreshCapacityIT {
             var publish=new Distribution();
             var commit=new Distribution();
             var deadline=new Distribution();
-            int late=0;
+            int late=0,delivered=0,accepted=0;
+            var window=new LatencyLedger(size);
+            long last=0;
             for (int i=0;i<size;i++) {
                 long due=origin+i*step;
                 dispatch.add(sent[i]-due);
@@ -145,11 +156,19 @@ final class MbdcFreshCapacityIT {
                 commit.add(committed[i]-sent[i]);
                 deadline.add(visible[i]-due);
                 if (visible[i]>end) late++;
+                if (committed[i]<=end) delivered++;
+                if (ack[i]<=end) accepted++;
+                last=Math.max(last,visible[i]);
+                window.add(due,sent[i],ack[i],committed[i],visible[i],proof[i]);
+                if (total!=null) total.add(due,sent[i],ack[i],committed[i],visible[i],proof[i]);
             }
             System.out.printf("GMIE03B window=%s rate=%d ack=%d observed=%d late=%d peak=%d drain=%d dispatch=%s pub=%s commit=%s due=%s%n",
                     name,rate,size,done,late,peak,Math.max(0,visible[size-1]-end)/1000000,dispatch,publish,commit,deadline);
             System.out.printf("GMIE03B db=%s earlierProof=%d metadataOnly=%d commitToProof=%s%n",
                     name,priorProof,excluded,proofLag);
+            long duration=Math.max(last,end)-origin;
+            System.out.printf(Locale.ROOT,"GMIE03D name=%s rate=%d n=%d ackByEnd=%d committedByEnd=%d visibleByEnd=%d peak=%d drainUs=%d elapsedUs=%d %s%n",
+                    name,rate,size,accepted,delivered,size-late,peak,Math.max(0,last-end)/1000,duration/1000,window);
             return late;
         }
     }

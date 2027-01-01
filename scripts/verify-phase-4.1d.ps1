@@ -6,8 +6,10 @@ if (!(Test-Path 'src/main/resources/db/gmie-fixture/V1__fixture_evidence.sql') -
     (git rev-parse --show-toplevel | Split-Path -Leaf) -ne 'global-market-intelligence-engine') {
     throw 'Run this verifier from the GMIE repository root.'
 }
-if ($ReaderOnly -and (!$Broker -or $env:MAVEN_ARGS -notmatch '^-Dtest=Mbdc(FreshCapacity|Process|Interruption|Network|WitnessUpgrade|ClockRefusal|Recovery|WitnessGrowth|Suspend)IT( |$)')) {
-    throw 'ReaderOnly requires one explicit broker resilience selector.'
+if ($ReaderOnly) {
+    $databaseProbe = $env:MAVEN_ARGS -match '^-Dtest=Mbdc(Pending|WitnessGrowth)IT( |$)'
+    $brokerProbe = $Broker -and $env:MAVEN_ARGS -match '^-Dtest=Mbdc(FreshCapacity|Rate|Parallel|Process|Interruption|Network|WitnessUpgrade|ClockRefusal|Recovery|Suspend)IT( |$)'
+    if (!$databaseProbe -and !$brokerProbe) { throw 'ReaderOnly requires an explicit reader selector and its dependencies.' }
 }
 $run = [guid]::NewGuid().ToString('N')
 $fixtureName = "gmie-41d-$run"

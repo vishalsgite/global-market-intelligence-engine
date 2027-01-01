@@ -79,7 +79,7 @@ public final class MbdcBrokerInput implements AutoCloseable {
 
     private boolean admitting;
     private volatile boolean stopping;
-    private long nextOffset=-1, highWater=-1;
+    private long nextOffset=-1, highWater=-1, continuation=-1;
     private int stored,duplicates,excluded,witnessed;
     private String stage="START";
 
@@ -265,13 +265,17 @@ public final class MbdcBrokerInput implements AutoCloseable {
         historyRows=withheldRows=0;
         admitting=false;
         if (stopping) return Status.CANCELLED;
+        // An error, partial poll or reassignment must leave no permission to reuse buffered data.
+        long buffered=continuation;
+        continuation=-1;
         try {
-            var position = journal.readerPosition(stream, pin);
+            var position = control==null ? journal.readerPosition(stream,pin)
+                    : journal.approvedPosition(stream,pin,control.permission(),control.scopes(),control.bindings(),control.exclusions());
             if (position.isEmpty()) return Status.UNAUTHORIZED;
-            if (control!=null && !control.approved(journal,stream,pin)) return Status.UNAUTHORIZED;
             stage="METADATA";
             if (!pinnedTopic()) return Status.SCOPE_CHANGED;
             if (!consumer.assignment().contains(partition)) {
+                buffered=-1;
                 try (var ignored = new ReaderStep("assign")) { consumer.assign(List.of(partition)); }
             }
             long next = position.orElseThrow().next();
@@ -287,8 +291,9 @@ public final class MbdcBrokerInput implements AutoCloseable {
             stage="WITNESS";
             witnessed=journal.witness(stream);
             stage="POLL";
-            try (var ignored = new ReaderStep("seek")) { consumer.seek(partition, next); }
-            Status state = Status.IDLE;
+            if (next!=buffered || consumer.position(partition,IO)!=next) {
+                try (var ignored = new ReaderStep("seek")) { consumer.seek(partition, next); }
+            }
             List<ConsumerRecord<String,byte[]>> records;
             try (var step = new ReaderStep("poll")) {
                 records=consumer.poll(wait).records(partition);
@@ -299,38 +304,26 @@ public final class MbdcBrokerInput implements AutoCloseable {
                 return consumer.beginningOffsets(List.of(partition),IO).get(partition)>next
                         ? Status.RETENTION_LOST : Status.GAP;
             }
-            long started=System.nanoTime();
-            for (var record : records) {
-                if (stopping) return Status.CANCELLED;
-                if (control!=null && state!=Status.IDLE && (stored+duplicates+excluded>=control.batch()
-                        || System.nanoTime()-started>=control.work().toNanos())) return state;
-                stage="RECORD";
-                if (record.offset()!=next) return pinnedTopic() ? Status.GAP : Status.SCOPE_CHANGED;
-                var received = clock.instant();
-                receipt=received;
-                historyRows=withheldRows=0;
-                admitting=false;
-                if (!pinnedTopic()) return Status.SCOPE_CHANGED;
-                if (record.value() == null || record.value().length > MAX_BYTES || !canonicalKey(record)) return Status.UNQUALIFIED;
-                var delivery = new MbdcInput.Delivery(live ? MbdcInput.DeliveryLane.AUTHENTICATED_BROKER
-                        : MbdcInput.DeliveryLane.ACCEPTED_STREAM_FIXTURE, sourceProvider,
-                        record.topic(), record.key(), record.partition(), record.offset());
-                if (live && !compatibleHeaders(record)) return Status.UNQUALIFIED;
-                try (var ignored = new ReaderStep("record")) {
-                    state = process(record.value(),delivery,received,control);
-                }
-                if (state!=Status.STORED && state!=Status.EXCLUDED) return state;
-                nextOffset=++next;
-                if (state==Status.STORED) {
-                    stage="WITNESS";
-                    witnessed+=journal.witness(stream);
-                } else excluded++;
+            // Tick packets have no predecessor reads. Confirm their already committed
+            // prefix together, even if the next record blocks. A crash leaves V18 work.
+            boolean groupTicks=live && control!=null && pin.topic().equals("marketdata.ticks.normalized");
+            Status state=consume(records,next,control,groupTicks);
+            if (groupTicks && stored+duplicates>0 && !stopping && state!=Status.FENCED) {
+                String prior=stage;
+                stage="WITNESS";
+                witnessed+=journal.witness(stream);
+                stage=prior;
             }
+            if (state!=Status.IDLE && state!=Status.STORED && state!=Status.EXCLUDED) return state;
+            if (stored+duplicates+excluded<records.size()) return state;
             stage="POSITION";
+            long actual;
             try (var ignored = new ReaderStep("position")) {
-                if (consumer.position(partition, IO)>next) return pinnedTopic() ? Status.GAP : Status.SCOPE_CHANGED;
+                actual=consumer.position(partition,IO);
             }
+            if (actual>nextOffset) return pinnedTopic() ? Status.GAP : Status.SCOPE_CHANGED;
             if (control!=null && !pinnedTopic()) return Status.SCOPE_CHANGED;
+            if (actual==nextOffset) continuation=nextOffset;
             stage="COMPLETE";
             return state;
         } catch (OperationalEvidenceJournal.Fenced lost) {
@@ -356,6 +349,40 @@ public final class MbdcBrokerInput implements AutoCloseable {
         } catch (org.apache.kafka.common.KafkaException | java.util.concurrent.TimeoutException unavailable) {
             return Status.UNAVAILABLE;
         }
+    }
+
+    private Status consume(List<ConsumerRecord<String,byte[]>> records,long next,Control control,boolean groupTicks)
+            throws InterruptedException, java.util.concurrent.ExecutionException, java.util.concurrent.TimeoutException {
+        Status state=Status.IDLE;
+        long started=System.nanoTime();
+        for (var record : records) {
+            if (stopping) return Status.CANCELLED;
+            if (control!=null && state!=Status.IDLE && (stored+duplicates+excluded>=control.batch()
+                    || System.nanoTime()-started>=control.work().toNanos())) return state;
+            stage="RECORD";
+            if (record.offset()!=next) return pinnedTopic() ? Status.GAP : Status.SCOPE_CHANGED;
+            var received = clock.instant();
+            receipt=received;
+            historyRows=withheldRows=0;
+            admitting=false;
+            if (!pinnedTopic()) return Status.SCOPE_CHANGED;
+            if (record.value() == null || record.value().length > MAX_BYTES || !canonicalKey(record)) return Status.UNQUALIFIED;
+            var delivery = new MbdcInput.Delivery(live ? MbdcInput.DeliveryLane.AUTHENTICATED_BROKER
+                    : MbdcInput.DeliveryLane.ACCEPTED_STREAM_FIXTURE, sourceProvider,
+                    record.topic(), record.key(), record.partition(), record.offset());
+            if (live && !compatibleHeaders(record)) return Status.UNQUALIFIED;
+            try (var ignored = new ReaderStep("record")) {
+                state = process(record.value(),delivery,received,control);
+            }
+            if (state!=Status.STORED && state!=Status.EXCLUDED) return state;
+            nextOffset=++next;
+            if (state==Status.EXCLUDED) excluded++;
+            else if (!groupTicks) {
+                stage="WITNESS";
+                witnessed+=journal.witness(stream);
+            }
+        }
+        return state;
     }
 
     private Status process(byte[] wire, MbdcInput.Delivery delivery, Instant received, Control control)

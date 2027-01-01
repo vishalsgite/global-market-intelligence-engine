@@ -66,7 +66,7 @@ public final class ReaderProcess {
         source.setConnectTimeout(3);
         source.setSocketTimeout(5);
         var limits=new OperationalConnections(2,Duration.ofSeconds(2),Duration.ofMinutes(1));
-        try (var pool=limits.open(source);var app=new AnnotationConfigApplicationContext()) {
+        try (var sampler=new ReaderProfile();var pool=limits.open(source);var app=new AnnotationConfigApplicationContext()) {
             app.getEnvironment().setActiveProfiles("operational");
             app.getEnvironment().getPropertySources().addFirst(new MapPropertySource("fixture",settings));
             var repository=OperationalRepository.supervised(observe(pool),UUID.fromString(System.getenv(FIXTURE+"MARKER")));
@@ -109,6 +109,8 @@ public final class ReaderProcess {
                                 +" "+details.get("forecastEligible")+" "+(int)ready);
                         continue;
                     }
+                    case "PROFILE" -> sampler.start();
+                    case "SUMMARY" -> { out.println(sampler.finish()); continue; }
                     case "STATS" -> { out.println(stats(pool)); continue; }
                     default -> {
                         if (command.startsWith("ARM ")) barrier.set(command.substring(4));
@@ -152,14 +154,18 @@ public final class ReaderProcess {
         return (DataSource) Proxy.newProxyInstance(getClass().getClassLoader(),new Class[]{DataSource.class},
                 (p,m,a) -> {
                     try {
+                        long requested=System.nanoTime();
                         var result=m.invoke(pool,a);
                         if (!(result instanceof java.sql.Connection connection)) return result;
                         long start=System.nanoTime();
+                        ReaderProfile.record("checkout",requested,start);
                         borrows.incrementAndGet();
                         if (backends.size()<256) backends.add(connection.unwrap(org.postgresql.PGConnection.class).getBackendPID());
                         return Proxy.newProxyInstance(getClass().getClassLoader(),new Class[]{java.sql.Connection.class},
                                 new java.lang.reflect.InvocationHandler() {
                             String step;
+                            long prepared;
+                            String query;
                             public Object invoke(Object p,java.lang.reflect.Method m,Object[] a) throws Throwable {
                                 try {
                                     if (m.getName().equals("prepareStatement") && !barrier.get().isEmpty()) {
@@ -170,7 +176,18 @@ public final class ReaderProcess {
                                                 gate("before-"+step);
                                             }
                                     }
+                                    boolean prepare=m.getName().equals("prepareStatement");
+                                    long begin=System.nanoTime();
+                                    if (prepared!=0 && (prepare || m.getName().equals("close"))) {
+                                        ReaderProfile.record(query,prepared,begin);
+                                        prepared=0;
+                                    }
                                     var value=m.invoke(connection,a);
+                                    if (prepare && ReaderProfile.enabled()) {
+                                        prepared=System.nanoTime();
+                                        query=ReaderProfile.operation((String)a[0]);
+                                        ReaderProfile.record("prepare",begin,prepared);
+                                    }
                                     if (m.getName().equals("close")) {
                                         returns.incrementAndGet();
                                         longest.accumulateAndGet(System.nanoTime()-start,Math::max);

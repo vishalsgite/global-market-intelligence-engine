@@ -40,7 +40,7 @@ DECLARE item name; proof text; component text; state text; missing boolean;
 BEGIN
     PERFORM pg_temp.gmie_freeze(expected);
     IF NOT EXISTS (SELECT FROM flyway_schema_history WHERE success AND version='18')
-       OR EXISTS (SELECT FROM flyway_schema_history WHERE NOT success OR version::int>18)
+       OR EXISTS (SELECT FROM flyway_schema_history WHERE NOT success OR version::int>19)
        OR EXISTS (SELECT FROM mbdc_subscription WHERE first_offset<>0)
        OR EXISTS (SELECT FROM mbdc_delivery d JOIN mbdc_subscription s ON s.id=d.subscription
            LEFT JOIN mbdc_instrument_scope i ON i.edition=d.scope_edition
