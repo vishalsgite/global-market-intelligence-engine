@@ -334,3 +334,17 @@ A verification runtime exposes the following bounded gauges under `gmie.verifica
 | `last.age.ms` | Local monotonic elapsed time since traversal completion. It has no source-time or issuer freshness meaning. |
 
 Last-traversal values start at −1. Plan replacement, reorder or a fresh schedule resets the history. A zero-attempt BUSY or THROTTLED holds the pending turn. An unsuccessful attempted batch consumes the turn without adding a key. Empty, partial, denied and unresolved dispatches cannot establish publication completeness. Scrapes are diagnostic snapshots. Check successive cycles and underlying rights and pagination evidence before attributing missingness.
+
+## GMIE-03C installation continuity
+
+Keep all operational switches off. There is no trust-on-restore property or recovery endpoint. V18 requires the [installer interlock](../../scripts/operational-continuity.sql) and a separately maintained installation UUID. Never source the expected UUID from the server being checked. Use the [runbook](runbook.md#gmie-03c-recovery) for the one-time original V17 pin and after any discontinuity. The interlock is required in both verification and production-shaped operational profiles. The fixture journal has a different owner and no right to supply operational evidence.
+
+| Signal | Interpretation and disposition |
+| --- | --- |
+| `public.gmie_recovery_state() = ACTIVE` | Local continuity precondition only. Check the deployed UUID, environment, approved credentials and routes, current grants and broker history separately. |
+| `RECOVERING`, `QUARANTINED` or `IDENTITY_CHANGED` | Withhold application access. An unclean stop can remove the unlogged interlock. A logical import can copy an obsolete registration. Keep the externally enforced site fence and investigate the history. |
+| `storage=QUARANTINED`, `recovery=REATTESTATION_REQUIRED` | A running supervised reader reports out of service and denies forecast eligibility. A profile that verifies on open can instead fail startup. No automatic retry of a denied identity. A missing installer surface or wrong deployed UUID also denies access. |
+| `P0R01` / `P0F01` | Protected operation refused / MBDC lease fenced. Do not repair by editing ownership or resetting the cursor. |
+| `mbdc_pending_witness` | Derived keys for transport visibility. A pending row can be unauthorized, expired or missing commit proof. Do not equate table count with eligible coverage. Apply normal maintenance after authorized release. |
+
+Installer-only tables and session helpers must remain inaccessible to runtime roles. Control the original primary, backup, archived WAL, timeline and isolated target outside the application. The additional verification process uses a pinned local JRE and task-owned container labels. Its test-only network namespace and temporary TLS files are independent of production configuration.

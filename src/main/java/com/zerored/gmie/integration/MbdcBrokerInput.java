@@ -12,6 +12,7 @@ import java.time.Instant;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -23,6 +24,7 @@ import java.util.concurrent.TimeUnit;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
+import org.apache.kafka.common.Node;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 import org.apache.kafka.common.serialization.StringDeserializer;
@@ -343,10 +345,11 @@ public final class MbdcBrokerInput implements AutoCloseable {
             Thread.currentThread().interrupt();
             return Status.UNAVAILABLE;
         } catch (java.util.concurrent.ExecutionException failed) {
-            var cause=failed.getCause();
-            if (cause instanceof org.apache.kafka.common.errors.AuthenticationException
-                    || cause instanceof org.apache.kafka.common.errors.AuthorizationException) return Status.UNAUTHORIZED;
-            if (cause instanceof org.apache.kafka.common.errors.UnknownTopicOrPartitionException) return Status.SCOPE_CHANGED;
+            if (failed.getCause() instanceof org.apache.kafka.common.errors.UnknownTopicOrPartitionException)
+                stage="TOPIC_UNAVAILABLE";
+            return metadataFailure(failed.getCause());
+        } catch (org.apache.kafka.common.errors.BrokerNotAvailableException unavailable) {
+            stage="BROKER_UNAVAILABLE";
             return Status.UNAVAILABLE;
         } catch (OperationalRepository.Unavailable failure) {
             return failure.denied() ? Status.UNAUTHORIZED : Status.UNAVAILABLE;
@@ -424,12 +427,26 @@ public final class MbdcBrokerInput implements AutoCloseable {
         }
     }
 
+    // A retiring broker can return incomplete metadata. Deny this poll, then
+    // require the entire original pin and retained range on a bounded retry.
+    static Status metadataFailure(Throwable cause) {
+        if (cause instanceof org.apache.kafka.common.errors.AuthenticationException
+                || cause instanceof org.apache.kafka.common.errors.AuthorizationException) return Status.UNAUTHORIZED;
+        return Status.UNAVAILABLE;
+    }
+
+    static boolean pinnedNodes(Collection<Node> nodes, Set<String> addresses) {
+        if (nodes.isEmpty())
+            throw new org.apache.kafka.common.errors.BrokerNotAvailableException("No broker available to verify scope");
+        return nodes.stream().allMatch(node -> addresses.contains(node.host() + ":" + node.port()));
+    }
+
     private boolean checkTopic() throws InterruptedException, java.util.concurrent.ExecutionException, java.util.concurrent.TimeoutException {
         var cluster = admin.describeCluster();
         var actualCluster = cluster.clusterId().get(IO.toMillis(), TimeUnit.MILLISECONDS);
         if (!pin.cluster().equals(actualCluster)) return false;
         var nodes = cluster.nodes().get(IO.toMillis(), TimeUnit.MILLISECONDS);
-        if (nodes.isEmpty() || nodes.stream().anyMatch(node -> !brokerAddresses.contains(node.host() + ":" + node.port()))) return false;
+        if (!pinnedNodes(nodes,brokerAddresses)) return false;
         var description = admin.describeTopics(java.util.List.of(pin.topic())).allTopicNames()
                 .get(IO.toMillis(), TimeUnit.MILLISECONDS).get(pin.topic());
         return !org.apache.kafka.common.Uuid.ZERO_UUID.equals(description.topicId())

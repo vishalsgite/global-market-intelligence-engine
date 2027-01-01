@@ -182,6 +182,8 @@ class OperationalRuntimeConfiguration {
                         .withDetail("requiredRoutes",coverage.required()).withDetail("currentRoutes",coverage.current())
                         .withDetail("planCoverage","CHECK_PER_RESPONSE").withDetail("forecastEligible",false).build();
             } catch (OperationalRepository.Unavailable unavailable) {
+                if (unavailable.quarantined()) return Health.outOfService().withDetail("storage","QUARANTINED")
+                        .withDetail("recovery","REATTESTATION_REQUIRED").withDetail("forecastEligible",false).build();
                 return Health.outOfService().withDetail("storage", "UNAVAILABLE").build();
             }
         };

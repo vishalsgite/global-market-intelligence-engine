@@ -1,5 +1,7 @@
 package com.zerored.gmie.storage;
 
+import static com.zerored.gmie.storage.OperationalRepository.exclusiveBound;
+
 import com.zerored.gmie.evidence.EvidenceValidator;
 import com.zerored.gmie.evidence.Observation;
 import com.zerored.gmie.evidence.ObservationIdentity.Id;
@@ -404,13 +406,6 @@ public final class OperationalEvidenceJournal {
     // instant is exactly membership of its floor. Never use that projection as source evidence.
     private static java.time.OffsetDateTime sessionPoint(Instant source) {
         return OperationalRepository.sqlTime(source.truncatedTo(java.time.temporal.ChronoUnit.MICROS));
-    }
-
-    // For a PostgreSQL microsecond instant v, v < cut iff v < ceilToMicrosecond(cut).
-    // This is a query bound only. Neither the decision nor a stored clock is modified.
-    private static java.time.OffsetDateTime exclusiveBound(Instant cut) {
-        int remainder = cut.getNano() % 1000;
-        return OperationalRepository.sqlTime(remainder == 0 ? cut : cut.plusNanos(1000 - remainder));
     }
 
     public <T> T snapshot(Supplier<T> read) { return repository.readSnapshot(read); }

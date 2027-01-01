@@ -23,6 +23,20 @@ import org.junit.jupiter.api.Test;
 
 /** Invented records serialized by the pinned upstream JacksonConfig and Spring Kafka JsonSerializer. */
 class MbdcWireTest {
+    @Test void incompleteMetadataCannotProveOrReplaceThePin() {
+        var approved=Set.of("fixture:9092");
+        var broker=new org.apache.kafka.common.Node(1,"fixture",9092);
+        var foreign=new org.apache.kafka.common.Node(2,"fixture",9093);
+        assertThrows(org.apache.kafka.common.errors.BrokerNotAvailableException.class,
+                () -> MbdcBrokerInput.pinnedNodes(java.util.List.of(),approved));
+        assertTrue(MbdcBrokerInput.pinnedNodes(java.util.List.of(broker),approved));
+        assertFalse(MbdcBrokerInput.pinnedNodes(java.util.List.of(broker,foreign),approved));
+        assertEquals(MbdcBrokerInput.Status.UNAVAILABLE,MbdcBrokerInput.metadataFailure(
+                new org.apache.kafka.common.errors.UnknownTopicOrPartitionException()));
+        assertEquals(MbdcBrokerInput.Status.UNAUTHORIZED,MbdcBrokerInput.metadataFailure(
+                new org.apache.kafka.common.errors.TopicAuthorizationException(Set.of("fixture"))));
+    }
+
     private static final String BASE = "invented-node";
     private static final String LIVE = BASE + "/kite/accepted-live-v1";
     private static final String TICKS = "marketdata.ticks.normalized";

@@ -130,3 +130,9 @@ The live reader carries the selected scope and permission edition into the locke
 ## GMIE-02C ownership and time
 
 The [reader](../status/gmie-02c.md) uses monotonic elapsed time for local budgets and PostgreSQL `clock_timestamp()` for lease expiry. Ownership time carries no source or economic information. A generation belongs to one acquisition attempt on a fixed subscription. It is absent from the economic assertion. Commit uncertainty requires a new database cursor read. The optional separate witness must refer to a committed delivery on that subscription and a permitted scope. It must pass the owner fence again. Loss of a holder cannot make an earlier unresolved decision visible. Neither a new lease nor an empty poll renews an observation, changes its knowledge time or supplies missing economic coverage.
+
+## GMIE-03C recovery and decision precision
+
+For a stored PostgreSQL microsecond boundary `v` and an original decision `t`, `v < t` is exactly `v < ceil_microsecond(t)`. For an inclusive minimum `m`, `m <= t` is exactly `m <= floor_microsecond(t)`. Keep both bounds for a plan read. Compute session and source freshness at the actual decision. The projections change neither an observation nor its decision timestamp. They do not establish ordering for tied clocks.
+
+Logical restore assigns new tuple transaction identities. Keep such evidence inaccessible. A controlled physical recovery must retain the original commit and visibility proofs, including the transaction that wrote each witness. A missing witness stays unresolved until separately permitted processing. A witness committed after recovery cannot fill the historical gap. A newly consumed suffix acquires its own availability boundary. Re-evaluate revocation, expiration, replay floors and disclosure rights even where historical evidence survives. See [GMIE-03C](../status/gmie-03c.md).

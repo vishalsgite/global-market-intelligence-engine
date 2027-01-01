@@ -6,7 +6,7 @@ if (!(Test-Path 'src/main/resources/db/gmie-fixture/V1__fixture_evidence.sql') -
     (git rev-parse --show-toplevel | Split-Path -Leaf) -ne 'global-market-intelligence-engine') {
     throw 'Run this verifier from the GMIE repository root.'
 }
-if ($ReaderOnly -and (!$Broker -or $env:MAVEN_ARGS -notmatch '^-Dtest=Mbdc(FreshCapacity|Process|Interruption|Network|WitnessUpgrade|ClockRefusal)IT( |$)')) {
+if ($ReaderOnly -and (!$Broker -or $env:MAVEN_ARGS -notmatch '^-Dtest=Mbdc(FreshCapacity|Process|Interruption|Network|WitnessUpgrade|ClockRefusal|Recovery|WitnessGrowth|Suspend)IT( |$)')) {
     throw 'ReaderOnly requires one explicit broker resilience selector.'
 }
 $run = [guid]::NewGuid().ToString('N')
@@ -56,6 +56,13 @@ try {
         $clockRefusal = $ReaderOnly -and $env:MAVEN_ARGS -match '^-Dtest=MbdcClockRefusalIT( |$)'
         if (!$clockRefusal -and ($operational -or $name -eq "$fixtureName-peer")) {
             $dockerOptions += @('-c','track_commit_timestamp=on')
+        }
+        if ($ReaderOnly -and $env:MAVEN_ARGS -match '^-Dtest=MbdcRecoveryIT( |$)') {
+            # Independent PGDATA directories, one task container. All recovery artifacts die with it.
+            $dockerOptions = $dockerOptions -replace '^384m$', '896m'
+            $dockerOptions = @($dockerOptions[0..2]) + @('--publish','127.0.0.1::5541',
+                '--publish','127.0.0.1::5542','--publish','127.0.0.1::5543') + $dockerOptions[3..($dockerOptions.Length-1)]
+            $dockerOptions += @('-c','archive_mode=on','-c','archive_command=test -f /tmp/gmie-dr/wal/%f || cp %p /tmp/gmie-dr/wal/%f')
         }
         $container = docker @dockerOptions
         if ($LASTEXITCODE -ne 0 -or !$container) { throw 'Could not start the isolated GMIE PostgreSQL fixture.' }
@@ -115,6 +122,10 @@ CREATE SCHEMA gmie_operational AUTHORIZATION gmie_ops_migrator;
 "@
             $createOperational | docker exec -i "$container" psql -Xq -v ON_ERROR_STOP=1 -U postgres -d gmie_fixture
             if ($LASTEXITCODE -ne 0) { throw 'GMIE operational verification database provisioning failed.' }
+            if (!$ReaderOnly -or $env:MAVEN_ARGS -notmatch '^-Dtest=MbdcWitnessGrowthIT( |$)') {
+                Get-Content -Raw -LiteralPath scripts/operational-continuity.sql | docker exec -i "$container" psql -Xq -v ON_ERROR_STOP=1 -U postgres -d gmie_operational
+                if ($LASTEXITCODE -ne 0) { throw 'Continuity provisioning failed.' }
+            }
             $opsValues = @($values[0], $opsMarker, $opsMigrator, $opsRuntime, $opsJanitor, $container, $run)
             for ($index = 0; $index -lt $targetVariables.Count; $index++) {
                 [Environment]::SetEnvironmentVariable($targetVariables[$index], $opsValues[$index])
@@ -155,14 +166,17 @@ CREATE SCHEMA gmie_operational AUTHORIZATION gmie_ops_migrator;
         $volume = docker volume create --label "gmie.fixture=$run" $brokerName
         if ($LASTEXITCODE -ne 0 -or !$volume) { throw 'Could not allocate isolated Kafka storage.' }
         $volumes += $volume
+        # The suspension fixture shares the broker's isolated network namespace.
+        # Keep its loopback TLS endpoint identical inside and outside Docker.
+        $tlsListener = if ($ReaderOnly -and $env:MAVEN_ARGS -match '^-Dtest=Mbdc(Suspend|Recovery)IT( |$)') { $tlsPort } else { 9192 }
         $brokerArgs = @('run','-d','--pull=never','--name',$brokerName,'--label',"gmie.fixture=$run",'--network',$network,
-            '--cpus','2','--memory','850m','--publish',"127.0.0.1:$($port):9092",'--publish',"127.0.0.1:$($tlsPort):9192",
+            '--cpus','2','--memory','850m','--publish',"127.0.0.1:$($port):9092",'--publish',"127.0.0.1:$($tlsPort):$tlsListener",
             '--mount',"type=volume,source=$volume,destination=/var/lib/kafka/data",
             '--mount',"type=bind,source=$brokerTls,destination=/run/gmie-kafka-tls,readonly",
             '--env','KAFKA_PROCESS_ROLES=broker,controller','--env','KAFKA_NODE_ID=1',
             '--env','KAFKA_CONTROLLER_QUORUM_VOTERS=1@localhost:29093','--env','KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER',
             '--env','KAFKA_INTER_BROKER_LISTENER_NAME=INTERNAL',
-            '--env','KAFKA_LISTENERS=INTERNAL://:29092,CONTROLLER://:29093,CLIENT://:9092,CLIENTTLS://:9192',
+            '--env',"KAFKA_LISTENERS=INTERNAL://:29092,CONTROLLER://:29093,CLIENT://:9092,CLIENTTLS://:$tlsListener",
             '--env',"KAFKA_ADVERTISED_LISTENERS=INTERNAL://localhost:29092,CLIENT://127.0.0.1:$port,CLIENTTLS://127.0.0.1:$tlsPort",
             '--env','KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT,CLIENT:SASL_PLAINTEXT,CLIENTTLS:SASL_SSL',
             '--env','KAFKA_LISTENER_NAME_CLIENTTLS_SSL_KEYSTORE_TYPE=PKCS12',
@@ -180,15 +194,16 @@ CREATE SCHEMA gmie_operational AUTHORIZATION gmie_ops_migrator;
         $brokerContainer = docker @brokerArgs
         if ($LASTEXITCODE -ne 0 -or !$brokerContainer) { throw 'Could not start isolated Kafka.' }
         $containers += $brokerContainer
-        $brokerReady = $false
-        for ($attempt = 0; $attempt -lt 9; $attempt++) {
-            $brokerState = docker inspect --format '{{.State.Status}}' "$brokerContainer"
-            if ($LASTEXITCODE -ne 0 -or $brokerState -ne 'running') { throw 'Isolated GMIE Kafka exited before readiness.' }
-            docker exec --env 'KAFKA_HEAP_OPTS=-Xms32m -Xmx96m' "$brokerContainer" sh -c 'timeout 4 /opt/kafka/bin/kafka-topics.sh --bootstrap-server 127.0.0.1:29092 --list >/dev/null 2>&1'
-            if ($LASTEXITCODE -eq 0) { $brokerReady = $true; break }
-            Start-Sleep -Seconds 1
-        }
-        if (!$brokerReady) { throw 'Isolated GMIE Kafka did not become ready.' }
+        # Keep the original 9 x (4 s probe + 1 s pause) budget. Let one client
+        # retry metadata instead of repeatedly killing its JVM during startup.
+        $brokerState = docker inspect --format '{{.State.Status}}' "$brokerContainer"
+        if ($LASTEXITCODE -ne 0 -or $brokerState -ne 'running') { throw 'Isolated GMIE Kafka exited before readiness.' }
+        $probe = [Diagnostics.Stopwatch]::StartNew()
+        docker exec --env 'KAFKA_HEAP_OPTS=-Xms32m -Xmx96m' "$brokerContainer" sh -c 'timeout 45 /opt/kafka/bin/kafka-topics.sh --bootstrap-server 127.0.0.1:29092 --list >/dev/null 2>&1'
+        $probeExit = $LASTEXITCODE
+        $probe.Stop()
+        Write-Output "GMIE fixture broker metadata probe exit=$probeExit elapsed_ms=$($probe.ElapsedMilliseconds)"
+        if ($probeExit -ne 0) { throw 'Isolated GMIE Kafka did not become ready.' }
         $env:GMIE_FIXTURE_BROKER_PORT = $port.ToString()
         $env:GMIE_FIXTURE_BROKER_SECRET = $secret
         $env:GMIE_FIXTURE_BROKER_TLS_PORT = $tlsPort.ToString()

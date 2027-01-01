@@ -6,6 +6,8 @@ This service is part of **Veryathis**. Develop from `C:\Users\vshls\Veryathis\gl
 
 GMIE is Zerored Service 4. It will qualify external evidence that may add predictive or risk information for NIFTY 50, configured NIFTY futures and configured NIFTY CE and PE contracts. India VIX remains S1-owned domestic context. External instruments supply context. The current deployment admits only NIFTY as the primary underlying.
 
+**[GMIE-03C recovery evidence](docs/status/gmie-03c.md)** covers restoration, historical visibility, checkpoint and generation continuity and whole-process pauses. Read the [new installation and recovery procedure](docs/operations/runbook.md#gmie-03c-recovery) before a V18 upgrade. Real acquisition remains disabled.
+
 **[GMIE-03B process resilience](docs/status/gmie-03b.md)** covers independent JVMs, transaction and network interruptions, deadline accounting and the V17 witness query. See [recovery](docs/operations/runbook.md#gmie-03b-process-recovery) before interpreting a dropped response or a partial news cycle.
 
 **[GMIE-03A offline performance](docs/status/gmie-03a.md)** measures JDBC setup, supervised replay, checkpoint latency and distinct news checks. See the [runtime pool](docs/operations/configuration.md#gmie-03a-runtime-connections) and [pressure response](docs/operations/runbook.md#gmie-03a-performance-triage). All acquisition remains off by default. Measured fixture capacity does not authorize a deployment.

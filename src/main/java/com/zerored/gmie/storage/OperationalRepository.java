@@ -112,12 +112,15 @@ public final class OperationalRepository {
 
     public static final class Unavailable extends RuntimeException {
         private final boolean denied;
+        private final boolean quarantined;
         Unavailable(String boundary, String sqlState) {
             super("GMIE operational " + boundary + " unavailable" + (sqlState == null ? "" : " (SQLSTATE " + sqlState + ")"));
-            denied="installation identity".equals(boundary) || sqlState!=null &&
+            quarantined="recovery quarantine".equals(boundary);
+            denied=quarantined || "installation identity".equals(boundary) || sqlState!=null &&
                     (sqlState.startsWith("28") || sqlState.startsWith("42"));
         }
         public boolean denied() { return denied; }
+        public boolean quarantined() { return quarantined; }
     }
 
     private final DataSource runtime;
@@ -228,7 +231,7 @@ public final class OperationalRepository {
                 WHERE a.id=ANY(?::uuid[]) AND a.account_id=COALESCE(?::uuid,a.account_id)
                   AND q.amount IS NOT NULL AND q.action IN ('ORIGINAL','CORRECTION')
                 """, row -> current(window(row),time(row,"source_at"),now,freshness),
-                sqlTime(now),routes.toArray(UUID[]::new),account.orElse(null)).stream()
+                exclusiveBound(now),routes.toArray(UUID[]::new),account.orElse(null)).stream()
                 .filter(state -> state == MarketContext.Current.QUALIFIED).mapToInt(ignored -> 1).sum();
     }
 
@@ -291,7 +294,7 @@ public final class OperationalRepository {
                         time(row, "received_at"), time(row, "committed_at"), time(row, "visible_at"), time(row, "expires_at"),
                         row.getString("definition"), row.getString("calendar"), row.getString("basis"), row.getString("unit"),
                         row.getString("rights_evidence"), row.getString("owner_evidence"), Optional.ofNullable(row.getString("revision_evidence")),
-                        row.getString("clock_authority")), route, sqlTime(cutoff));
+                        row.getString("clock_authority")), route, exclusiveBound(cutoff));
     }
 
     public record PlanQuote(String recipient, String policy, Instant planExpiry, String cell, String state, String revision,
@@ -301,7 +304,7 @@ public final class OperationalRepository {
 
     public List<PlanQuote> intelligenceQuotes(UUID plan, UUID edition, String audience, String digest, Instant cutoff, int horizon) {
         if (digest == null || !digest.matches("[0-9a-f]{64}")) return List.of();
-        var quotes = queryMany("SELECT * FROM gmie_operational.intelligence_quote_lineage_v1(?,?,?,?,?,?)", row -> {
+        var quotes = queryMany("SELECT * FROM gmie_operational.intelligence_quote_lineage_v1(?,?,?,?,?,?,?)", row -> {
             var state = row.getString("state");
             var amount = row.getBigDecimal("amount");
             var source = optionalTime(row, "source_at");
@@ -319,7 +322,8 @@ public final class OperationalRepository {
                     optionalTime(row, "received_at"), optionalTime(row, "committed_at"), optionalTime(row, "visible_at"),
                     optionalTime(row, "expires_at"), row.getString("calendar"), row.getString("definition"), row.getBoolean("disclose_value"),
                     row.getString("subject_id"),row.getString("parent_revision"));
-        }, plan, edition, audience, digest, sqlTime(cutoff), horizon);
+        }, plan, edition, audience, digest, exclusiveBound(cutoff), horizon,
+                sqlTime(cutoff.truncatedTo(java.time.temporal.ChronoUnit.MICROS)));
         if (quotes.size() > 32) throw new Unavailable("approved intelligence quote bound", null);
         return quotes;
     }
@@ -340,7 +344,7 @@ public final class OperationalRepository {
     public Optional<ReleasedQuote> recipientQuote(Audience audience, String digest, UUID route, Instant cutoff) {
         if (digest == null || !digest.matches("[0-9a-f]{64}")) return Optional.empty();
         return query("SELECT * FROM gmie_operational.recipient_quote(?,?,?,?)",
-                OperationalRepository::releasedQuote, audience.name(), digest, route, sqlTime(cutoff));
+                OperationalRepository::releasedQuote, audience.name(), digest, route, exclusiveBound(cutoff));
     }
 
     public Optional<ReleasedQuote> recipientCurrentQuote(Audience audience, String digest, UUID route, Instant cutoff,
@@ -355,7 +359,7 @@ public final class OperationalRepository {
                 case SESSION_CLOSED -> released.withheld(Disclosure.SESSION_CLOSED);
                 case TEMPORAL -> released.withheld(Disclosure.UNAVAILABLE);
             };
-        }, audience.name(), digest, route, sqlTime(cutoff));
+        }, audience.name(), digest, route, exclusiveBound(cutoff));
     }
 
     public static MarketContext.Current current(TemporalEvidence.Window window, Instant source, Instant decision,
@@ -542,17 +546,27 @@ public final class OperationalRepository {
                        ARRAY(SELECT other.rolname::text FROM pg_roles other WHERE other.oid<>r.oid
                              AND pg_has_role(r.oid,other.oid,'MEMBER') AND other.rolname NOT IN ('pg_database_owner')),
                        EXISTS (SELECT 1 FROM pg_namespace n JOIN pg_roles o ON n.nspowner=o.oid
-                               WHERE n.nspname='gmie_operational' AND o.rolname='gmie_ops_migrator')
+                               WHERE n.nspname='gmie_operational' AND o.rolname='gmie_ops_migrator'),
+                       public.gmie_recovery_state()
                 FROM public.gmie_operational_installation g CROSS JOIN pg_roles r WHERE r.rolname=current_user
                 """)) {
             statement.setQueryTimeout(3);
             try (var row = statement.executeQuery()) {
-                if (!row.next() || !SCHEMA.equals(row.getString(1)) || !role.equals(row.getString(2))
+                if (!row.next()) throw new Unavailable("installation identity", null);
+                if (!"ACTIVE".equals(row.getString(9))) throw new Unavailable("recovery quarantine", null);
+                if (!SCHEMA.equals(row.getString(1)) || !role.equals(row.getString(2))
                         || !installation.equals(row.getObject(3, UUID.class)) || !environment.name().equals(row.getString(4))
                         || !row.getBoolean(5) || !row.getBoolean(6) || ((Object[]) row.getArray(7).getArray()).length != 0
                         || !row.getBoolean(8) || row.next()) throw new Unavailable("installation identity", null);
             }
         }
+    }
+
+    // For a PostgreSQL microsecond instant v, v < cut iff v < ceilToMicrosecond(cut).
+    // This is a query bound only. Neither the decision nor a stored clock is modified.
+    static OffsetDateTime exclusiveBound(Instant cut) {
+        int remainder = cut.getNano() % 1000;
+        return sqlTime(remainder == 0 ? cut : cut.plusNanos(1000 - remainder));
     }
 
     static OffsetDateTime sqlTime(Instant value) { return value.atOffset(ZoneOffset.UTC); }

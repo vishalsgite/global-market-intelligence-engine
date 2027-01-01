@@ -56,7 +56,9 @@ public final class ReaderProcess {
         int count=input.readUnsignedShort();
         for (int i=0;i<count;i++) settings.put(input.readUTF(),input.readUTF());
         var source=new PGSimpleDataSource();
-        source.setServerNames(new String[]{"127.0.0.1"});
+        String host=Boolean.getBoolean("gmie.fixture.container")
+                ? "gmie-41d-"+System.getenv(FIXTURE+"LABEL")+"-production-contract" : "127.0.0.1";
+        source.setServerNames(new String[]{host});
         source.setPortNumbers(new int[]{input.readInt()});
         source.setDatabaseName("gmie_operational");
         source.setUser("gmie_ops_runtime");

@@ -239,12 +239,14 @@ final class MbdcProductionContractPostgresTest {
                         topic.equals(ticks) ? MbdcReplayPostgresTest.CAPTURES : Set.of(),topic.equals(ticks));
                 bindings.put(topic,binding);
                 sql("""
+                        BEGIN;
                         INSERT INTO mbdc_subscription VALUES('%s','%s','%s','%s','%s',1,0,clock_timestamp()+interval '10 minutes',NULL);
                         SET ROLE gmie_ops_rights;
                         INSERT INTO mbdc_instrument_scope(edition,subscription,provider,instrument,provider_token,disposition,
                             effective_from,effective_to,ends_at,authority_ref)
                         VALUES('%s','%s','KITE','%s',234,'INCLUDED','%s','%s',clock_timestamp()+interval '10 minutes','%s'),
                               ('%s','%s','KITE','%s',235,'EXCLUDED','%s','%s',clock_timestamp()+interval '10 minutes','%s');
+                        COMMIT;
                         """.formatted(pin.subscription(),stream.id(),pin.cluster(),pin.topicId(),topic,
                             UUID.randomUUID(),pin.subscription(),id,start,window.until(),binding.reference(),
                             UUID.randomUUID(),pin.subscription(),other,start,window.until(),MbdcInput.exclusionReference(binding.sourceInstance())));

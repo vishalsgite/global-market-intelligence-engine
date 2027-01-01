@@ -15,6 +15,7 @@ import java.util.function.Predicate;
 /** Single private stdin/stdout channel per owned process. No process-name matching or external control port. */
 final class ReaderChild implements AutoCloseable {
     private final Process process;
+    private final PausableReader container;
     private final DataOutputStream commands;
     private final BlockingQueue<String> replies=new ArrayBlockingQueue<>(8);
     final UUID instance;
@@ -34,6 +35,15 @@ final class ReaderChild implements AutoCloseable {
     }
 
     ReaderChild(Map<String,Object> properties,int port) throws Exception {
+        this(properties,port,UUID.fromString(System.getenv(FIXTURE+"MARKER")));
+    }
+
+    ReaderChild(Map<String,Object> properties,int port,UUID marker) throws Exception {
+        this(properties,port,marker,null);
+    }
+
+    ReaderChild(Map<String,Object> properties,int port,UUID marker,PausableReader container) throws Exception {
+        this.container=container;
         var jar=Path.of("reader-fixture.jar").toAbsolutePath();
         var hash=MessageDigest.getInstance("SHA-256");
         try (var stream=new java.security.DigestInputStream(Files.newInputStream(jar),hash)) {
@@ -48,6 +58,12 @@ final class ReaderChild implements AutoCloseable {
                 "org.springframework.boot.loader.launch.PropertiesLauncher",nonce);
         builder.environment().keySet().removeIf(k -> k.startsWith("GMIE_") &&
                 !Set.of(FIXTURE+"LABEL",FIXTURE+"MARKER",FIXTURE+"RUNTIME","GMIE_FIXTURE_BROKER_SECRET").contains(k));
+        builder.environment().put(FIXTURE+"MARKER",marker.toString());
+        if(container!=null) {
+            properties=new HashMap<>(properties);
+            properties.put(PREFIX+"tls.trust-pem","/run/fixture/ca.pem");
+            builder.command(container.create(builder,jar));
+        }
         process=builder.redirectError(ProcessBuilder.Redirect.DISCARD).start();
         pid=process.pid();
         commands=new DataOutputStream(new BufferedOutputStream(process.getOutputStream()));
@@ -58,7 +74,7 @@ final class ReaderChild implements AutoCloseable {
             finally { replies.offer("EOF"); }
         });
         try {
-            assertEquals(pid+" "+nonce+" "+ReaderProcess.artifact(),reply());
+            assertEquals((container==null?pid:1)+" "+nonce+" "+ReaderProcess.artifact(),reply());
             commands.writeShort(properties.size());
             for (var entry:properties.entrySet()) {
                 commands.writeUTF(entry.getKey());
@@ -67,7 +83,8 @@ final class ReaderChild implements AutoCloseable {
             commands.writeInt(port);
             commands.flush();
             assertEquals("STARTED",reply());
-            System.out.printf("GMIE03B pid=%d instance=%s jar=%s%n",pid,instance,artifact);
+            if(container==null) System.out.printf("GMIE03B pid=%d instance=%s jar=%s%n",pid,instance,artifact);
+            else System.out.printf("GMIE03C isolated reader container pid=1 instance=%s jar=%s%n",instance,artifact);
         } catch (Throwable t) {
             kill();
             throw t;
@@ -121,6 +138,7 @@ final class ReaderChild implements AutoCloseable {
 
     void kill() throws Exception {
         assertEquals(pid,process.pid());
+        if(container!=null) container.close();
         process.destroyForcibly();
         assertTrue(process.waitFor(15,TimeUnit.SECONDS));
         assertNotEquals(0,process.exitValue());

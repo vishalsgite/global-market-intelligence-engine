@@ -957,12 +957,40 @@ class OperationalQuotePostgresTest {
                 "--filter", "label=gmie.fixture=" + label).start();
         assertEquals(container, new String(inspect.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim());
         assertTrue(inspect.waitFor(5, TimeUnit.SECONDS));
-        var process = new ProcessBuilder("docker", "exec", "-i", container, "psql", "-Xq", "-v", "ON_ERROR_STOP=1",
+        var process = new ProcessBuilder("docker", "exec", "-i", container, "psql", "-XqAt", "-v", "ON_ERROR_STOP=1",
                 "-U", "postgres", "-d", "gmie_operational").redirectErrorStream(true).start();
-        try (var stdin = process.getOutputStream()) {
-            stdin.write(("SET search_path=gmie_operational,pg_catalog;\n" + sql + ";\n").getBytes(StandardCharsets.UTF_8));
+        long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);
+        try {
+            var output=process.inputReader(StandardCharsets.UTF_8);
+            try (var stdin=process.getOutputStream()) {
+                submitWhenReady(stdin,output,deadline,sql);
+            }
+            assertTrue(process.waitFor(deadline-System.nanoTime(),TimeUnit.NANOSECONDS),
+                    "Fixture SQL acknowledgement missing. Inspect the isolated database before any retry.");
+            assertEquals(0,process.exitValue(),() -> String.join("\n",output.lines().toList()));
+        } finally {
+            if(process.isAlive()) process.destroyForcibly();
         }
-        assertTrue(process.waitFor(10, TimeUnit.SECONDS));
-        assertEquals(0, process.exitValue(), new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8));
+    }
+
+    // Withhold all mutations until the disposable server actually answers. A delayed
+    // docker exec can otherwise receive the entire command after the test timed out.
+    private static void submitWhenReady(java.io.OutputStream input,java.io.BufferedReader response,
+                                        long deadline,String sql) throws Exception {
+        input.write("SET search_path=gmie_operational,pg_catalog;\nSELECT 'fixture-ready';\n".getBytes(StandardCharsets.UTF_8));
+        input.flush();
+        var ack=new java.util.concurrent.FutureTask<>(response::readLine);
+        Thread.startVirtualThread(ack);
+        assertEquals("fixture-ready",ack.get(deadline-System.nanoTime(),TimeUnit.NANOSECONDS));
+        if(System.nanoTime()>=deadline) throw new java.util.concurrent.TimeoutException("Fixture startup budget expired");
+        input.write((sql+";\n").getBytes(StandardCharsets.UTF_8));
+    }
+
+    @Test void lateProvisioningCannotReceiveTheMutationAfterTimeout() {
+        var sent=new java.io.ByteArrayOutputStream();
+        var ready=new java.io.BufferedReader(new java.io.StringReader("fixture-ready\n"));
+        assertThrows(java.util.concurrent.TimeoutException.class,
+                () -> submitWhenReady(sent,ready,System.nanoTime(),"SELECT 'late-command'"));
+        assertFalse(sent.toString(StandardCharsets.UTF_8).contains("late-command"));
     }
 }

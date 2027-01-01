@@ -2,6 +2,8 @@
 
 ## 0.1.0-SNAPSHOT
 
+- [GMIE-03C](docs/status/gmie-03c.md) adds installation continuity checks, V18 pending witness tracking, a controlled physical handoff and isolated recovery and JVM suspension tests. It separates unavailable broker metadata from confirmed scope changes and fixes sub-microsecond quote cutoffs. Install the [provisioning interlock](docs/operations/runbook.md#gmie-03c-recovery) before migration. A restored or crash-cleared installation stays unavailable without independent continuity proof.
+
 - [GMIE-03B](docs/status/gmie-03b.md) qualifies packaged reader processes, owner death, connection loss and record deadlines on isolated fixtures. V17 selects pending witness candidates before checking delivery authority. Adds separate news cycle and empty-response metrics. All real acquisition and analytical activation gates remain closed.
 
 - [GMIE-03A](docs/status/gmie-03a.md) bounds runtime JDBC reuse, instruments Kafka reader stages, reuses one validated fixture snapshot per membership pass and measures distinct synthetic news transport coverage. No migration, authority change, forecast activation or provider access.

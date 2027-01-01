@@ -35,6 +35,41 @@ final class ApprovedIntelligencePostgresTest {
         exercise(temp, () -> {});
     }
 
+    @Test void strictVisibilityAndInclusiveMinimumDecisionUseDifferentBounds() throws Exception {
+        var marker=UUID.fromString(System.getenv(FIXTURE+"MARKER"));
+        OperationalRepository.migrate(db("migrator",FIXTURE),marker,OperationalRepository.Environment.PRODUCTION);
+        var repo=OperationalRepository.open(db("runtime",FIXTURE),marker,OperationalRepository.Environment.PRODUCTION);
+        var instrument="GLOBAL_INDEX|Invented 77";
+        var route=route(instrument,Duration.ofMinutes(5));
+        var live=new AtomicReference<>(new Sample(Instant.now().minusSeconds(1),"101",instrument));
+        try(var worker=worker(repo,route,live)) { assertEquals(OperationalQuoteWorker.Result.STORED,worker.poll()); }
+        var view=repo.asOf(route,Instant.now()).orElseThrow();
+        for(int n:new int[]{-1,0,1,499,500,999,1000})
+            assertEquals(n>0,repo.asOf(route,view.visible().plusNanos(n)).isPresent(),"ns from visibility "+n);
+        var plan=new Access(UUID.randomUUID(),UUID.randomUUID(),"SERVICE_3",fixtureDigest());
+        approve(plan,route,route("GLOBAL_INDEX|Invented 78",Duration.ofMinutes(5)),
+                route("GLOBAL_INDEX|Invented 79",Duration.ofMinutes(5)),true,true);
+        Instant minimum;
+        try(var c=db("migrator",FIXTURE).getConnection();var q=c.prepareStatement(
+                "SELECT minimum_cut,sealed_at FROM gmie_operational.intelligence_plan_v2 WHERE plan_id=?")) {
+            q.setObject(1,plan.plan());
+            try(var r=q.executeQuery()) {
+                assertTrue(r.next());
+                minimum=r.getTimestamp(1).toInstant();
+                assertTrue(minimum.isAfter(r.getTimestamp(2).toInstant()));
+            }
+        }
+        var until=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+        while(Instant.now().isBefore(minimum)) {
+            assertTrue(System.nanoTime()<until);
+            java.util.concurrent.TimeUnit.MILLISECONDS.sleep(10);
+        }
+        for(int n:new int[]{-1,0,1}) {
+            var rows=repo.intelligenceQuotes(plan.plan(),plan.edition(),plan.audience(),hash(plan.token()),minimum.plusNanos(n),1);
+            assertEquals(n<0?0:3,rows.size(),"ns from minimum "+n);
+        }
+    }
+
     void exercise(Path temp, Runnable pressureReady) throws Exception {
         var marker = UUID.fromString(System.getenv(FIXTURE + "MARKER"));
         OperationalRepository.migrate(db("migrator", FIXTURE), marker, OperationalRepository.Environment.PRODUCTION);
@@ -189,7 +224,7 @@ final class ApprovedIntelligencePostgresTest {
         }
     }
 
-    private static Instant applyEdition(OperationalRepository repository, UUID route, Instant source, String edition,
+    static Instant applyEdition(OperationalRepository repository, UUID route, Instant source, String edition,
                                         String predecessor, Observation.Change action, String amount) throws Exception {
         permitNextAttempt(route);
         sql("UPDATE lease SET expires_at=clock_timestamp()-interval '1 second' WHERE account_id=(SELECT account_id FROM route WHERE id='" + route + "')");
@@ -328,8 +363,8 @@ final class ApprovedIntelligencePostgresTest {
                 disclosed.get(),masked.get(),withdrawn.get(),deadline.get(),measurements.get(57)/1e6);
     }
 
-    private record Sample(Instant source, String value, String instrument) { }
-    private record Access(UUID plan, UUID edition, String audience, String token) {
+    record Sample(Instant source, String value, String instrument) { }
+    record Access(UUID plan, UUID edition, String audience, String token) {
         String binding() { return plan + ":" + audience + ":" + edition; }
         String path(int horizon, Instant decision) {
             return "/v1/operational/" + (audience.equals("SERVICE_3") ? "features" : "constituents")
@@ -348,7 +383,7 @@ final class ApprovedIntelligencePostgresTest {
         return frame.rows().stream().filter(row -> row.subject().equals(cell)).findFirst().orElseThrow();
     }
 
-    private static OperationalQuoteWorker worker(OperationalRepository repository, UUID route, AtomicReference<Sample> live) {
+    static OperationalQuoteWorker worker(OperationalRepository repository, UUID route, AtomicReference<Sample> live) {
         return new OperationalQuoteWorker(repository, new OperationalQuoteWorker.Settings(route, GAP, Duration.ofMillis(400), WIRE, LEASE),
                 ignored -> Optional.of("invented-contract-only"), Clock.systemUTC(), (request, timeout, bound, bearer) -> {
                     var sample = live.get();
@@ -367,7 +402,7 @@ final class ApprovedIntelligencePostgresTest {
         sql("UPDATE attempt SET dispatched_at=clock_timestamp()-interval '2 seconds' WHERE route_id='" + route + "'");
     }
 
-    private static UUID route(String instrument, Duration sessionTime) throws Exception {
+    static UUID route(String instrument, Duration sessionTime) throws Exception {
         var route = UUID.randomUUID();
         var account = UUID.randomUUID();
         sql("""
@@ -388,11 +423,16 @@ final class ApprovedIntelligencePostgresTest {
         return route;
     }
 
-    private static void approve(Access binding, UUID route, UUID closed, UUID stale, boolean disclose) throws Exception {
+    static void approve(Access binding, UUID route, UUID closed, UUID stale, boolean disclose) throws Exception {
+        approve(binding,route,closed,stale,disclose,false);
+    }
+
+    private static void approve(Access binding, UUID route, UUID closed, UUID stale, boolean disclose,
+                                boolean delayedMinimum) throws Exception {
         sql("""
                 SET ROLE gmie_ops_authorizer;
                 INSERT INTO intelligence_plan_v2(plan_id,edition,audience,policy,authority_ref,horizons,minimum_cut,expires_at)
-                VALUES('%1$s','%2$s','%3$s','approved-v2','invented-plan-authority',ARRAY[1],clock_timestamp(),clock_timestamp()+interval '1 hour');
+                VALUES('%1$s','%2$s','%3$s','approved-v2','invented-plan-authority',ARRAY[1],clock_timestamp()+make_interval(secs=>%9$d),clock_timestamp()+interval '1 hour');
                 INSERT INTO intelligence_quote_v2(plan_id,edition,audience,cell,route_id,dataset,definition,instrument,
                     basis,unit,calendar,clock_authority,role,fresh_seconds)
                 SELECT '%1$s','%2$s','%3$s',CASE id WHEN '%4$s' THEN 'permitted-market' WHEN '%5$s' THEN 'closed-market'
@@ -406,7 +446,7 @@ final class ApprovedIntelligencePostgresTest {
                 INSERT INTO quote_disclosure
                     SELECT id,'%3$s',clock_timestamp(),clock_timestamp()+interval '1 hour',NULL,true
                     FROM route WHERE id IN ('%4$s','%5$s','%6$s');
-                """.formatted(binding.plan(), binding.edition(), binding.audience(), route, closed, stale, hash(binding.token()), disclose));
+                """.formatted(binding.plan(), binding.edition(), binding.audience(), route, closed, stale, hash(binding.token()), disclose, delayedMinimum?1:0));
     }
 
     private static void sql(String value) throws Exception { admin(value, FIXTURE); }

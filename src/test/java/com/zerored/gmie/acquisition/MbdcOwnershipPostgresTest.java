@@ -44,6 +44,73 @@ final class MbdcOwnershipPostgresTest {
                 new BrokerMarketIdentity("KITE",ID,234,CLOSE,feed.binding(pin.topic()).reference()));
     }
 
+    @Test void recoveryBindingIsInstallerOnlyAndUnsealedReadsAndMutationsFailClosed() throws Exception {
+        var feed=new Feed("recovery-seal",true);
+        var pin=feed.grant(TICKS);
+        assertTrue(feed.reopen().acquire(pin,UUID.randomUUID(),TTL).isPresent());
+        for(String name:java.util.List.of("runtime","migrator","janitor")) {
+            try(var c=db(name,FIXTURE).getConnection();var stmt=c.createStatement();
+                var r=stmt.executeQuery("""
+                    SELECT public.gmie_recovery_state(),
+                      has_table_privilege('public.gmie_continuity','SELECT,INSERT,UPDATE,DELETE,TRUNCATE'),
+                      has_table_privilege('public.gmie_candidate','SELECT,INSERT,UPDATE,DELETE,TRUNCATE'),
+                      has_table_privilege('public.gmie_retirement','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+                    """)) {
+                assertTrue(r.next());
+                assertEquals("ACTIVE",r.getString(1));
+                for(int i=2;i<=4;i++) assertFalse(r.getBoolean(i));
+            }
+        }
+        sql("""
+            BEGIN;
+            DELETE FROM public.gmie_continuity WHERE installation='%s';
+            DO $probe$
+            BEGIN
+                IF public.gmie_recovery_state()<>'QUARANTINED' OR EXISTS(SELECT FROM normalized_access)
+                   OR EXISTS(SELECT FROM permissions_now) THEN RAISE EXCEPTION 'Exposed unsealed data'; END IF;
+                BEGIN
+                    UPDATE mbdc_reader_lease SET valid_until=clock_timestamp() WHERE subscription='%s';
+                    RAISE EXCEPTION 'Unsealed lease accepted';
+                EXCEPTION WHEN SQLSTATE 'P0R01' THEN NULL;
+                END;
+            END $probe$;
+            ROLLBACK
+            """.formatted(feed.installation,pin.subscription()));
+        assertEquals(0,feed.reopen().nextPosition(feed.stream,pin).orElseThrow());
+    }
+
+    @Test void pendingWitnessFollowsRollbackDuplicateAndDeletionWithoutChangingEvidenceTime() throws Exception {
+        var feed=new Feed("pending-atomic",true);
+        var pin=feed.grant(TICKS);
+        var journal=feed.reopen();
+        var first=packet(feed,0,CLOSE);
+        assertEquals(Admission.STORED,feed.append(journal,pin,0,first));
+        assertEquals(Admission.DUPLICATE,feed.append(journal,pin,1,first));
+        var gap=cut(Instant.now());
+        String probe="""
+            DO $probe$
+            BEGIN
+                IF (SELECT count(*) FROM mbdc_pending_witness WHERE stream_id='%s')<>%d THEN
+                    RAISE EXCEPTION 'Wrong worklist cardinality';
+                END IF;
+            END $probe$;
+            """;
+        sql(probe.formatted(feed.stream.id(),1)+"""
+            BEGIN;
+            INSERT INTO normalized_witness
+                SELECT stream_id,revision,pg_xact_commit_timestamp(xmin),clock_timestamp()
+                FROM normalized_evidence WHERE stream_id='%s';
+            """.formatted(feed.stream.id())+probe.formatted(feed.stream.id(),0)+"ROLLBACK;"+
+            probe.formatted(feed.stream.id(),1)+"BEGIN; DELETE FROM normalized_evidence WHERE stream_id='"+
+            feed.stream.id()+"';"+probe.formatted(feed.stream.id(),0)+"ROLLBACK;");
+        assertEquals(1,feed.owners.witness(journal,feed.stream));
+        sql(probe.formatted(feed.stream.id(),0));
+        var subject=first.claim().revision().logicalId();
+        assertEquals(OperationalEvidenceJournal.Disposition.UNRESOLVED,journal.history(feed.stream,subject,gap).getFirst().disposition());
+        assertTrue(journal.history(feed.stream,subject,cut(Instant.now())).getFirst().observation().isPresent());
+        feed.counts(1,0,2);
+    }
+
     @Test void witnessLimitAppliesOnlyToCurrentPermittedDeliveriesOnThisSubscription() throws Exception {
         var feed=new Feed("pending-scope",true);
         var other=feed.grant(TICKS);
