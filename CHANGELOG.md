@@ -2,6 +2,7 @@
 
 ## 0.1.0-SNAPSHOT
 
+- [GMIE-04B.3](docs/status/gmie-04b3.md) binds domestic documents to reviewed issuers, preserves economic vintages and prior-value differences, and enforces source proofs on journal reads and recovery. Offline only.
 - [GMIE-04B.2](docs/status/gmie-04b2.md) adds dated 50-company planning, licensed delivery fingerprints, per-batch pagination, fenced checkpoint recovery and independent publisher revalidation. Synthetic fixture V3 only. Preserves the news count guard and live restrictions.
 - [GMIE-04B.1](docs/status/gmie-04b1.md) adds a dated global master, source permissions, calendar and expiry checks, full quote validation, historical and intraday close evidence, and compatible price or yield changes. Verifies a synthetic Service 3 projection. Real routes remain disabled.
 - [GMIE-04A](docs/status/gmie-04a.md) maps financial field requirements, primary sources, owner costs, rights and reaction controls. Adds offline catalogue checks and prevents inconsistent news page counts from crediting a cohort. No new provider, subscription or activation.

@@ -5,6 +5,9 @@ import static com.zerored.gmie.storage.FixtureJournal.Progress.*;
 import static com.zerored.gmie.storage.JournalRequest.*;
 import static org.junit.jupiter.api.Assertions.*;
 
+import com.zerored.gmie.acquisition.DomesticRoute;
+import com.zerored.gmie.source.india.DomesticDocument;
+import com.zerored.gmie.source.india.MospiGdpOfflineMapper;
 import com.zerored.gmie.acquisition.FixtureQuoteNormalization;
 import com.zerored.gmie.acquisition.GlobalMarketRoute;
 import com.zerored.gmie.acquisition.GlobalMaster;
@@ -4522,6 +4525,398 @@ class FixturePostgresTest {
         public Instant instant() { return instant; }
         public ZoneId getZone() { return ZoneOffset.UTC; }
         public Clock withZone(ZoneId zone) { return Clock.fixed(instant, zone); }
+    }
+
+    @Test
+    void domesticGuardedEvidenceCannotBypassGuard() {
+        var f = new Fixture("domestic-guard-probe");
+        var base = f.policy();
+        var original = f.original("protected");
+        var clocks = new EnumMap<Field, Stamp>(original.temporal().clocks());
+        clocks.put(Field.QUALIFICATION, Stamp.exact(f.created, Origin.SYNTHETIC, "source-grant-v1:protected"));
+        var protectedFact = new Observation(original.claim(), original.category(), original.role(), original.value(),
+                new TemporalEvidence(clocks, Optional.empty(), Optional.empty()), original.provenance(), original.quality(), original.coverage());
+        var guard = new JournalRequest.SourceGuard() {
+            public boolean mayStore(Instant now, Duration retention) { return true; }
+            public boolean mayRead(Instant now) { return true; }
+            public boolean mayProject(Observation o, Observation.Role role, Instant decision) { return false; }
+            public boolean matchesProof(Observation o) { return protectedFact.equals(o); }
+            public Optional<Instant> releaseUntil(String recipient, Instant now) { return Optional.empty(); }
+        };
+        var policy = new Policy(base.dataset(), base.category(), base.rights(), base.temporalPolicies(), Optional.of(guard));
+        assertEquals(QUALIFIED, f.journal.append(policy, protectedFact).outcome());
+        var query = f.query(protectedFact, f.advance());
+        assertEquals(FixtureJournal.QueryStatus.UNAUTHORIZED, f.journal.asOf(base, query).status());
+        assertEquals(FixtureJournal.QueryStatus.UNAUTHORIZED, f.journal.asOf(policy, query).status());
+    }
+
+    /** Invented manifests plus the production acquisition lane and real fixture checkpoints. */
+    static final class DomesticRun {
+        final Fixture f;
+        final Policy base;
+        final DomesticDocument.Channel channel;
+        final Dataset wire;
+        final ProviderRequest.Product product;
+        final Checkpoint start;
+        final java.util.concurrent.atomic.AtomicBoolean current = new java.util.concurrent.atomic.AtomicBoolean(true);
+        final java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+
+        DomesticRun(String name, DomesticDocument.Channel channel, String schema) {
+            f = new Fixture("domestic-" + name);
+            this.channel = channel;
+            start = f.checkpoint("release-review", new Opaque("start"));
+            if (schema.equals(DomesticDocument.NOTICE_SCHEMA)) {
+                var original = f.policy(f.clock, null, Category.PUBLICATION);
+                var dataset = new Dataset(f.dataset, Route.IN_MEMORY, Set.of(Capability.PUBLICATION), Set.of(Category.PUBLICATION),
+                        Qualification.QUALIFIED, schema, "invented-grant");
+                base = new Policy(dataset, Category.PUBLICATION, original.rights(), Map.of(Observation.Role.PUBLICATION_REFERENCE,
+                        new Eligibility.RolePolicy(Duration.ZERO, Optional.empty())));
+            } else {
+                base = offlineMappingPolicy(f, schema);
+            }
+            product = switch (channel) {
+                case PIB -> ProviderRequest.Product.PIB_PRESS_FEED;
+                case SEBI -> ProviderRequest.Product.SEBI_FEED;
+                case RBI, MOSPI -> ProviderRequest.Product.RBI_PRESS_FEED; // no dispatch for press-note fields
+            };
+            wire = new Dataset(new DatasetId(PROVIDER, "discovery-" + name), Route.IN_MEMORY, Set.of(Capability.PUBLICATION),
+                    Set.of(Category.PUBLICATION), Qualification.QUALIFIED, "invented-feed-wire", "invented-grant");
+        }
+
+        DomesticDocument document(String id, String official, DomesticDocument.Kind kind, Optional<String> parent,
+                Optional<LocalDate> effective) {
+            var pub = offlinePublication(f, base, id);
+            var host = channel == DomesticDocument.Channel.RBI ? "www.rbi.org.in"
+                    : channel.name().toLowerCase(java.util.Locale.ROOT) + ".gov.in";
+            boolean mirror = channel == DomesticDocument.Channel.PIB && kind == DomesticDocument.Kind.MPC_RESOLUTION;
+            return new DomesticDocument(pub, channel, java.net.URI.create("https://" + host + "/invented/" + id), "en",
+                    mirror ? "RBI" : channel == DomesticDocument.Channel.PIB ? "GOI.finance" : channel.name(),
+                    official, kind, mirror ? DomesticDocument.Relation.REPUBLICATION : DomesticDocument.Relation.ORIGINAL,
+                    id, parent, effective, "market", Optional.empty(), Optional.of("financial-services"));
+        }
+
+        DomesticRoute route(DomesticRoute.Extract... manifest) {
+            return new DomesticRoute(base, new DomesticRoute.Grant("approved-v1", f.created.minusSeconds(120),
+                    f.created.plusSeconds(3500), RETENTION, Set.of(DomesticRoute.Use.values()), current::get),
+                    List.of(manifest), channel == DomesticDocument.Channel.MOSPI ? Optional.empty() :
+                    Optional.of(new ProviderAcquisition.Plan(wire.id(), ProviderRequest.feed(product),
+                            Entitlement.Environment.SYNTHETIC)));
+        }
+
+        OperationalIngestion worker(FixtureJournal journal, String links) {
+            var runtime = operationalRuntime(f.clock, Map.of(product, wire), Map.of(), (request, timeout, bytes) -> {
+                calls.incrementAndGet();
+                assertEquals(product, request.product());
+                String xml = "<rss version=\"2.0\"><channel>" + links + "</channel></rss>";
+                return new ProviderAcquisition.WireResponse(200, "application/rss+xml", Optional.empty(),
+                        xml.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            });
+            return new OperationalIngestion(runtime, journal, Map.of());
+        }
+
+        FixtureJournal.BatchResult send(FixtureJournal journal, DomesticRoute route, Checkpoint checkpoint,
+                DomesticRoute.Extract extract) {
+            try (var worker = worker(journal, link(extract))) {
+                return worker.domestic(route, checkpoint, extract);
+            }
+        }
+
+        static String link(DomesticRoute.Extract e) {
+            return "<item><link>" + e.document().link() + "</link><title>Invented reference</title></item>";
+        }
+
+        DomesticRoute.Extract cpi(String edition, String value, Optional<String> previous) {
+            var doc = document(edition, "cpi-january", DomesticDocument.Kind.CPI, Optional.empty(), Optional.empty());
+            var version = new OfflineEconomicRelease.Edition(edition, previous.isEmpty()
+                    ? Observation.Change.ORIGINAL : Observation.Change.CORRECTION, previous);
+            return new DomesticRoute.Extract(doc, new DomesticDocument.Cpi(new MospiCpiOfflineMapper.ExtractedRelease(
+                    doc.publication(), new MospiCpiOfflineMapper.ExtractedRow(java.time.YearMonth.of(2025, 1),
+                    MospiCpiOfflineMapper.Population.COMBINED, 2024, MospiCpiOfflineMapper.Stage.PROVISIONAL,
+                    MospiCpiOfflineMapper.SeriesBasis.AS_PUBLISHED, version, Optional.empty(), Optional.of(
+                            new OfflineEconomicRelease.DecimalField(value, Observation.Unit.PERCENT))), Optional.empty())));
+        }
+
+        Clock clock() { return f.clock; }
+
+        DomesticRoute interrupted(FixtureDatabase.Session restartDatabase) {
+            var input = cpi("interrupted", "4.50", Optional.empty());
+            var route = route(input);
+            var beforeRestart = new FixtureJournal(restartDatabase, f.clock, boundary -> {
+                if (boundary == FixtureJournal.Boundary.AFTER_COMMIT_BEFORE_VISIBILITY) throw new InjectedFailure();
+            });
+            assertTrue(route.open(beforeRestart, start));
+            assertThrows(InjectedFailure.class, () -> send(beforeRestart, route, start, input));
+            assertEquals(1, beforeRestart.checkpoint(route.policy(), start.partition()).orElseThrow().version());
+            return route;
+        }
+
+        void recoverAfterRestart(FixtureJournal reopened, DomesticRoute route) {
+            var ref = f.ref("cpi:general:all-india:COMBINED:2024:yoy:2025-01", "interrupted");
+            f.clock.move(Instant.now());
+            var gap = operationalCut(f.advance());
+            assertTrue(route.read(reopened, ref, gap).isEmpty());
+            assertEquals(1, reopened.checkpoint(route.policy(), start.partition()).orElseThrow().version());
+            assertEquals(1, route.recover(reopened));
+            assertEquals(0, route.recover(reopened));
+            assertTrue(route.read(reopened, ref, gap).isEmpty());
+            assertTrue(route.read(reopened, ref, operationalCut(f.advance())).isPresent());
+        }
+
+        Observation.RevisionRef reference(DomesticRoute.Extract input) {
+            return input.document().extract(base.dataset(), input.body(), "identity-only").getFirst().claim().revision();
+        }
+
+        DomesticRoute.Evidence admit(DomesticRoute.Extract input) {
+            var route = route(input);
+            assertTrue(route.open(f.journal, start));
+            assertEquals(FixtureJournal.Progress.ADVANCED, send(f.journal, route, start, input).progress());
+            return route.read(f.journal, reference(input), operationalCut(f.advance())).orElseThrow();
+        }
+    }
+
+    @Test
+    void domesticOriginalIssuerAndPibCopyHaveOneEconomicIdentity() throws Exception {
+        var r = new DomesticRun("rbi-resolution", DomesticDocument.Channel.RBI, RbiMpcOfflineMapper.SCHEMA);
+        var resolution = r.document("v1", "decision-17", DomesticDocument.Kind.MPC_RESOLUTION,
+                Optional.empty(), Optional.empty());
+        var pct = new OfflineEconomicRelease.DecimalField("6.50", Observation.Unit.PERCENT);
+        var input = new DomesticRoute.Extract(resolution, new DomesticDocument.Repo(new RbiMpcOfflineMapper.ExtractedDecision(
+                resolution.publication(), new OfflineEconomicRelease.Edition("v1", Observation.Change.ORIGINAL, Optional.empty()),
+                RbiMpcOfflineMapper.DocumentKind.MPC_RESOLUTION, "decision-17", RbiMpcOfflineMapper.Instrument.LAF_POLICY_REPO,
+                resolution.publication().displayedDate(), Optional.empty(), pct, Optional.of(pct),
+                Optional.of(new OfflineEconomicRelease.DecimalField("0", Observation.Unit.BASIS_POINTS)),
+                Optional.of("neutral"), Optional.empty(), Optional.empty())));
+        var original = r.admit(input);
+        assertEquals(3, r.f.countEvidence());
+        assertEquals(1, r.calls.get());
+        assertEquals(r.f.created, original.fact().temporal().clocks().get(Field.DISCOVERY).bounds().orElseThrow().latest());
+        assertEquals(new BigDecimal("6.50"), ((Observation.EconomicValue) original.fact().value().orElseThrow()).value());
+        var pib = new DomesticRun("pib-copy", DomesticDocument.Channel.PIB, DomesticDocument.NOTICE_SCHEMA);
+        var mirror = pib.document("v1", "decision-17", DomesticDocument.Kind.MPC_RESOLUTION, Optional.empty(), Optional.empty());
+        var copy = pib.admit(new DomesticRoute.Extract(mirror, new DomesticDocument.Notice(Observation.Change.ORIGINAL, Optional.empty())));
+        assertEquals(DomesticDocument.Effect.COPY_ONLY, copy.effect());
+        assertEquals(DomesticRoute.Reconciliation.RELATED_COPY, DomesticRoute.compare(original, copy));
+        assertInstanceOf(Observation.PublicationReference.class, copy.fact().value().orElseThrow());
+        assertThrows(IllegalArgumentException.class, () -> mirror.extract(pib.base.dataset(), input.body(), "wrong"));
+    }
+
+    @Test
+    void domesticGovernmentAndRegulationRequireExactDiscoveryAndSeparateEffectiveDates() {
+        var pib = new DomesticRun("cabinet", DomesticDocument.Channel.PIB, DomesticDocument.NOTICE_SCHEMA);
+        var notice = new DomesticDocument.Notice(Observation.Change.ORIGINAL, Optional.empty());
+        var cabinet = pib.document("cabinet-1", "cabinet", DomesticDocument.Kind.ANNOUNCEMENT, Optional.empty(), Optional.empty());
+        var release = pib.admit(new DomesticRoute.Extract(cabinet, notice));
+        assertEquals("GOI.finance", release.document().issuer());
+        var r = new DomesticRun("sebi", DomesticDocument.Channel.SEBI, DomesticDocument.NOTICE_SCHEMA);
+        var day = r.f.created.atZone(java.time.ZoneId.of("Asia/Kolkata")).toLocalDate().plusDays(1);
+        var paper = new DomesticRoute.Extract(r.document("draft", "consultation", DomesticDocument.Kind.CONSULTATION,
+                Optional.empty(), Optional.empty()), notice);
+        var rule = new DomesticRoute.Extract(r.document("rule", "circular-1", DomesticDocument.Kind.CIRCULAR,
+                Optional.of("consultation"), Optional.of(day)), notice);
+        var route = r.route(paper, rule);
+        assertTrue(route.open(r.f.journal, r.start));
+        for (String invalid : List.of("", DomesticRun.link(rule), DomesticRun.link(paper) + "<item><link>broken</link></item>")) {
+            try (var worker = r.worker(r.f.journal, invalid)) {
+                assertEquals(FixtureJournal.Progress.UNRESOLVED, worker.domestic(route, r.start, paper).progress());
+            }
+            assertEquals(r.start, r.f.journal.checkpoint(route.policy(), r.start.partition()).orElseThrow());
+        }
+        assertEquals(FixtureJournal.Progress.ADVANCED, r.send(r.f.journal, route, r.start, paper).progress());
+        var next = r.f.journal.checkpoint(route.policy(), r.start.partition()).orElseThrow();
+        assertEquals(FixtureJournal.Progress.ADVANCED, r.send(r.f.journal, route, next, rule).progress());
+        var at = r.f.advance();
+        assertEquals(DomesticDocument.Effect.PROPOSED, route.read(r.f.journal, r.reference(paper), operationalCut(at)).orElseThrow().effect());
+        assertEquals(DomesticDocument.Effect.ANNOUNCED, route.read(r.f.journal, r.reference(rule), operationalCut(at)).orElseThrow().effect());
+        for (var input : List.of(paper, rule)) {
+            var observation = route.read(r.f.journal, r.reference(input), operationalCut(at)).orElseThrow().fact();
+            var pointer = new EventEvidence.Pointer(observation.claim().revision(), Category.PUBLICATION, Optional.empty());
+            for (var stage : List.of(EventTaxonomy.Stage.PROPOSAL, EventTaxonomy.Stage.NOTIFIED)) {
+                var coordinates = new EventModel.Coordinates("SEBI", "IN", "derivatives", EventTaxonomy.Kind.REGULATORY_RULE,
+                        input.document().officialReference(), "consultation-and-response", Optional.empty());
+                var definition = new EventModel.Definition(coordinates, EventTaxonomy.Field.CIRCULAR, "notice", stage,
+                        Optional.empty(), Optional.of("fixture-clause"), EventModel.Scope.INDIA_WIDE, Optional.empty(), List.of());
+                var config = new EventModel.Policy("sebi-test", 4, Map.of(pointer.revision(), definition), Map.of(),
+                        Set.of(journalEventAuthority(observation, definition)), Set.of(), List.of(), List.of());
+                var engine = new EventEngine(eventSettings(), config, List.of(new EventEvidence.Journal(r.f.journal, route.policy())));
+                var response = engine.evaluate(eventRequest(r.f, observation, at, List.of(pointer)));
+                assertEquals(input == paper ? stage == EventTaxonomy.Stage.PROPOSAL : stage == EventTaxonomy.Stage.NOTIFIED,
+                        !response.events().isEmpty());
+            }
+        }
+        var valid = day.atStartOfDay(java.time.ZoneId.of("Asia/Kolkata")).toInstant();
+        assertTrue(route.read(r.f.journal, r.reference(rule),
+                new Cut(at, valid, Mode.SYNTHETIC, Use.KNOWN_CONTEXT, Optional.empty())).isEmpty());
+        assertEquals(DomesticDocument.Effect.EFFECTIVE_DATE_REACHED, rule.document().effect(day));
+        assertEquals(DomesticDocument.Effect.ANNOUNCED, rule.document().effect(day.minusDays(1)));
+    }
+
+    @Test
+    void domesticCpiVisibilitySurpriseCorrectionWithdrawalAndReopenedHistory() throws Exception {
+        var run = new DomesticRun("cpi", DomesticDocument.Channel.MOSPI, MospiCpiOfflineMapper.SCHEMA);
+        var f = run.f;
+        var survey = new Fixture("invented-consensus", new ProviderId(Family.SYNTHETIC, "survey"));
+        var forecast = changeValue(survey.original("expectation"), "4.80");
+        assertEquals(QUALIFIED, survey.journal.append(survey.policy(), forecast).outcome());
+        f.clock.move(survey.created.plusSeconds(20));
+        var first = run.cpi("initial", "5.00", Optional.empty());
+        var initial = run.reference(first);
+        var route = run.route(first);
+        assertTrue(route.open(f.journal, run.start));
+        var batch = run.send(f.journal, route, run.start, first);
+        assertEquals(FixtureJournal.Progress.ADVANCED, batch.progress());
+        assertEquals(FixtureJournal.Progress.STALE_WRITER, run.send(f.journal, route, run.start, first).progress());
+        var at = f.advance();
+        survey.clock.move(at);
+        var original = route.read(f.journal, initial, operationalCut(at)).orElseThrow();
+        var clock = first.document().publication().qualified().orElseThrow();
+        assertTrue(route.read(f.journal, initial, operationalCut(clock.minusNanos(1))).isEmpty());
+        var boundary = clock.isAfter(original.visibleAt()) ? clock : original.visibleAt();
+        assertTrue(route.read(f.journal, initial, operationalCut(boundary.minusNanos(1))).isEmpty());
+        assertTrue(route.read(f.journal, initial, operationalCut(boundary)).isEmpty());
+        assertFalse(original.fact().temporal().clocks().containsKey(Field.DISCOVERY));
+        assertTrue(route.read(f.journal, initial, operationalCut(boundary.plusNanos(1))).isPresent());
+        assertTrue(f.journal.asOf(run.base, f.query(original.fact(), at)).observation().isEmpty());
+        assertTrue(f.journal.outbox().prepare(route.policy(), f.query(original.fact(), at), UUID.randomUUID()).isEmpty());
+        var period = LocalDate.of(2025, 1, 1);
+        var series = ((Observation.EconomicValue) original.fact().value().orElseThrow()).series();
+        var coords = new EventModel.Coordinates("MOSPI", "IN", "headline", EventTaxonomy.Kind.CPI_RELEASE,
+                "cpi-january", "headline", Optional.of(period));
+        var definition = new EventModel.Definition(coords, EventTaxonomy.Field.INFLATION, "headline-yoy",
+                EventTaxonomy.Stage.PROVISIONAL, Optional.of(new EventModel.Measurement(series, Optional.of(period),
+                "all-india", "as-published", Optional.of(2024), Observation.Unit.PERCENT)), Optional.empty(),
+                EventModel.Scope.INDIA_WIDE, Optional.empty(), List.of());
+        var key = new ReleaseSeries.Key(coords, period, new ReleaseSeries.Definition(series, definition.field(),
+                definition.component(), "headline-cpi-yoy", "all-india", "combined", Optional.empty(),
+                ReleaseSeries.Unit.PERCENT_LEVEL, Optional.of(2024), ReleaseSeries.Adjustment.UNADJUSTED,
+                ReleaseSeries.Frequency.MONTHLY, "as-published", "fixture-cpi-method"));
+        var expectation = new SurpriseModel.Expectation(eventPointer(forecast),
+                new SurpriseModel.Target(key, EventTaxonomy.Stage.PROVISIONAL, Optional.empty()),
+                "invented-series", ReleaseSeries.Unit.PERCENT_LEVEL, SurpriseModel.ExpectationKind.INDIVIDUAL,
+                "independent-survey", Optional.empty(), SurpriseModel.Acquisition.CONTEMPORANEOUS_FIXTURE);
+        var request = journalSurpriseRequest(key, f, original.fact(), at, Optional.empty());
+        var actualOnly = journalSurpriseEngine(f.journal, route.policy(), survey.policy(), key,
+                List.of(original.fact()), List.of(), definition).evaluate(request);
+        assertEquals(SurpriseModel.Case.B_ACTUAL_ONLY, actualOnly.outcome());
+        assertTrue(actualOnly.initialSurprise().value().isEmpty());
+        var surprise = journalSurpriseEngine(f.journal, route.policy(), survey.policy(), key,
+                List.of(original.fact()), List.of(expectation), definition).evaluate(request);
+        assertEquals(SurpriseModel.Case.A_MATCHED, surprise.outcome(), surprise.initialSurprise().reason().name());
+        assertEquals(new BigDecimal("0.20"), surprise.initialSurprise().value().orElseThrow().difference().value());
+
+        f.advance();
+        var revision = run.cpi("corrected", "5.30", Optional.of("initial"));
+        var second = run.route(first, revision);
+        var next = f.journal.checkpoint(second.policy(), run.start.partition()).orElseThrow();
+        assertEquals(CORRECTION, run.send(f.journal, second, next, revision).dispositions().getFirst().outcome());
+        var revisedAt = f.advance();
+        var corrected = second.read(f.journal, initial, operationalCut(revisedAt)).orElseThrow();
+        assertEquals(new BigDecimal("5.30"), ((Observation.EconomicValue) corrected.fact().value().orElseThrow()).value());
+        f.advance();
+        var retract = new DomesticRoute.Extract(run.document("withdrawn", "errata", DomesticDocument.Kind.WITHDRAWAL,
+                Optional.of("cpi-january"), Optional.empty()), new DomesticDocument.Retract(run.reference(revision)));
+        var all = run.route(first, revision, retract);
+        var last = f.journal.checkpoint(all.policy(), run.start.partition()).orElseThrow();
+        assertEquals(FixtureJournal.Outcome.WITHDRAWAL, run.send(f.journal, all, last, retract).dispositions().getFirst().outcome());
+        var reopened = new FixtureJournal(FixtureDatabase.activate(configuration), f.clock);
+        assertTrue(all.read(reopened, initial, operationalCut(f.advance())).isEmpty());
+        assertEquals(original, all.read(reopened, initial, operationalCut(at)).orElseThrow());
+        assertEquals(corrected, all.read(reopened, initial, operationalCut(revisedAt)).orElseThrow());
+        assertEquals(surprise, journalSurpriseEngine(reopened, all.policy(), survey.policy(), key,
+                List.of(original.fact()), List.of(expectation), definition).evaluate(request));
+        assertEquals(3, f.countEvidence());
+        assertEquals(0, run.calls.get());
+        run.current.set(false);
+        assertTrue(all.read(reopened, initial, operationalCut(at)).isEmpty());
+        assertTrue(reopened.checkpoint(all.policy(), run.start.partition()).isEmpty());
+        reviewExpire("evidence", f.dataset.name(), "0");
+        assertTrue(f.journal.purgeExpired(256) > 0);
+        assertEquals(0, f.countEvidence());
+    }
+
+    @Test
+    void domesticGdpAtomicDocumentAndInterruptedRecovery() throws Exception {
+        var r = new DomesticRun("gdp", DomesticDocument.Channel.MOSPI, MospiGdpOfflineMapper.SCHEMA);
+        var doc = r.document("stmt-1", "quarter2", DomesticDocument.Kind.NATIONAL_ACCOUNTS, Optional.empty(), Optional.empty());
+        var fields = new MospiGdpOfflineMapper.ExtractedRow(new MospiGdpOfflineMapper.Period(2025, MospiGdpOfflineMapper.Span.Q2),
+                MospiGdpOfflineMapper.Aggregate.GDP, MospiGdpOfflineMapper.Prices.CONSTANT, 2022,
+                MospiGdpOfflineMapper.Vintage.QUARTERLY, new OfflineEconomicRelease.Edition("QUARTERLY:v1",
+                Observation.Change.ORIGINAL, Optional.empty()), Optional.of(new OfflineEconomicRelease.DecimalField("100.25",
+                Observation.Unit.INR_CRORE)), Optional.of(new OfflineEconomicRelease.DecimalField("6.8", Observation.Unit.PERCENT)));
+        var input = new DomesticRoute.Extract(doc, new DomesticDocument.Accounts(
+                new MospiGdpOfflineMapper.ExtractedRelease(doc.publication(), List.of(fields))));
+        var route = r.route(input);
+        var f = r.f;
+        assertTrue(route.open(f.journal, r.start));
+        for (var fault : List.of(FixtureJournal.Boundary.AFTER_JOURNAL, FixtureJournal.Boundary.BEFORE_CHECKPOINT)) {
+            assertThrows(InjectedFailure.class, () -> r.send(f.withFault(fault), route, r.start, input));
+            assertEquals(0, f.countEvidence());
+            assertEquals(r.start, f.journal.checkpoint(route.policy(), r.start.partition()).orElseThrow());
+        }
+        var revoking = new FixtureJournal(session, f.clock, boundary -> {
+            if (boundary == FixtureJournal.Boundary.BEFORE_CHECKPOINT) r.current.set(false);
+        });
+        assertEquals(FixtureJournal.Progress.UNAUTHORIZED, r.send(revoking, route, r.start, input).progress());
+        assertEquals(0, f.countEvidence());
+        r.current.set(true);
+        assertThrows(InjectedFailure.class, () -> r.send(f.withFault(FixtureJournal.Boundary.AFTER_COMMIT_BEFORE_VISIBILITY),
+                route, r.start, input));
+        var restarted = new FixtureJournal(FixtureDatabase.activate(configuration), f.clock);
+        assertEquals(2, f.countEvidence());
+        var subject = r.reference(input);
+        assertTrue(route.read(restarted, subject, operationalCut(f.advance())).isEmpty());
+        assertEquals(0, restarted.recoverVisibility(r.base));
+        assertEquals(2, route.recover(restarted));
+        assertEquals(FixtureJournal.Progress.STALE_WRITER, r.send(restarted, route, r.start, input).progress());
+        assertEquals(1, restarted.checkpoint(route.policy(), r.start.partition()).orElseThrow().version());
+        var fact = route.read(restarted, subject, operationalCut(f.advance())).orElseThrow().fact();
+        assertEquals(new BigDecimal("100.25"), ((Observation.EconomicValue) fact.value().orElseThrow()).value());
+        f.clock.move(f.created.plusSeconds(3500));
+        assertTrue(route.read(restarted, subject, operationalCut(f.created.plusSeconds(10))).isEmpty());
+    }
+
+    @Test
+    void domesticConcurrentRecheckMissingParentAndConflictCannotSkipDocuments() throws Exception {
+        var r = new DomesticRun("competing", DomesticDocument.Channel.MOSPI, MospiCpiOfflineMapper.SCHEMA);
+        var f = r.f;
+        var early = r.cpi("too-early", "5.4", Optional.of("first"));
+        f.advance();
+        var first = r.cpi("first", "5.0", Optional.empty());
+        f.advance();
+        var late = r.cpi("later", "5.4", Optional.of("first"));
+        var route = r.route(early, first, late);
+        assertTrue(route.open(f.journal, r.start));
+        assertEquals(FixtureJournal.Progress.UNAUTHORIZED, r.send(f.journal, route, r.start, late).progress());
+        assertEquals(0, f.countEvidence());
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var left = executor.submit(() -> r.send(f.journal, route, r.start, first).progress());
+            var right = executor.submit(() -> r.send(f.journal, route, r.start, first).progress());
+            assertEquals(Set.of(FixtureJournal.Progress.ADVANCED, FixtureJournal.Progress.STALE_WRITER),
+                    Set.of(left.get(10, TimeUnit.SECONDS), right.get(10, TimeUnit.SECONDS)));
+        }
+        var next = f.journal.checkpoint(route.policy(), r.start.partition()).orElseThrow();
+        assertEquals(FixtureJournal.Progress.UNAUTHORIZED, r.send(f.journal, route, next, early).progress());
+        assertEquals(1, f.countEvidence());
+        var repeated = f.checkpoint("second-listing", new Opaque("start"));
+        assertTrue(route.open(f.journal, repeated));
+        assertEquals(DUPLICATE, r.send(f.journal, route, repeated, first).dispositions().getFirst().outcome());
+        assertEquals(1, f.countEvidence());
+        var before = operationalCut(f.advance());
+        var ref = r.reference(first);
+        var persisted = route.read(f.journal, ref, before).orElseThrow();
+        f.advance();
+        var conflicting = r.cpi("first", "4.8", Optional.empty());
+        var changed = r.route(conflicting);
+        // A different extract was never approved by this manifest.
+        assertEquals(FixtureJournal.Progress.UNAUTHORIZED, r.send(f.journal, route, next, conflicting).progress());
+        var other = f.checkpoint("other-listing", new Opaque("start"));
+        assertTrue(changed.open(f.journal, other));
+        var result = r.send(f.journal, changed, other, conflicting);
+        assertEquals(FixtureJournal.Progress.UNRESOLVED, result.progress());
+        assertEquals(FixtureJournal.Outcome.CONFLICT, result.dispositions().getFirst().outcome());
+        assertEquals(other, f.journal.checkpoint(changed.policy(), other.partition()).orElseThrow());
+        assertEquals(persisted, route.read(f.journal, ref, before).orElseThrow());
+        assertTrue(route.read(f.journal, ref, operationalCut(f.advance())).isEmpty());
+        assertEquals(2, f.countEvidence());
     }
 
     private static final class Fixture {

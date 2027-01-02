@@ -1,5 +1,7 @@
 # Pre-live scenarios v1
 
+[GMIE-04B.3 verification](../status/gmie-04b3.md#verification) reconciles numerical scenarios A–F, source/edition conflicts, consultation stages, dated exposure, independent rights, journal races, restart before witness and earlier decision replay. Preserve the unguarded economic read regression. Run `NewsRestartIT` only with the owned verifier. Its database differs from the ordinary fixture database.
+
 [GMIE-04B.2 evidence and commands](../status/gmie-04b2.md#verification) cover the [B005 contract](../data-providers/04b2-news.md). Reconcile roster, sent keys, observed tags, empty groups, omissions, failed tails, deliveries, exact projections, associations, independent editions and eligible results separately. Exercise NewsUniverseTest, NewsQualificationTest, NewsDeliveryIdentityTest, NewsTraversalTest, ProviderNewsScopeTest and FixturePostgresTest. Run each of FixtureV1UpgradeIT and NewsRestartIT separately on fresh verifier resources.
 
 [GMIE-04B.1 checks](../status/gmie-04b1.md#verification) cover B001–B004 and B014. Include GlobalMasterTest, GlobalPayloadTest, ProviderQualificationTest, GlobalMarketRouteTest, GlobalCalendarTest, GlobalPriceChangeTest and the isolated FixturePostgresTest global master flow. Retain the 04A news count controls and existing operational worker and recipient regressions.

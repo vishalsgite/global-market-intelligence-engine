@@ -236,6 +236,7 @@ public final class EventEngine {
         if (withdrawn(evidence)) {
             return true;
         }
+        if (!domesticCompatible(definition, evidence)) return false;
         var measurement = definition.measurement();
         if (definition.coordinates().referencePeriod().isPresent() && measurement.isPresent()
                 && !definition.coordinates().referencePeriod().equals(measurement.orElseThrow().period())) {
@@ -244,7 +245,7 @@ public final class EventEngine {
         if (definition.coordinates().kind() == Kind.CPI_RELEASE && definition.field() != Field.CALENDAR
                 && measurement.filter(value -> value.baseYear().isPresent() && value.period().isPresent()
                         && value.geography().equals("all-india") && value.basis().equals("as-published")
-                        && value.series().startsWith("cpi:general:all-india:")
+                        && (value.series().startsWith("cpi:general:all-india:") || value.series().startsWith("cpi:food:all-india:"))
                         && value.series().contains(":" + value.baseYear().orElseThrow() + ":")
                         && value.series().endsWith(definition.field() == Field.CPI_INDEX ? ":index" : ":yoy")
                         && value.unit() == (definition.field() == Field.CPI_INDEX
@@ -253,7 +254,8 @@ public final class EventEngine {
         }
         return switch (evidence.value().orElseThrow()) {
             case Observation.EconomicValue value -> measurement.filter(m -> m.series().equals(value.series())
-                    && m.unit() == value.unit() && m.period().equals(Optional.of(value.period()))).isPresent();
+                    && m.unit() == value.unit() && m.period().equals(Optional.of(value.period()))
+                    && NativeReleaseSeries.eventCompatible(definition, m, evidence, value)).isPresent();
             case Observation.ReportValue value -> measurement.filter(m -> m.series().equals(value.series())
                     && m.unit() == value.unit() && m.period().equals(Optional.of(value.reportDate()))).isPresent();
             case Observation.MarketValue value -> measurement.filter(m -> m.period().isEmpty()
@@ -261,6 +263,41 @@ public final class EventEngine {
             case Observation.PublicationReference ignored -> measurement.isEmpty() && definition.clause().isPresent();
             case Observation.ScheduleReference ignored -> measurement.isEmpty()
                     && evidence.temporal().clocks().containsKey(TemporalEvidence.Field.SCHEDULED);
+        };
+    }
+
+    /** A separate event declaration cannot promote a mirror, a proposal or a different original issuer. */
+    private static boolean domesticCompatible(Definition definition, Observation evidence) {
+        var provenance = evidence.provenance().orElseThrow();
+        if (provenance.transformVersion().filter(v -> v.startsWith("domestic-doc-v1:")).isEmpty()) return true;
+        var coordinates = definition.coordinates();
+        if (!coordinates.jurisdiction().equals("IN")) return false;
+        var issuer = coordinates.issuer();
+        var kind = coordinates.kind();
+        var stage = definition.stage();
+        // Statistical releases can include a revision of an earlier period. Their native
+        // coordinates are checked by NativeReleaseSeries, independently of the new press note.
+        var schema = provenance.schemaVersion();
+        if (schema.equals(com.zerored.gmie.source.india.MospiCpiOfflineMapper.SCHEMA)
+                || schema.equals(com.zerored.gmie.source.india.MospiGdpOfflineMapper.SCHEMA)) return issuer.equals("MOSPI");
+        if (!provenance.qualificationEvidence().equals(ObservationIdentity.versionedSourceKey(
+                "domestic-event-v1", issuer, coordinates.release()))) return false;
+        if (schema.equals(com.zerored.gmie.source.india.RbiMpcOfflineMapper.SCHEMA)) {
+            return issuer.equals("RBI") && (kind == Kind.SCHEDULED_MPC || kind == Kind.OFF_CYCLE_MPC)
+                    && stage == Stage.ANNOUNCED && definition.field() == Field.REPO
+                    && definition.measurement().filter(m -> !m.series().equals("laf-policy-repo:previous")).isPresent();
+        }
+        if (!schema.equals(com.zerored.gmie.source.india.DomesticDocument.NOTICE_SCHEMA)) return false;
+        return switch (evidence.claim().reason()) {
+            case "domestic-CONSULTATION", "domestic-DRAFT" ->
+                    kind == Kind.REGULATORY_RULE && stage == Stage.PROPOSAL;
+            case "domestic-CIRCULAR", "domestic-FINAL_DECISION", "domestic-AMENDMENT", "domestic-EXTENSION",
+                    "domestic-IMPLEMENTATION", "domestic-EFFECTIVE_DATE_CHANGE", "domestic-SUPERSESSION" ->
+                    kind == Kind.REGULATORY_RULE && stage == Stage.NOTIFIED;
+            case "domestic-ANNOUNCEMENT", "domestic-POLICY_DECISION" ->
+                    issuer.startsWith("GOI.") && stage == Stage.ANNOUNCED
+                            && (kind == Kind.FISCAL_MEASURE || kind == Kind.UNION_BUDGET || kind == Kind.SECTOR_DEVELOPMENT);
+            default -> false;
         };
     }
 

@@ -27,8 +27,12 @@ class NewsRestartIT {
         assertEquals("127.0.0.1:" + env("PORT"), docker("port", container, "5432/tcp"));
 
         FixturePostgresTest.migrateRealFixture();
-        var run = new FixturePostgresTest.NewsRun("real-restart");
+        var domestic = new FixturePostgresTest.DomesticRun("real-restart",
+                com.zerored.gmie.source.india.DomesticDocument.Channel.MOSPI,
+                com.zerored.gmie.source.india.MospiCpiOfflineMapper.SCHEMA);
         var database = connect(Integer.parseInt(env("PORT")));
+        var interrupted = domestic.interrupted(database);
+        var run = new FixturePostgresTest.NewsRun("real-restart");
         var interrupt = new AtomicBoolean();
         var stopped = new AtomicBoolean();
         var journal = new FixtureJournal(database, run.clock(), boundary -> {
@@ -48,6 +52,7 @@ class NewsRestartIT {
             assertThrows(FixtureDatabase.StorageUnavailable.class, cycle::step);
             assertTrue(stopped.get());
             assertThrows(FixtureDatabase.StorageUnavailable.class, cycle::coverage);
+            assertThrows(FixtureDatabase.StorageUnavailable.class, () -> interrupted.recover(journal));
         } finally {
             if (stopped.get()) docker("start", container);
         }
@@ -60,7 +65,9 @@ class NewsRestartIT {
             assertTrue(System.nanoTime() < end);
             Thread.sleep(200);
         }
-        var reopened = new FixtureJournal(connect(port), run.clock());
+        var replacementDatabase = connect(port);
+        domestic.recoverAfterRestart(new FixtureJournal(replacementDatabase, domestic.clock()), interrupted);
+        var reopened = new FixtureJournal(replacementDatabase, run.clock());
         assertEquals(committed, reopened.checkpoint(run.progress, run.config.partition()).orElseThrow());
         try (var replacement = run.ingestion(reopened, run::response)) {
             var cycle = replacement.newsCycle(run.universe, run.progress, run.config);

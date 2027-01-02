@@ -64,6 +64,10 @@ public final class ConsumerExchange {
         this.rights = Objects.requireNonNull(rights);
         if (settings.underlying() != GmieProperties.Underlying.NIFTY || settings.enabledProviders() == null
                 || !settings.enabledProviders().isEmpty()) throw new IllegalArgumentException("Consumer exchange is synthetic NIFTY only");
+        if (fixture.readers().stream().anyMatch(reader -> reader instanceof EventEvidence.Journal journal
+                && journal.sourceGuard().filter(guard -> !guard.allowFixtureOutput()).isPresent())) {
+            throw new IllegalArgumentException("Research-only source cannot enter consumer exchange");
+        }
         this.readers = fixture.readers().stream().collect(Collectors.toUnmodifiableMap(EventEvidence::key, reader -> reader));
     }
 

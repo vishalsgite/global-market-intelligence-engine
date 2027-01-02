@@ -1,5 +1,7 @@
 # Source entitlements, usage rights and owner decisions
 
+For [domestic releases](04b3-domestic.md), distinguish permission to discover a reference, read a document, extract a field, retain normalized revisions, replay and derive a value. The synthetic [review manifest](../operations/configuration.md#gmie-04b3-domestic-releases) grants no document archive, backup, recipient publication, redistribution, embedding or training rights. Require issuer and third-party clearance for each proposed use.
+
 For [B005](04b2-news.md) require independent rights for each field, purpose and recipient. Only invented-grant exercises are approved here. Even a URL or headline fingerprint needs permission. No raw payload, linked body, image, redistribution, embedding, backup, training or implicit historical entitlement. Keep real news and model use closed.
 
 See the [GMIE-04A use-by-use decisions](04a-selection.md#rights-ledger-and-lifecycle) before interpreting product capability. Private market research, article processing, derived features, evaluation and model retention require distinct checks. Unknown uses stay denied.

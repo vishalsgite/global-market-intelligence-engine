@@ -37,7 +37,7 @@ public final class FixtureOutbox {
     public Optional<Ticket> prepare(Policy policy, AsOf query, UUID owner) {
         Objects.requireNonNull(owner);
         return database.write(connection -> {
-            if (!canPrepare(connection, policy)) {
+            if (policy.guard().filter(g -> !g.allowFixtureOutput()).isPresent() || !canPrepare(connection, policy)) {
                 return Optional.empty();
             }
             var selected = journal.select(connection, policy, query);

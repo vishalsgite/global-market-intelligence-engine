@@ -30,6 +30,9 @@ public final class JournalRequest {
         boolean mayRead(Instant now);
         boolean mayProject(Observation observation, Observation.Role role, Instant decision);
         boolean matchesProof(Observation observation);
+        default boolean validParent(Optional<Observation> previous, Observation next) { return true; }
+        default Optional<List<String>> recoveryProofs() { return Optional.empty(); }
+        default boolean allowFixtureOutput() { return true; }
         Optional<Instant> releaseUntil(String recipient, Instant now);
     }
 

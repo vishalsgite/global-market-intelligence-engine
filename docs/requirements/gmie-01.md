@@ -1,5 +1,7 @@
 # GMIE-01 decision and verification register
 
+[GMIE-04B.3](../status/gmie-04b3.md) traces B010–B013 and [domestic requirements E045–E089](../data-providers/04b3-domestic.md). Require a separately authorized original, precise publication evidence, native unit and period, a dated definition, predecessor and visible journal proof before using a release. Require independent evidence strictly before publication for an expectation. Preserve actuals without expectations, proposals without implementation, and copies without independent confirmation.
+
 [GMIE-04B.2](../status/gmie-04b2.md) binds [B005](../data-providers/04b2-news.md) to the approved dated universe. Require independent current acquisition and publication-time authority, consistent contiguous page evidence, separate issuer confirmation and original knowledge cuts. Preserve exact redelivery and uncertain origin as different cases. A completed traversal, an explicitly empty group and an omitted company must remain distinguishable. None grants a neutral observation or a training label.
 
 [GMIE-04B.1 design and evidence](../status/gmie-04b1.md) adds the [global crosswalk](../data-providers/04b1-upstox.md) to B001–B004 and B014. Require independent economic identity and dated source edition, role and recipient grants, exact authorized session spans, no retroactive knowledge and compatible reference prices. Unknown instruments remain out of scope. No history or training grant follows from a quote.

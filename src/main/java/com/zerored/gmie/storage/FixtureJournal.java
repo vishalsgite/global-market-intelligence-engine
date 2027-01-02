@@ -116,7 +116,7 @@ public final class FixtureJournal {
     private boolean openCheckpoint(Connection connection, Policy policy, Checkpoint start, boolean news) throws SQLException {
         var retention = retention(policy);
         var now = FixtureRetention.storageNow(connection);
-        if (!retention.allowed() || !retention.deadline(now, database.settings().retention()).isAfter(now)
+        if (!mayStore(policy) || !retention.allowed() || !retention.deadline(now, database.settings().retention()).isAfter(now)
                 || !permit(policy, Operation.AUTO_ACQUIRE, Destination.IN_MEMORY).allowed()) {
             return false;
         }
@@ -359,6 +359,11 @@ public final class FixtureJournal {
                 entries.add(append(connection, policy, delivery.observation()));
             }
             var dispositions = entries.stream().map(Entry::disposition).toList();
+            if (policy.guard().isPresent() && dispositions.stream().anyMatch(d -> d.outcome() == Outcome.UNAUTHORIZED)) {
+                connection.rollback(retryBoundary);
+                entries.clear();
+                return new BatchResult(Progress.UNAUTHORIZED, List.of());
+            }
             if (pending.ids() != null && !pending.ids().equals(entries.stream().map(Entry::id).toList())) {
                 connection.rollback(retryBoundary);
                 entries.clear();
@@ -438,6 +443,19 @@ public final class FixtureJournal {
         var expiry = retained.deadline(now, database.settings().retention());
         var integrity = permit(policy, Operation.RESEARCH, Destination.FIXTURE_STORAGE);
         var same = existing.stream().filter(row -> candidate.sameAssertion(row.revision())).findFirst();
+        // A matching assertion digest does not establish rights to reuse its first receipt.
+        if (same.filter(row -> !JournalRequest.matchesSource(policy, row.revision().observation())).isPresent()) {
+            return denied(Outcome.UNAUTHORIZED);
+        }
+        if (observation.claim().predecessor().isPresent()) {
+            var parent = observation.claim().predecessor().orElseThrow();
+            var previous = existing.stream().map(row -> row.revision().observation())
+                    .filter(o -> o.claim().revision().equals(parent)).findFirst();
+            if (previous.filter(o -> !JournalRequest.matchesSource(policy, o)).isPresent()
+                    || policy.guard().filter(g -> !g.validParent(previous, observation)).isPresent()) {
+                return denied(Outcome.UNAUTHORIZED);
+            }
+        }
         long id = same.isPresent() ? same.orElseThrow().id() : insert(connection, candidate, acquisition, retained, integrity, expiry);
         var peers = existing.stream().filter(row -> row.id() != id).map(Stored::revision).toList();
         var revision = crossCategory(connection, policy, subject, null) ? RevisionRules.Status.CONFLICT
@@ -700,13 +718,18 @@ public final class FixtureJournal {
         if (!canRead(policy) || !retentionActive(connection, policy)) {
             return new Selection(QueryStatus.UNAUTHORIZED, null, null);
         }
-        if (accepted != null && policy.dataset().definitionVersion().equals(MarketContext.NATIVE_SCHEMA)) {
+        // Source proofs are also used by economic and publication editions. Check them
+        // on the selected as-known row before any research, consumer or outbox projection.
+        if (accepted != null) {
             var chosen = role.orElse(accepted.stored().revision().observation().role());
             var fact = accepted.stored().revision().observation();
-            if (!JournalRequest.matchesSource(policy, fact)
+            if (history.stream().anyMatch(item -> !JournalRequest.matchesSource(policy, item.observation()))
                     || policy.guard().filter(g -> !g.mayProject(fact, chosen, query.cut().decisionAt())).isPresent()) {
                 return new Selection(QueryStatus.UNAUTHORIZED, null, null);
             }
+        }
+        if (accepted != null && policy.dataset().definitionVersion().equals(MarketContext.NATIVE_SCHEMA)) {
+            var chosen = role.orElse(accepted.stored().revision().observation().role());
             var projection = Entitlement.Request.withoutRetention(MarketContext.scope(request.scope(), chosen));
             if (!policy.rights().evaluate(projection).allowed()) {
                 return new Selection(QueryStatus.UNAUTHORIZED, null, null);
@@ -955,17 +978,24 @@ public final class FixtureJournal {
                 return List.<Long>of();
             }
             try (var statement = connection.prepareStatement("""
-                    SELECT e.evidence_id FROM evidence e LEFT JOIN visibility v USING(evidence_id)
+                    SELECT e.evidence_id,e.source_evidence::text FROM evidence e LEFT JOIN visibility v USING(evidence_id)
                     WHERE e.provider=? AND e.dataset=? AND e.category=? AND v.evidence_id IS NULL AND fixture_subject_expiry(e.logical_id)>fixture_now_ns()
+                      AND (?::text[] IS NULL OR e.source_evidence #>> '{clocks,QUALIFICATION,evidenceReference}' = ANY(?::text[]))
                     ORDER BY e.evidence_id LIMIT ?
                     """)) {
                 bindScope(statement, policy);
                 statement.setString(3, policy.category().name());
-                statement.setInt(4, database.settings().maxBatch());
+                var proofs = policy.guard().flatMap(JournalRequest.SourceGuard::recoveryProofs);
+                var keys = proofs.isPresent() ? connection.createArrayOf("text", proofs.get().toArray()) : null;
+                statement.setArray(4, keys);
+                statement.setArray(5, keys);
+                statement.setInt(6, database.settings().maxBatch());
                 var rows = new ArrayList<Long>();
                 try (var result = statement.executeQuery()) {
                     while (result.next()) {
-                        rows.add(result.getLong(1));
+                        if (JournalRequest.matchesSource(policy, EvidenceDocument.decode(result.getString(2)))) {
+                            rows.add(result.getLong(1));
+                        }
                     }
                 }
                 return rows;

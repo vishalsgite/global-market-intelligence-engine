@@ -1,5 +1,7 @@
 # Point-in-time model
 
+[Domestic release clocks](../status/gmie-04b3.md#release-and-replay) add optional `DISCOVERY` for an actual synthetic listing receipt. This local prerequisite can delay availability. It neither defines public release time nor changes native assertion identity. Keep separate publication, qualification, durable witness, reference period and effective civil date. A revision has its own publication proof. Unordered ties require a later decision cut.
+
 Proposed immutable records carry separate clocks and provenance. Use UTC instants, explicit offsets and IANA zones for parsing. Preserve source strings, date-only precision, timezone origin and evidence quality. Render for Indian operators in Asia/Kolkata. Resolve exchange calendars in their native zones and record calendar version, session type, holidays, early closes and daylight-saving rules.
 
 | Clock | Semantics |

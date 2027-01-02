@@ -461,6 +461,20 @@ public final class OperationalIngestion implements AutoCloseable {
     /** Only locally witnessed commits are recovered; fixture storage chooses visibility and replay bounds. */
     public int recoverVisibility(JournalRequest.Policy policy) { return journal.recoverVisibility(policy); }
 
+    /** Structured document handoff uses the same feed owner and provider account budget as discovery. */
+    public FixtureJournal.BatchResult domestic(DomesticRoute route, JournalRequest.Checkpoint expected,
+            DomesticRoute.Extract reviewed) {
+        var owner = route.feed().map(plan -> dispatch.get(plan.request().product()));
+        if (owner.isPresent() && (owner.get().isHeldByCurrentThread() || !owner.get().tryLock())) {
+            return new FixtureJournal.BatchResult(FixtureJournal.Progress.UNRESOLVED, List.of());
+        }
+        try {
+            return route.admit(runtime, journal, expected, reviewed);
+        } finally {
+            owner.ifPresent(ReentrantLock::unlock);
+        }
+    }
+
     public Report mpc(JournalRequest.Policy policy, RbiMpcOfflineMapper mapper, RbiMpcOfflineMapper.ExtractedDecision decision) {
         return structured(policy, () -> mapper.map(decision).observations());
     }

@@ -103,38 +103,61 @@ public final class SurpriseEngine {
     }
 
     private static PriorValues emptyPrior(Reason reason) {
-        return new PriorValues(Result.withheld(reason), Result.withheld(reason), Result.withheld(reason), Result.withheld(reason));
+        return new PriorValues(Result.withheld(reason), Result.withheld(reason), Result.withheld(reason), Result.withheld(reason),
+                Result.withheld(reason), Result.withheld(reason), Result.withheld(reason), Result.withheld(reason));
     }
 
     private PriorValues priorValues(Request request, Evaluation run, Result<Actual> actual, Result<Actual> initial) {
         if (request.prior().isEmpty()) return emptyPrior(Reason.MISSING);
         var prior = request.prior().orElseThrow();
         if (!request.release().comparablePrior(prior.release())) return emptyPrior(Reason.INCOMPATIBLE);
-        var asKnown = actual(prior.release(), run.eventsAt(prior.knownCut()));
-        var first = prior.originalCut().map(cut -> onlyOriginal(actual(prior.release(), run.eventsAt(cut))))
+        if (!initial.eligible()) return emptyPrior(initial.reason());
+        var original = initial.value().orElseThrow();
+        var boundary = original.releaseTiming().before(original.eligibleAt());
+        if (boundary.isEmpty()) return emptyPrior(original.releaseTiming().reason());
+        var before = boundary.orElseThrow();
+        var asKnown = priorBefore(prior.release(), prior.knownCut(), before, run);
+        var first = prior.originalCut().map(cut -> onlyOriginal(priorBefore(prior.release(), cut, before, run)))
                 .orElseGet(() -> onlyOriginal(asKnown));
+        if (first.eligible() && asKnown.eligible()
+                && !asKnown.value().orElseThrow().lineage().contains(first.value().orElseThrow().edition())) {
+            return emptyPrior(Reason.INCOMPATIBLE);
+        }
         var latest = revisedPrior(asKnown, first, actual(prior.release(), run.eventsAt(request.cut())));
-        if (!asKnown.eligible() || !actual.eligible()) {
-            return new PriorValues(first, asKnown, latest, Result.withheld(actual.eligible() ? asKnown.reason() : actual.reason()));
+        // "Later" is relative to the supplied pre-release cut. A revision may already have been known there.
+        var revised = latest.reason() == Reason.NOT_APPLICABLE ? asKnown : latest;
+        if (revised.value().filter(value -> !corrected(value.change())).isPresent()) {
+            revised = Result.withheld(Reason.NOT_APPLICABLE);
         }
-        var previous = asKnown.value().orElseThrow();
-        var current = actual.value().orElseThrow();
-        var preInitial = initial.value().flatMap(value -> value.releaseTiming().before(value.eligibleAt()));
-        Result<Difference> change;
-        if (preInitial.isEmpty()) {
-            change = Result.withheld(initial.value().map(value -> value.releaseTiming().reason()).orElse(initial.reason()));
-        } else if (previous.releaseTiming().witness().isEmpty()) {
-            change = Result.withheld(previous.releaseTiming().reason());
-        } else if (prior.knownCut().decisionAt().isAfter(preInitial.orElseThrow().decisionAt())
-                || !earlierSupport(previous, preInitial.orElseThrow())) {
-            change = Result.withheld(Reason.UNPROVEN_TIME);
-        } else if (previous.stage() != current.stage()) {
-            change = Result.withheld(Reason.INCOMPATIBLE);
-        } else {
-            change = Result.available(difference(current, previous.edition(), previous.assertion(), previous.value(),
-                    DifferenceKind.ACTUAL_VS_PRIOR));
+        return new PriorValues(first, asKnown, latest, comparison(actual, asKnown, DifferenceKind.ACTUAL_VS_PRIOR),
+                revised, comparison(actual, first, DifferenceKind.ACTUAL_VS_ORIGINAL_PRIOR),
+                comparison(actual, revised, DifferenceKind.ACTUAL_VS_REVISED_PRIOR),
+                comparison(revised, first, DifferenceKind.PRIOR_REVISION_MAGNITUDE));
+    }
+
+    private Result<Actual> priorBefore(Key key, Cut cut, Cut boundary, Evaluation run) {
+        if (cut.decisionAt().isAfter(boundary.decisionAt())) return Result.withheld(Reason.UNPROVEN_TIME);
+        var selected = actual(key, run.eventsAt(cut));
+        if (!selected.eligible()) return selected;
+        var prior = selected.value().orElseThrow();
+        if (prior.releaseTiming().witness().isEmpty()) return Result.withheld(prior.releaseTiming().reason());
+        return earlierSupport(prior, boundary) ? selected : Result.withheld(Reason.UNPROVEN_TIME);
+    }
+
+    private Result<Difference> comparison(Result<Actual> left, Result<Actual> right, DifferenceKind kind) {
+        if (!left.eligible()) return Result.withheld(left.reason());
+        if (!right.eligible()) return Result.withheld(right.reason());
+        var current = left.value().orElseThrow();
+        var reference = right.value().orElseThrow();
+        if (current.releaseTiming().witness().isEmpty()) return Result.withheld(current.releaseTiming().reason());
+        if (reference.releaseTiming().witness().isEmpty()) return Result.withheld(reference.releaseTiming().reason());
+        // Explicit vintage comparisons may span provisional and confirmed stages. Keep the as-known
+        // comparison stage-matched and the prior revision bound to its own original lineage.
+        if (kind == DifferenceKind.ACTUAL_VS_PRIOR && current.stage() != reference.stage()
+                || kind == DifferenceKind.PRIOR_REVISION_MAGNITUDE && !current.lineage().contains(reference.edition())) {
+            return Result.withheld(Reason.INCOMPATIBLE);
         }
-        return new PriorValues(first, asKnown, latest, change);
+        return Result.available(difference(current, reference.edition(), reference.assertion(), reference.value(), kind));
     }
 
     private boolean earlierSupport(Actual prior, Cut boundary) {
@@ -293,6 +316,7 @@ public final class SurpriseEngine {
         private final Map<Cut, EventModel.Assessment> snapshots = new LinkedHashMap<>();
         private final Map<ReadKey, Optional<Read>> reads = new LinkedHashMap<>();
         private final List<ExpectationTiming> diagnostics = new ArrayList<>();
+        private final List<Expectation> declarations = new ArrayList<>();
 
         Evaluation(Request request) { this.request = request; }
 
@@ -335,8 +359,11 @@ public final class SurpriseEngine {
                             .sorted(Map.Entry.comparingByKey()).forEach(clock -> values.add(clock.getKey().name() + ":" + clock.getValue())));
                 });
             }
+            // Preserve the distinction between, for example, a declared model estimate and a survey
+            // without changing the identity of the arithmetic on the same two native observations.
+            declarations.stream().map(Object::toString).forEach(values::add);
             diagnostics.stream().map(Object::toString).forEach(values::add);
-            return ObservationIdentity.versionedSourceKey("fixture-surprise-assessment-v1", values.toArray(String[]::new));
+            return ObservationIdentity.versionedSourceKey("fixture-surprise-assessment-v2", values.toArray(String[]::new));
         }
 
         Result<Surprise> surprise(Actual actual, DifferenceKind kind) {
@@ -383,6 +410,7 @@ public final class SurpriseEngine {
         }
 
         private void recordTiming(Expectation declaration, Cut before, DifferenceKind kind, Reason reason) {
+            declarations.add(declaration);
             var pointer = declaration.pointer();
             var qualified = reads.getOrDefault(new ReadKey(pointer, before), Optional.empty())
                     .filter(read -> read.observation().isPresent())

@@ -8,6 +8,8 @@ import com.zerored.gmie.event.EventModel.Measurement;
 import com.zerored.gmie.event.EventTaxonomy.Field;
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.YearMonth;
+import java.time.temporal.ChronoUnit;
 import java.util.Currency;
 import java.util.Objects;
 import java.util.Optional;
@@ -92,7 +94,16 @@ public final class ReleaseSeries {
         }
 
         boolean comparablePrior(Key previous) {
-            return previous.period.isBefore(period) && series.equals(previous.series) && sameFamily(previous);
+            if (!previous.period.isBefore(period) || !series.equals(previous.series) || !sameFamily(previous)) return false;
+            // A monthly YoY rate is still reported monthly. Do not bridge a missing release by
+            // treating an older value as the previous period. Decisions have no inferred cadence.
+            var months = ChronoUnit.MONTHS.between(YearMonth.from(previous.period), YearMonth.from(period));
+            return switch (series.frequency()) {
+                case MONTHLY -> months == 1;
+                case QUARTERLY -> months == 3;
+                case ANNUAL -> months == 12;
+                case DECISION, OTHER -> true;
+            };
         }
 
         private boolean sameFamily(Key previous) {

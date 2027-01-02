@@ -1,5 +1,7 @@
 # Approved external source catalogue
 
+[GMIE-04B.3](../status/gmie-04b3.md) adds an offline document review step for B010–B012 and independently entered MoSPI press-note fields. [Domestic authority register](04b3-domestic.md) covers E045–E089. B013 remains a separate legacy contract. No new provider or network route.
+
 [B005 · GMIE-04B.2](04b2-news.md) qualifies only synthetic instrument-key discovery, [bounded traversal and independent publisher evidence](../status/gmie-04b2.md). The [04A route](04a-routes.csv) remains the research crosswalk. Account coverage, pagination guarantees, origin, licensing, archives and downstream use remain blocked.
 
 [GMIE-04B.1](../status/gmie-04b1.md) adds synthetic evidence for B001–B004 and B014. See [product decisions, fields and all market mappings](04b1-upstox.md). Global master and intraday are disabled outside the new qualification factory. No real key or grant has been verified.

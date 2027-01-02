@@ -18,7 +18,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
-/** Offline All-India general CPI headline fields. Release identity and statistical series are separate. */
+/** Offline All-India general CPI and consumer food price fields. Release identity and statistical series are separate. */
 public final class MospiCpiOfflineMapper {
     public static final String SCHEMA = "fixture-cpi-general-fields-v1";
 
@@ -51,6 +51,15 @@ public final class MospiCpiOfflineMapper {
     }
 
     public Normalized<Release> map(ExtractedRelease input) {
+        return map(input, "general");
+    }
+
+    /** Consumer Food Price Index. Separate native population, never a substitute for headline CPI. */
+    public Normalized<Release> mapFood(ExtractedRelease input) {
+        return map(input, "food");
+    }
+
+    private Normalized<Release> map(ExtractedRelease input, String group) {
         var publication = input.publication();
         OfflineEconomicRelease.check(dataset, publication);
         var headline = row(input.headline());
@@ -62,8 +71,8 @@ public final class MospiCpiOfflineMapper {
             throw new IllegalArgumentException("Previous-period revision differs from the headline series or lineage");
         }
         var facts = new ArrayList<Observation>(4);
-        addFacts(publication, headline, facts);
-        previous.ifPresent(row -> addFacts(publication, row, facts));
+        addFacts(group, publication, headline, facts);
+        previous.ifPresent(row -> addFacts(group, publication, row, facts));
         return new Normalized<>(new Release(publication, headline, previous, Expectation.UNAVAILABLE), facts);
     }
 
@@ -87,13 +96,13 @@ public final class MospiCpiOfflineMapper {
                 Objects.requireNonNull(source.population()), source.baseYear(), stage, edition, index, inflation);
     }
 
-    private static void addFacts(Publication publication, Row row, List<Observation> facts) {
-        row.indexPoints().ifPresent(value -> facts.add(fact(publication, row, "index", value, INDEX_POINTS)));
-        row.reportedInflationPercent().ifPresent(value -> facts.add(fact(publication, row, "yoy", value, PERCENT)));
+    private static void addFacts(String group, Publication publication, Row row, List<Observation> facts) {
+        row.indexPoints().ifPresent(value -> facts.add(fact(group, publication, row, "index", value, INDEX_POINTS)));
+        row.reportedInflationPercent().ifPresent(value -> facts.add(fact(group, publication, row, "yoy", value, PERCENT)));
     }
 
-    private static Observation fact(Publication publication, Row row, String measure, BigDecimal value, Observation.Unit unit) {
-        var series = "cpi:general:all-india:" + row.population().name() + ":" + row.baseYear() + ":" + measure;
+    private static Observation fact(String group, Publication publication, Row row, String measure, BigDecimal value, Observation.Unit unit) {
+        var series = "cpi:" + group + ":all-india:" + row.population().name() + ":" + row.baseYear() + ":" + measure;
         return OfflineEconomicRelease.fact(publication, row.edition(), series + ":" + row.period(),
                 new Observation.EconomicValue(series, row.period().atDay(1), value, unit));
     }

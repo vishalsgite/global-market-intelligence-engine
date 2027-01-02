@@ -17,6 +17,7 @@ import com.zerored.gmie.temporal.TemporalEvidence.Cut;
 import com.zerored.gmie.temporal.TemporalEvidence.Stamp;
 import com.zerored.gmie.temporal.TemporalEvidence.Window;
 import java.math.BigDecimal;
+import java.math.MathContext;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -34,8 +35,14 @@ public final class SurpriseModel {
         LATE_SYSTEM_KNOWLEDGE, RETROSPECTIVE, STALE, WITHDRAWN, EXPIRED, NOT_APPLICABLE, SUPPORT_CHANGED, RELEASE_CLOCK_CONFLICT
     }
     public enum Sign { ABOVE, INLINE, BELOW }
-    public enum DifferenceKind { INITIAL_SURPRISE, REVISION_SURPRISE, REVISION_MAGNITUDE, ACTUAL_VS_PRIOR }
-    public enum ExpectationKind { INDIVIDUAL, SURVEY_CONSENSUS, SURVEY_MEDIAN, SURVEY_MEAN, MARKET_IMPLIED, RESEARCH_PROXY }
+    public enum DifferenceKind {
+        INITIAL_SURPRISE, REVISION_SURPRISE, REVISION_MAGNITUDE, ACTUAL_VS_PRIOR,
+        ACTUAL_VS_ORIGINAL_PRIOR, ACTUAL_VS_REVISED_PRIOR, PRIOR_REVISION_MAGNITUDE
+    }
+    public enum ExpectationKind {
+        INDIVIDUAL, SURVEY_CONSENSUS, SURVEY_MEDIAN, SURVEY_MEAN, MARKET_IMPLIED, RESEARCH_PROXY,
+        MARKET_CONSENSUS, OFFICIAL_FORECAST, CENTRAL_BANK_FORECAST, ANALYST_FORECAST, MODEL_FORECAST
+    }
     public enum Acquisition { CONTEMPORANEOUS_FIXTURE, RETROSPECTIVE_FIXTURE }
     public enum ScaleMethod { HISTORICAL_MATCHED_ERRORS, SURVEY_DISPERSION }
     public enum ScaleStatus { MISSING, INVALID, UNQUALIFIED }
@@ -79,7 +86,7 @@ public final class SurpriseModel {
             Objects.requireNonNull(collection);
             Objects.requireNonNull(acquisition);
             if (pointer.category() != Category.ECONOMIC || switch (kind) {
-                case SURVEY_CONSENSUS, SURVEY_MEDIAN, SURVEY_MEAN -> collection.isEmpty();
+                case SURVEY_CONSENSUS, SURVEY_MEDIAN, SURVEY_MEAN, MARKET_CONSENSUS -> collection.isEmpty();
                 default -> false;
             }) {
                 throw new IllegalArgumentException("Expectation requires economic evidence and applicable collection window");
@@ -175,14 +182,41 @@ public final class SurpriseModel {
             Optional<Instant> journalVisibleAt) { }
 
     public record Difference(String evidenceId, DifferenceKind kind, BigDecimal value, Unit unit, Sign sign,
-            RevisionRef actual, RevisionRef comparison) { }
+            RevisionRef actual, RevisionRef comparison) {
+        /** Exact conversion of a difference. A percentage level is never itself a movement. */
+        public Optional<BigDecimal> basisPoints() {
+            return switch (unit) {
+                case PERCENTAGE_POINTS -> Optional.of(value.movePointRight(2));
+                case BASIS_POINTS -> Optional.of(value);
+                default -> Optional.empty();
+            };
+        }
+    }
 
-    public record Surprise(Actual actual, Expected expectation, Difference difference) { }
+    public record Surprise(Actual actual, Expected expectation, Difference difference) {
+        /** Relative forecast error on a positive, matched CPI level. Round only the final division. */
+        public Optional<BigDecimal> relativePercent() {
+            var series = actual.release().series();
+            if (series.field() != EventTaxonomy.Field.CPI_INDEX || series.unit() != Unit.INDEX_POINTS
+                    || difference.unit() != Unit.INDEX_POINTS || actual.value().signum() <= 0
+                    || expectation.matchedValue().signum() <= 0) return Optional.empty();
+            return Optional.of(difference.value().movePointRight(2)
+                    .divide(expectation.matchedValue(), MathContext.DECIMAL128));
+        }
+    }
 
     public record Schedule(String eventId, RevisionRef edition, Stamp when, List<GrantWitness> grants) { }
 
     public record PriorValues(Result<Actual> original, Result<Actual> asKnown, Result<Actual> later,
-            Result<Difference> change) { }
+            Result<Difference> change, Result<Actual> revised, Result<Difference> changeVsOriginal,
+            Result<Difference> changeVsRevised, Result<Difference> revisionMagnitude) {
+        public PriorValues(Result<Actual> original, Result<Actual> asKnown, Result<Actual> later,
+                Result<Difference> change) {
+            this(original, asKnown, later, change, Result.withheld(Reason.NOT_APPLICABLE),
+                    Result.withheld(Reason.NOT_APPLICABLE), Result.withheld(Reason.NOT_APPLICABLE),
+                    Result.withheld(Reason.NOT_APPLICABLE));
+        }
+    }
 
     public record Assessment(String id, String policy, String seriesContract, Cut cut, Horizon horizon, Case outcome,
             Result<Actual> actual, Result<Actual> original, List<Schedule> schedules, Result<Surprise> initialSurprise,
