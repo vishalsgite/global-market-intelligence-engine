@@ -1,5 +1,7 @@
 # Pre-live scenarios v1
 
+[GMIE-04B.1 checks](../status/gmie-04b1.md#verification) cover B001–B004 and B014. Include GlobalMasterTest, GlobalPayloadTest, ProviderQualificationTest, GlobalMarketRouteTest, GlobalCalendarTest, GlobalPriceChangeTest and the isolated FixturePostgresTest global master flow. Retain the 04A news count controls and existing operational worker and recipient regressions.
+
 [GMIE-04A scenario inputs](../data-providers/04a-reactions.csv) map M01–M76 and propose M77–M84. [Verification](../status/gmie-04a.md#verification-record) separates offline catalogue, response integrity and database checks from future empirical tests.
 
 [Register](../requirements/gmie-01.md) and [actual evidence](../status/gmie-01.md). P01-P100 preserve the minimum case numbering. X adds interactions and N adds claim tests. The harness column names the nearest harness to inspect or extend. It does not assert the case ran. Unless explicitly exercised in the execution ledger, actual result for the full scenario is **pending**, including extension to unlicensed feeds, real receivers or infrastructure. Never count these rows as passing JUnit tests. The trace column names a passing, relevant baseline test verified from the 523-case report. It can cover only one predicate of a wider case (for instance, zero return alone in P86). Pending means no such baseline result is relied upon here. See F01-F35 for new coverage.

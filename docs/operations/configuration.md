@@ -358,3 +358,24 @@ The [capacity verification](../status/gmie-03d.md) introduces no new activation 
 Provision PostgreSQL and apply forward migrations in order through V19. V19 changes the owned witness function only. Follow the [V18 interlock](runbook.md#gmie-03c-recovery) on both new and existing installations. The recovery manifest still requires V18 and rejects failed or unknown future migrations. Match the source manifest and exact schema version before recovery. Apply any later upgrade separately. Replay and provider rights remain independent.
 
 The isolated [capacity procedure](runbook.md#gmie-03d-capacity) uses test selectors, never Spring activation defaults. `-Dgmie.reader.soak=true -Dgmie.steady=5` is for `MbdcRateIT` only. It selects 30 one-minute windows. Permitted fixture rates are 2, 5 or 8 per second. No production grant or retention limit changes.
+
+## GMIE-04B.1 global market fixtures
+
+Keep `gmie.enabled-providers: []`. No new environment switch, account, mount, production scheduler or database migration. Use the typed fixture configuration shown in [FixturePostgresTest](../../src/test/java/com/zerored/gmie/storage/FixturePostgresTest.java), method `globalMasterThroughJournalReopensCompatibleChangeAndChecksCurrentRights`. The following abbreviated Java example uses placeholders and a deliberately disabled route.
+
+```java
+var selected = Set.of("GLOBAL_INDEX|Invented");
+var product = ProviderRequest.Product.UPSTOX_GLOBAL_QUOTE;
+var limits = List.of(new ProviderAcquisition.Budget(2, Duration.ofMinutes(1)));
+var route = new ProviderAcquisition.RoutePolicy("example-quote-v2", product.schema(),
+        selected, limits, Duration.ofSeconds(2), Duration.ofSeconds(120),
+        8192, 32, 1, Duration.ofSeconds(1), Duration.ofSeconds(2), false);
+var account = new ProviderQualification.Account("source-ref", "account-ref",
+        "group-ref", "region-ref", "recipient-ref", Entitlement.Environment.SYNTHETIC);
+```
+
+* Pair `Settings` and enabled **invented** fixture routes with an independently approved catalog and Entitlement. Define one Product, matching dataset, product schema, exact nonempty selector set, permission edition, known and effective interval, fields, uses and retention per route. Master needs a whole-file field grant, fingerprint rights and no bearer. API products take an opaque credential reference plus current account, expiry and revocation metadata. Test code must never resolve an owner secret.
+* Share **one** `ProviderAcquisition.qualifiedFixtures` per account with the same installation, group, geography and recipient. Provider and route budgets both apply across retries. This factory additionally caps the combined account at 50/s, 500/min and 2,000/30 min within that runtime. Use smaller ceilings to allow for other users. A direct fixture call is an explicit test delivery or replay. Scheduled polling must respect the slowest selected master refresh. Do not create parallel copies to multiply the budget. The synthetic in-process limiter cannot coordinate a live account across processes.
+* Configure response size caps of 128–1,048,576 bytes, item limits of 1–512, 1–4 attempts, a 50 ms–30 s response deadline and bounded retry delays. Configure no poll interval for either history product. Use up to 32 keys per qualified quote group and request with `maxItems` at least the group size. Other market products can select up to 64 keys. Configure no more than 256 expected bars and a maximum difference of 365 days between history bounds. See the [product register](../data-providers/04b1-upstox.md). Split longer history deliberately. Empty or partial results leave gaps.
+* Provide versioned definition and calendar evidence, explicit fresh, delayed and overnight durations, and signed-price permission only for a supported contract. The strictest lane maximum age applies to projected context. Use separate compatible plans where a common maximum is too restrictive. Require the preceding trading session’s exact finalized daily bar for B014.
+* Rebuild the plan when a permission, contract, calendar or directory changes. An unavailable grant source blocks processing. Honor account-wide Retry-After on throttling. Transient failures delay the affected route and can open the provider circuit. Stop on scope or credential failure and withhold unverified evidence. Never repair a missing selector by symbol search or by using domestic market hours. Retain original knowledge on replay. Source rights for release, retention, history, backups and training remain separate.

@@ -141,8 +141,11 @@ public final class IntelligenceExchange {
         var release = rights.evaluate(Entitlement.Request.withoutRetention(scope));
         var use = rights.evaluate(Entitlement.Request.withoutRetention(scope.forOperation(Operation.DERIVE)));
         if (!release.allowed() || !use.allowed()) return Optional.empty();
+        var limit = intelligence.releaseUntil(dataset.id(), recipient.id(), clock.instant());
+        if (limit.isEmpty()) return Optional.empty();
         return java.util.stream.Stream.concat(release.evidence().stream(), use.evidence().stream())
-                .map(Entitlement.Grant::expiresAt).min(Instant::compareTo);
+                .map(Entitlement.Grant::expiresAt).min(Instant::compareTo)
+                .map(end -> limit.get().isBefore(end) ? limit.get() : end);
     }
 
     private record Permission(Dataset dataset, String field) { }

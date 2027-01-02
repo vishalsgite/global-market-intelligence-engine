@@ -57,6 +57,16 @@ public final class MarketContextEngine {
     }
 
     /** Configured domain metadata remains available when a cell's evidence is missing or denied. */
+    /** Additional source limits accompany an otherwise authorized synthetic projection. */
+    public Optional<java.time.Instant> releaseUntil(com.zerored.gmie.source.SourceCatalog.DatasetId dataset,
+                                                   String recipient, java.time.Instant now) {
+        var key = new EventEvidence.Key(dataset, com.zerored.gmie.source.SourceCatalog.Category.MARKET);
+        if (evidence.get(key) instanceof EventEvidence.Journal journal && journal.sourceGuard().isPresent()) {
+            return journal.sourceGuard().get().releaseUntil(recipient, now);
+        }
+        return Optional.of(java.time.Instant.MAX);
+    }
+
     public ContextModel.Domain domain(String key) {
         var recipe = policy.recipes().stream().filter(candidate -> candidate.key().equals(key)).findFirst().orElseThrow();
         return switch (recipe.description()) {

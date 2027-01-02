@@ -1,5 +1,7 @@
 # Approved external source catalogue
 
+[GMIE-04B.1](../status/gmie-04b1.md) adds synthetic evidence for B001–B004 and B014. See [product decisions, fields and all market mappings](04b1-upstox.md). Global master and intraday are disabled outside the new qualification factory. No real key or grant has been verified.
+
 [GMIE-04A research inventory](../status/gmie-04a.md) is maintained separately from the runtime allowlist. The [authority labels](04a-authorities.csv) include outside candidates for comparison. They cannot register a route.
 
 Phase 4.1B.1 + 4.1C.1 stages bounded Upstox REST and Indian RSS adapter code for offline verification. All eight real provider families remain disabled. [Current route and owner readiness checklist](adapter-readiness.md)

@@ -131,6 +131,20 @@ def check(data, citations):
     return [{**row, **providers[row["authority"]], **links[key]} for key, row in fields.items()]
 
 
+def check_global_review(tables, review):
+    """The implementation crosswalk supplements the historical inventory without changing its grants."""
+    ids = re.findall(r"^\| (M\d{3}) \|", review, re.MULTILINE)
+    require(sorted(ids) == sorted(row["id"] for row in tables["markets"]), "incomplete or duplicate global review")
+    routes = re.findall(r"^\| (B\d{3}) \|", review, re.MULTILINE)
+    expected = {"B001", "B002", "B003", "B004", "B014"}
+    require(sorted(routes) == sorted(expected), "global implementation scope")
+    for row in tables["routes"]:
+        if row["id"] in expected:
+            require(row["authority"] == "Upstox", "global route authority")
+            if row["basis"] == "DIRECT":
+                require(row["source"] in review, f"missing product citation {row['id']}")
+
+
 def negative_checks(data, citations):
     probes = [("routes", "id", "B002"), ("routes", "authority", "missing"),
               ("routes", "alternative", "C999"), ("company", "source", ""),
@@ -157,6 +171,7 @@ if __name__ == "__main__":
     tables = {name: read(name) for name in SCHEMA}
     links = evidence_links()
     joined = check(tables, links)
+    check_global_review(tables, (DOC / "04b1-upstox.md").read_text(encoding="utf-8"))
     rejected = negative_checks(tables, links)
     if args.export:
         sys.stdout.reconfigure(encoding="utf-8", newline="")

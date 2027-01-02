@@ -2,6 +2,7 @@
 
 ## 0.1.0-SNAPSHOT
 
+- [GMIE-04B.1](docs/status/gmie-04b1.md) adds a dated global master, source permissions, calendar and expiry checks, full quote validation, historical and intraday close evidence, and compatible price or yield changes. Verifies a synthetic Service 3 projection. Real routes remain disabled.
 - [GMIE-04A](docs/status/gmie-04a.md) maps financial field requirements, primary sources, owner costs, rights and reaction controls. Adds offline catalogue checks and prevents inconsistent news page counts from crediting a cohort. No new provider, subscription or activation.
 
 - [GMIE-03D](docs/status/gmie-03d.md) bounds repeated reader work, shares post-commit confirmation across fetched tick prefixes and filters pending keys by subscription in V19. Adds deadline, mixed workload and independent process capacity checks. Recovery restrictions continue. The proposed production rates remain unqualified.

@@ -25,7 +25,7 @@ public final class GlobalMarketOfflineMapper {
     private static final Currency USD = Currency.getInstance("USD");
     private static final Currency INR = Currency.getInstance("INR");
 
-    public enum Basis { CASH_INDEX, FUTURES_CONTRACT, SPOT_FX, CONTINUOUS_INDICATOR, UNQUALIFIED }
+    public enum Basis { CASH_INDEX, FUTURES_CONTRACT, SPOT_FX, CONTINUOUS_INDICATOR, YIELD_PERCENT, UNQUALIFIED }
     public enum Use { CURRENT, OVERNIGHT, VERIFIED_CLOSE }
     public enum Category { QUOTE, COMPLETED_CANDLE_CLOSE, OFFICIAL_CLOSE, UNSUPPORTED }
     public enum Disposition {
@@ -51,6 +51,7 @@ public final class GlobalMarketOfflineMapper {
 
         private static boolean unitMatches(Basis basis, Observation.Unit unit, Optional<Currency> currency) {
             return switch (basis) {
+                case YIELD_PERCENT -> unit == Observation.Unit.PERCENT && currency.isPresent();
                 case CASH_INDEX -> unit == Observation.Unit.INDEX_POINTS && currency.isEmpty();
                 case SPOT_FX -> unit == Observation.Unit.INR_PER_USD && currency.filter(INR::equals).isPresent();
                 case FUTURES_CONTRACT -> unit == Observation.Unit.INDEX_POINTS && currency.isPresent()

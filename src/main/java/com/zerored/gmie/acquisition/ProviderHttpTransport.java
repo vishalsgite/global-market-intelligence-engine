@@ -44,7 +44,10 @@ final class ProviderHttpTransport implements AutoCloseable {
             throws IOException, InterruptedException {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
         var request = HttpRequest.newBuilder(plan.uri()).timeout(timeout).GET()
-                .header("Accept", plan.product().rss() ? "application/rss+xml, application/xml, text/xml" : "application/json");
+                .header("Accept", switch (plan.product()) {
+                    case UPSTOX_GLOBAL_MASTER -> "application/gzip, application/octet-stream";
+                    default -> plan.product().rss() ? "application/rss+xml, application/xml, text/xml" : "application/json";
+                });
         bearer.ifPresent(token -> request.header("Authorization", "Bearer " + token));
         var pending = dispatch(request.build(), maxBytes);
         try {

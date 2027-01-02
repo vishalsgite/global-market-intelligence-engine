@@ -22,8 +22,12 @@ import java.util.Optional;
 /** Closed set of read-only product routes. Document and article links are data, never request targets. */
 public final class ProviderRequest {
     public enum Product {
+        UPSTOX_GLOBAL_MASTER(Family.UPSTOX, "https://assets.upstox.com/market-quote/instruments/exchange/global.json.gz",
+                Capability.SNAPSHOT, Category.MARKET),
         UPSTOX_GLOBAL_QUOTE(Family.UPSTOX, "https://api.upstox.com/v3/market-quote/quotes", Capability.SNAPSHOT, Category.MARKET),
         UPSTOX_GLOBAL_HISTORY(Family.UPSTOX, "https://api.upstox.com/v3/historical-candle", Capability.HISTORY, Category.MARKET),
+        UPSTOX_GLOBAL_INTRADAY(Family.UPSTOX, "https://api.upstox.com/v3/historical-candle/intraday",
+                Capability.HISTORY, Category.MARKET),
         UPSTOX_INSTRUMENT_NEWS(Family.UPSTOX, "https://api.upstox.com/v2/news", Capability.SNAPSHOT, Category.PUBLICATION),
         RBI_PRESS_FEED(Family.RBI, "https://www.rbi.org.in/Scripts/pressreleases_rss.xml", Capability.PUBLICATION, Category.PUBLICATION),
         PIB_PRESS_FEED(Family.PIB, "https://pib.gov.in/RssMain.aspx?ModId=6&Lang=1&Regid=1", Capability.PUBLICATION, Category.PUBLICATION),
@@ -45,19 +49,21 @@ public final class ProviderRequest {
         public Route route() { return rss() ? Route.OFFICIAL_PUBLICATION : Route.REST; }
         boolean rss() { return capability == Capability.PUBLICATION; }
         boolean historical() { return capability == Capability.HISTORY; }
-        boolean requiresToken() { return provider == Family.UPSTOX; }
+        boolean requiresToken() { return provider == Family.UPSTOX && this != UPSTOX_GLOBAL_MASTER; }
 
         public String schema() {
             return switch (this) {
+                case UPSTOX_GLOBAL_MASTER -> "upstox-global-master";
                 case UPSTOX_GLOBAL_QUOTE -> "upstox-full-quote-v3";
                 case UPSTOX_GLOBAL_HISTORY -> "upstox-history-v3";
+                case UPSTOX_GLOBAL_INTRADAY -> "upstox-intraday-v3";
                 case UPSTOX_INSTRUMENT_NEWS -> "upstox-instrument-news-v2";
                 default -> "rss-2-publication-metadata";
             };
         }
     }
 
-    public enum Unit { DAYS, WEEKS, MONTHS }
+    public enum Unit { DAYS, WEEKS, MONTHS, MINUTES }
 
     private final Product product;
     private final URI uri;
@@ -103,6 +109,11 @@ public final class ProviderRequest {
         this.historyUnit = historyUnit;
     }
 
+    public static ProviderRequest master() {
+        return new ProviderRequest(Product.UPSTOX_GLOBAL_MASTER, "", List.of(), 0, 0,
+                Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty());
+    }
+
     public static ProviderRequest quotes(List<String> keys) {
         keys = List.copyOf(keys);
         if (keys.isEmpty() || keys.size() > 32 || keys.stream().distinct().count() != keys.size()) {
@@ -118,13 +129,23 @@ public final class ProviderRequest {
         Objects.requireNonNull(unit);
         Objects.requireNonNull(from);
         Objects.requireNonNull(through);
-        if (from.isAfter(through) || from.getYear() < 1900 || through.getYear() > 2200
+        if (unit == Unit.MINUTES || from.isAfter(through) || from.getYear() < 1900 || through.getYear() > 2200
                 || ChronoUnit.DAYS.between(from, through) > 365) {
             throw new IllegalArgumentException("Invalid bounded history dates");
         }
         return new ProviderRequest(Product.UPSTOX_GLOBAL_HISTORY, "/" + encode(key) + "/"
                 + unit.name().toLowerCase(java.util.Locale.ROOT) + "/1/" + through + "/" + from,
                 List.of(key), 0, 0, Optional.of(from), Optional.of(through), Optional.empty(), Optional.of(unit));
+    }
+
+    /** One minute on the dedicated current-day route. The expected source date is a response guard only. */
+    public static ProviderRequest intraday(String key, LocalDate sessionDate) {
+        checkGlobalKey(key);
+        if (sessionDate.getYear() < 1900 || sessionDate.getYear() > 2200) {
+            throw new IllegalArgumentException("Invalid intraday date");
+        }
+        return new ProviderRequest(Product.UPSTOX_GLOBAL_INTRADAY, "/" + encode(key) + "/minutes/1",
+                List.of(key), 0, 0, Optional.of(sessionDate), Optional.of(sessionDate), Optional.empty(), Optional.of(Unit.MINUTES));
     }
 
     public static Optional<ProviderRequest> constituentNews(ConstituentPlanner planner, Cut cut,

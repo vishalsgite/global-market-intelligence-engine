@@ -149,7 +149,7 @@ public final class FixtureJournal {
         }
         var entries = new ArrayList<Entry>();
         var result = database.write(connection -> {
-            if (!permit(policy, Operation.AUTO_ACQUIRE, Destination.IN_MEMORY).allowed()
+            if (!mayStore(policy) || !permit(policy, Operation.AUTO_ACQUIRE, Destination.IN_MEMORY).allowed()
                     || !retentionActive(connection, policy)) {
                 return new BatchResult(Progress.UNAUTHORIZED, List.of());
             }
@@ -172,7 +172,7 @@ public final class FixtureJournal {
             }
 
             if (dispositions.stream().anyMatch(disposition -> !disposition.resolved())) {
-                if (!retentionActive(connection, policy) || !permit(policy, Operation.AUTO_ACQUIRE, Destination.IN_MEMORY).allowed()) {
+                if (!mayStore(policy) || !retentionActive(connection, policy) || !permit(policy, Operation.AUTO_ACQUIRE, Destination.IN_MEMORY).allowed()) {
                     connection.rollback(retryBoundary);
                     entries.clear();
                     return new BatchResult(Progress.UNAUTHORIZED, List.of());
@@ -184,7 +184,7 @@ public final class FixtureJournal {
             fault.at(Boundary.BEFORE_CHECKPOINT);
             var retention = retention(policy);
             var now = FixtureRetention.storageNow(connection);
-            if (!retention.allowed() || !retention.deadline(now, database.settings().retention()).isAfter(now)
+            if (!mayStore(policy) || !retention.allowed() || !retention.deadline(now, database.settings().retention()).isAfter(now)
                     || entries.stream().anyMatch(entry -> entry.expires().isAfter(retention.deadline(now, database.settings().retention())))
                     || !permit(policy, Operation.AUTO_ACQUIRE, Destination.IN_MEMORY).allowed()
                     || !permit(policy, Operation.FINGERPRINT, Destination.IN_MEMORY).allowed()) {
@@ -208,7 +208,7 @@ public final class FixtureJournal {
             return denied(Outcome.INVALID);
         }
         var acquisition = permit(policy, Operation.AUTO_ACQUIRE, Destination.IN_MEMORY);
-        if (!acquisition.allowed()) {
+        if (!acquisition.allowed() || !mayStore(policy) || !JournalRequest.matchesSource(policy, observation)) {
             return denied(Outcome.UNAUTHORIZED);
         }
         var quality = EvidenceValidator.validate(observation, policy.dataset());
@@ -508,6 +508,11 @@ public final class FixtureJournal {
         }
         if (accepted != null && policy.dataset().definitionVersion().equals(MarketContext.NATIVE_SCHEMA)) {
             var chosen = role.orElse(accepted.stored().revision().observation().role());
+            var fact = accepted.stored().revision().observation();
+            if (!JournalRequest.matchesSource(policy, fact)
+                    || policy.guard().filter(g -> !g.mayProject(fact, chosen, query.cut().decisionAt())).isPresent()) {
+                return new Selection(QueryStatus.UNAUTHORIZED, null, null);
+            }
             var projection = Entitlement.Request.withoutRetention(MarketContext.scope(request.scope(), chosen));
             if (!policy.rights().evaluate(projection).allowed()) {
                 return new Selection(QueryStatus.UNAUTHORIZED, null, null);
@@ -776,7 +781,7 @@ public final class FixtureJournal {
     }
 
     private int witness(Policy policy, List<Long> ids) {
-        if (ids.isEmpty() || !retention(policy).allowed()) {
+        if (ids.isEmpty() || !mayStore(policy) || !retention(policy).allowed()) {
             return 0;
         }
         return database.write(connection -> {
@@ -792,7 +797,7 @@ public final class FixtureJournal {
                         var observed = row.getObject(1, java.time.OffsetDateTime.class).toInstant().plusNanos(1_000);
                         var local = clock.instant();
                         var at = epochNanos(local.isAfter(observed) ? local : observed);
-                        if (retentionActive(connection, policy)) {
+                        if (mayStore(policy) && retentionActive(connection, policy)) {
                             visible.setLong(1, id);
                             visible.setBigDecimal(2, at);
                             count += visible.executeUpdate();
@@ -800,7 +805,7 @@ public final class FixtureJournal {
                     }
                 }
             }
-            if (count > 0 && !retentionActive(connection, policy)) {
+            if (count > 0 && (!mayStore(policy) || !retentionActive(connection, policy))) {
                 throw new FixtureDatabase.StorageUnavailable("witness retention at commit", null);
             }
             return count;
@@ -961,7 +966,12 @@ public final class FixtureJournal {
         statement.setString(2, policy.dataset().id().name());
     }
 
+    private boolean mayStore(Policy policy) {
+        return policy.guard().map(guard -> guard.mayStore(clock.instant(), database.settings().retention())).orElse(true);
+    }
+
     boolean canRead(Policy policy) {
+        if (policy.guard().filter(guard -> !guard.mayRead(clock.instant())).isPresent()) return false;
         return permit(policy, Operation.NORMALIZED_RETENTION, Destination.FIXTURE_STORAGE).allowed()
                 && permit(policy, Operation.HISTORICAL_RETENTION, Destination.FIXTURE_STORAGE).allowed()
                 && permit(policy, Operation.RESEARCH, Destination.FIXTURE_STORAGE).allowed()
@@ -992,7 +1002,7 @@ public final class FixtureJournal {
     private void requireWriteRights(Connection connection, Policy policy, Instant expiry, boolean fingerprint) throws SQLException {
         var rights = retention(policy);
         var now = FixtureRetention.storageNow(connection);
-        if (!expiry.isAfter(now) || !rights.allowed() || rights.deadline(now, database.settings().retention()).isBefore(expiry)
+        if (!mayStore(policy) || !expiry.isAfter(now) || !rights.allowed() || rights.deadline(now, database.settings().retention()).isBefore(expiry)
                 || !permit(policy, Operation.AUTO_ACQUIRE, Destination.IN_MEMORY).allowed()
                 || fingerprint && !permit(policy, Operation.FINGERPRINT, Destination.IN_MEMORY).allowed()) {
             throw new FixtureDatabase.StorageUnavailable("authorization or retention at commit", null);

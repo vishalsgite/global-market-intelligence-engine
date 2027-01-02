@@ -24,12 +24,34 @@ import java.util.UUID;
 public final class JournalRequest {
     private JournalRequest() { }
 
+    /** Optional stricter source grant, in addition to the existing journal entitlements. */
+    public interface SourceGuard {
+        boolean mayStore(Instant now, java.time.Duration retention);
+        boolean mayRead(Instant now);
+        boolean mayProject(Observation observation, Observation.Role role, Instant decision);
+        boolean matchesProof(Observation observation);
+        Optional<Instant> releaseUntil(String recipient, Instant now);
+    }
+
+    // A guarded qualification cannot be replayed through a legacy unguarded policy.
+    static boolean matchesSource(Policy policy, Observation observation) {
+        var proof = observation.temporal().clocks().get(TemporalEvidence.Field.QUALIFICATION);
+        if (policy.guard().isPresent()) return policy.guard().get().matchesProof(observation);
+        return proof == null || !proof.evidenceReference().startsWith("source-grant-v1:");
+    }
+
     public record Policy(Dataset dataset, Category category, Entitlement rights,
-            Map<Observation.Role, Eligibility.RolePolicy> temporalPolicies) {
+            Map<Observation.Role, Eligibility.RolePolicy> temporalPolicies, Optional<SourceGuard> guard) {
+        public Policy(Dataset dataset, Category category, Entitlement rights,
+                      Map<Observation.Role, Eligibility.RolePolicy> temporalPolicies) {
+            this(dataset, category, rights, temporalPolicies, Optional.empty());
+        }
+
         public Policy {
             Objects.requireNonNull(dataset);
             Objects.requireNonNull(category);
             Objects.requireNonNull(rights);
+            Objects.requireNonNull(guard);
             temporalPolicies = Map.copyOf(temporalPolicies);
             if (!dataset.id().provider().synthetic() || dataset.route() != Route.IN_MEMORY
                     || com.zerored.gmie.source.SourceCatalog.eventMemoryDataset(dataset.id())

@@ -88,5 +88,9 @@ public final class OperationalIntelligence {
                 elapsed.isNegative() ? Duration.ZERO : elapsed, eventView, contextView, surprises, newsView);
     }
 
+    public Optional<Instant> releaseUntil(SourceCatalog.DatasetId dataset, String recipient, Instant now) {
+        return history.releaseUntil(dataset, recipient, now);
+    }
+
     public HistoricalReconstruction.Manifest reconstruct(HistoricalReconstruction.Request request) { return history.reconstruct(request); }
 }

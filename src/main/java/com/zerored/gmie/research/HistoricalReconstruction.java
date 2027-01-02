@@ -186,6 +186,10 @@ public final class HistoricalReconstruction {
     private final MarketContextEngine context;
     private final Optional<ConsumerExchange> consumer;
 
+    public Optional<Instant> releaseUntil(DatasetId dataset, String recipient, Instant now) {
+        return context.releaseUntil(dataset, recipient, now);
+    }
+
     public HistoricalReconstruction(GmieProperties settings, Policy policy, EventEngine events, MarketContextEngine context,
             Optional<ConsumerExchange> consumer) {
         this.settings = Objects.requireNonNull(settings);

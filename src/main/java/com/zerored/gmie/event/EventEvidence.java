@@ -421,6 +421,8 @@ public abstract sealed class EventEvidence permits EventEvidence.Memory, EventEv
             this.policy = policy;
         }
 
+        public Optional<JournalRequest.SourceGuard> sourceGuard() { return policy.guard(); }
+
         /** Only for pure reads. The fixture journal can replay the work if the snapshot changes. */
         public <T> T snapshot(java.util.function.Supplier<T> work) {
             return journal.withReadSnapshot(work);

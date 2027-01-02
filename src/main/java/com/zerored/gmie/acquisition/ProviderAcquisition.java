@@ -97,11 +97,17 @@ public final class ProviderAcquisition implements AutoCloseable {
         }
     }
 
-    public record Plan(DatasetId dataset, ProviderRequest request, Entitlement.Environment environment) {
+    public record Plan(DatasetId dataset, ProviderRequest request, Entitlement.Environment environment,
+                       Optional<GlobalMarketRoute> market) {
+        public Plan(DatasetId dataset, ProviderRequest request, Entitlement.Environment environment) {
+            this(dataset, request, environment, Optional.empty());
+        }
+
         public Plan {
             Objects.requireNonNull(dataset);
             Objects.requireNonNull(request);
             Objects.requireNonNull(environment);
+            Objects.requireNonNull(market);
         }
     }
 
@@ -195,6 +201,7 @@ public final class ProviderAcquisition implements AutoCloseable {
         }
     }
 
+    private final Map<Product, ProviderQualification> qualifications;
     private final Settings settings;
     private final SourceCatalog catalog;
     private final Entitlement rights;
@@ -245,6 +252,46 @@ public final class ProviderAcquisition implements AutoCloseable {
 
     private ProviderAcquisition(Settings settings, SourceCatalog catalog, Entitlement rights, Clock clock,
             Optional<Transport> fixture, Delay delay, Decoder decoder, Optional<io.micrometer.core.instrument.MeterRegistry> meters) {
+        this(settings, catalog, rights, clock, fixture, delay, decoder, meters, Map.of());
+    }
+
+    /** A single bounded runtime owns the account budget across all configured market routes. */
+    public static ProviderAcquisition qualifiedFixtures(Settings settings, SourceCatalog catalog, Entitlement rights,
+            Clock clock, Transport transport, Map<Product, ProviderQualification> qualifications) {
+        if (qualifications.isEmpty() || !settings.routes().keySet().equals(qualifications.keySet())) {
+            throw new IllegalArgumentException("Each configured product requires independent authority");
+        }
+        var directory = qualifications.get(Product.UPSTOX_GLOBAL_MASTER);
+        if (directory == null) throw new IllegalArgumentException("Missing independent directory authority");
+        var account = directory.scope().account();
+        qualifications.forEach((product, permission) -> {
+            var route = settings.routes().get(product);
+            var scope = permission.scope();
+            if (product != scope.product() || !scope.account().equals(account)
+                    || !scope.instruments().equals(route.instruments())
+                    || !directory.scope().instruments().containsAll(scope.instruments())
+                    || !scope.dataset().id().name().equals(route.dataset())
+                    || product.category != SourceCatalog.Category.MARKET || product.provider() != Family.UPSTOX) {
+                throw new IllegalArgumentException("Mismatched account or product permission");
+            }
+            // Polling can advance only on complete coverage in one bounded response.
+            if (product == Product.UPSTOX_GLOBAL_QUOTE) {
+                ProviderRequest.quotes(List.copyOf(scope.instruments()));
+                if (route.maxItems() < scope.instruments().size()) {
+                    throw new IllegalArgumentException("Quote scope exceeds response capacity");
+                }
+            }
+        });
+        return new ProviderAcquisition(settings, catalog, rights, clock, Optional.of(transport), Thread::sleep,
+                ProviderPayloads::decode, Optional.empty(), qualifications);
+    }
+
+    ProviderQualification qualification(Product product) { return qualifications.get(product); }
+
+    private ProviderAcquisition(Settings settings, SourceCatalog catalog, Entitlement rights, Clock clock,
+            Optional<Transport> fixture, Delay delay, Decoder decoder, Optional<io.micrometer.core.instrument.MeterRegistry> meters,
+            Map<Product, ProviderQualification> qualifications) {
+        this.qualifications = Map.copyOf(qualifications);
         this.meters = meters;
         this.settings = Objects.requireNonNull(settings);
         this.catalog = Objects.requireNonNull(catalog);
@@ -254,7 +301,16 @@ public final class ProviderAcquisition implements AutoCloseable {
         this.delay = Objects.requireNonNull(delay);
         this.decoder = Objects.requireNonNull(decoder);
         this.http = fixture.isEmpty() ? Optional.of(new ProviderHttpTransport(settings.connectionTimeout())) : Optional.empty();
-        settings.providers().forEach((key, policy) -> providers.put(key, new Lane(policy.budgets())));
+        settings.providers().forEach((key, policy) -> {
+            var budgets = new java.util.ArrayList<>(policy.budgets());
+            if (key == Family.UPSTOX && !this.qualifications.isEmpty()) {
+                // Apply the standard ceilings conservatively across the entire account, including retries.
+                budgets.add(new Budget(50, Duration.ofSeconds(1)));
+                budgets.add(new Budget(500, Duration.ofMinutes(1)));
+                budgets.add(new Budget(2000, Duration.ofMinutes(30)));
+            }
+            providers.put(key, new Lane(List.copyOf(budgets)));
+        });
         settings.routes().forEach((key, policy) -> routes.put(key, new Lane(policy.budgets())));
         scheduler.setRemoveOnCancelPolicy(true);
     }
@@ -266,7 +322,7 @@ public final class ProviderAcquisition implements AutoCloseable {
     Instant fixtureTime() { return clock.instant(); }
 
     boolean fixtureQuoteAllowed(Plan plan) {
-        return fixture.isPresent() && plan.dataset().provider().synthetic()
+        return qualifications.isEmpty() && plan.market().isEmpty() && fixture.isPresent() && plan.dataset().provider().synthetic()
                 && plan.environment() == Entitlement.Environment.SYNTHETIC && plan.request().product() == Product.UPSTOX_GLOBAL_QUOTE;
     }
 
@@ -344,6 +400,19 @@ public final class ProviderAcquisition implements AutoCloseable {
                 || product.category == SourceCatalog.Category.MARKET && !route.instruments().containsAll(plan.request().keys())) {
             return Optional.of(State.WRONG_SCOPE);
         }
+        var qualification = qualifications.get(product);
+        if (qualification == null && (product == Product.UPSTOX_GLOBAL_MASTER || product == Product.UPSTOX_GLOBAL_INTRADAY)
+                || qualification != null && (!dataset.equals(qualification.scope().dataset())
+                || !qualification.dispatch(plan, clock.instant()))
+                || product == Product.UPSTOX_GLOBAL_MASTER && !permits(dataset, environment, "MASTER", Operation.FINGERPRINT)) {
+            return Optional.of(State.UNAUTHORIZED);
+        }
+        if (qualification != null && product != Product.UPSTOX_GLOBAL_MASTER) {
+            if (plan.market().isEmpty() || !plan.market().orElseThrow().approved(qualification,
+                    qualifications.get(Product.UPSTOX_GLOBAL_MASTER), plan.request(), route, clock.instant())) {
+                return Optional.of(State.UNQUALIFIED);
+            }
+        } else if (plan.market().isPresent()) return Optional.of(State.WRONG_SCOPE);
         if (!permits(dataset, environment, product.category.name(), Operation.AUTO_ACQUIRE)
                 || !permits(dataset, environment, "wire-non-display", Operation.DERIVE)
                 || !plan.request().permitsAcquisitionAt(clock.instant())) return Optional.of(State.UNAUTHORIZED);
@@ -396,6 +465,10 @@ public final class ProviderAcquisition implements AutoCloseable {
                         var dataset = catalog.resolve(plan.dataset(), product.capability, true).dataset().orElseThrow();
                         var textPermissions = textPermissions(plan, dataset);
                         var decoded = decoder.decode(request, response, policy.maxItems(), receipt, textPermissions);
+                        var permission = qualifications.get(product);
+                        if (permission != null && !decoded.items().stream().allMatch(permission::accepts)) {
+                            return finish(product, poll, State.UNAUTHORIZED, attempts);
+                        }
                         var acceptance = recheck(plan, policy, poll);
                         if (acceptance.isPresent()) return finish(product, poll, acceptance.orElseThrow(), attempts);
                         if (!textPermissions.equals(textPermissions(plan, dataset))) return finish(product, poll, State.UNAUTHORIZED, attempts);
@@ -534,7 +607,8 @@ public final class ProviderAcquisition implements AutoCloseable {
                     Result outcome;
                     try {
                         handoff = next.get().filter(plan -> plan.dataset().equals(registration.dataset())
-                                && plan.request().product() == product && plan.environment() == registration.environment())
+                                && plan.request().product() == product && plan.environment() == registration.environment()
+                                && plan.market().equals(registration.market()))
                                 .map(plan -> new Handoff(plan, fetch(plan, Optional.of(bearer), scope), scope));
                         outcome = handoff.map(Handoff::accepted).orElseGet(() -> finish(product, scope, State.WRONG_SCOPE, 0));
                     } catch (RuntimeException failure) {

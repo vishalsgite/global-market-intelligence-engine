@@ -31,16 +31,34 @@ public final class ProviderPayloads {
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS, DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
             .build();
+    // Other documented V3 fields (depth, auction, etc.) confer no evidence and are never projected.
+    private static final Set<String> QUOTE_FIELDS = Set.of("instrument_token", "symbol", "last_price",
+            "last_trade_time", "timestamp", "prev_close_price", "volume", "oi", "ohlc", "depth",
+            "average_price", "net_change", "total_buy_quantity", "total_sell_quantity", "lower_circuit_limit",
+            "upper_circuit_limit", "oi_day_high", "oi_day_low", "year_high", "year_low", "previous_oi",
+            "indicative_equilibrium_price", "reference_price", "indicative_equilibrium_quantity",
+            "indicative_imbalance_quantity_total", "indicative_imbalance_quantity_market", "cas_eligible");
+    private static final Set<String> OHLC_FIELDS = Set.of("open", "high", "low", "close", "volume", "ts");
 
     private ProviderPayloads() { }
 
-    public sealed interface Item permits Quote, Candle, News, Publication {
+    public sealed interface Item permits GlobalMaster, Quote, Candle, News, Publication {
         Optional<Instant> sourceTime();
         Instant received();
     }
 
+    /** An in-session quote component. Its close is neither a settled candle nor a previous-session close. */
+    public record Ohlc(BigDecimal open, BigDecimal high, BigDecimal low, BigDecimal close,
+            Optional<BigDecimal> volume, Optional<Instant> start) { }
+
     public record Quote(String instrument, BigDecimal value, Optional<Instant> lastTrade, Optional<Instant> generated,
-            Optional<BigDecimal> previousClose, Instant received) implements Item {
+            Optional<BigDecimal> previousClose, Instant received, Optional<String> symbol, Optional<BigDecimal> volume,
+            Optional<BigDecimal> openInterest, Optional<Ohlc> ohlc) implements Item {
+        public Quote(String instrument, BigDecimal value, Optional<Instant> lastTrade, Optional<Instant> generated,
+                Optional<BigDecimal> previousClose, Instant received) {
+            this(instrument, value, lastTrade, generated, previousClose, received,
+                    Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty());
+        }
         @Override public Optional<Instant> sourceTime() { return lastTrade; }
     }
 
@@ -97,13 +115,26 @@ public final class ProviderPayloads {
                 if (!Set.of("application/rss+xml", "application/xml", "text/xml").contains(media)) throw new InvalidPayload();
                 return feed(request, response.body(), maximum, received);
             }
+            if (request.product() == ProviderRequest.Product.UPSTOX_GLOBAL_MASTER) {
+                if (!Set.of("application/gzip", "application/x-gzip", "application/octet-stream").contains(media)) {
+                    throw new InvalidPayload();
+                }
+                var master = GlobalMaster.decode(response.body(), 1_048_576, maximum, received);
+                return batch(List.of(master), false, received);
+            }
             if (!media.equals("application/json")) throw new InvalidPayload();
             var envelope = object(JSON.readTree(response.body()));
             if (!text(envelope.path("status"), 16).equals("success")) throw new InvalidPayload();
             var data = object(envelope.path("data"));
+            if (request.product().category == com.zerored.gmie.source.SourceCatalog.Category.MARKET && envelope.size() != 2) {
+                throw new InvalidPayload();
+            }
             return switch (request.product()) {
                 case UPSTOX_GLOBAL_QUOTE -> quotes(request, data, maximum, received);
-                case UPSTOX_GLOBAL_HISTORY -> history(request, array(data.path("candles"), maximum), received);
+                case UPSTOX_GLOBAL_HISTORY, UPSTOX_GLOBAL_INTRADAY -> {
+                    if (data.size() != 1) throw new InvalidPayload();
+                    yield history(request, array(data.path("candles"), maximum), received);
+                }
                 case UPSTOX_INSTRUMENT_NEWS -> news(request, envelope, data, maximum, received, textPermissions);
                 default -> throw new InvalidPayload();
             };
@@ -118,22 +149,47 @@ public final class ProviderPayloads {
         var output = new ArrayList<Item>();
         var seen = new HashSet<String>();
         boolean partial = false;
-        for (var row : data) {
+        for (var entry : data.properties()) {
+            var row = object(entry.getValue());
             String instrument = text(row.path("instrument_token"), 100);
-            if (!request.keys().contains(instrument) || !seen.add(instrument)) throw new InvalidPayload();
+            if (!request.keys().contains(instrument) || !seen.add(instrument)
+                    || !QUOTE_FIELDS.containsAll(row.propertyNames())) throw new InvalidPayload();
+            // Reject explicit contradictory global keys. Opaque display labels never supply identity.
+            if ((entry.getKey().startsWith("GLOBAL_INDEX:") || entry.getKey().startsWith("GLOBAL_INDICATOR:"))
+                    && !entry.getKey().equals(instrument.replace('|', ':'))) {
+                throw new InvalidPayload();
+            }
             try {
                 var lastTrade = optionalText(row.path("last_trade_time"), 24).map(ProviderPayloads::millis);
-                var generated = optionalText(row.path("timestamp"), 42).map(OffsetDateTime::parse).map(OffsetDateTime::toInstant);
+                var generated = optionalText(row.path("timestamp"), 42).map(ProviderPayloads::timestamp).map(OffsetDateTime::toInstant);
                 if (lastTrade.filter(value -> value.isAfter(generated.orElse(receipt))).isPresent()
                         || generated.filter(value -> value.isAfter(receipt)).isPresent()) throw new InvalidPayload();
-                var previous = optionalNumber(row.path("prev_close_price"));
-                output.add(new Quote(instrument, number(row.path("last_price")), lastTrade, generated, previous, receipt));
-                partial |= lastTrade.isEmpty();
+                var previous = row.path("prev_close_price");
+                output.add(new Quote(instrument, price(row.path("last_price")), lastTrade, generated,
+                        previous.isMissingNode() || previous.isNull() ? Optional.empty() : Optional.of(price(previous)),
+                        receipt, optionalText(row.path("symbol"), 100), count(row.path("volume")), count(row.path("oi")),
+                        ohlc(row.path("ohlc"), generated.orElse(receipt))));
+                partial |= lastTrade.isEmpty() || generated.isEmpty();
             } catch (RuntimeException invalid) {
                 partial = true;
             }
         }
         return batch(output, partial || !data.isEmpty() && seen.size() != request.keys().size(), receipt);
+    }
+
+    private static Optional<Ohlc> ohlc(JsonNode row, Instant latest) {
+        if (row.isMissingNode() || row.isNull()) return Optional.empty();
+        if (!OHLC_FIELDS.containsAll(object(row).propertyNames())) throw new InvalidPayload();
+        var open = price(row.path("open"));
+        var high = price(row.path("high"));
+        var low = price(row.path("low"));
+        var close = price(row.path("close"));
+        validateRange(open, high, low, close);
+        var ts = row.path("ts");
+        Optional<Instant> start = ts.isMissingNode() || ts.isNull() ? Optional.empty()
+                : Optional.of(millis(Long.toString(integer(ts))));
+        if (start.filter(time -> time.isAfter(latest)).isPresent()) throw new InvalidPayload();
+        return Optional.of(new Ohlc(open, high, low, close, count(row.path("volume")), start));
     }
 
     private static Decoded history(ProviderRequest request, JsonNode rows, Instant receipt) {
@@ -142,21 +198,43 @@ public final class ProviderPayloads {
         boolean partial = false;
         for (var row : rows) {
             if (!row.isArray() || row.size() != 7) throw new InvalidPayload();
-            var start = OffsetDateTime.parse(text(row.get(0), 42));
+            var start = timestamp(text(row.get(0), 42));
             if (!seen.add(start.toInstant())) throw new InvalidPayload();
+            boolean minute = request.product() == ProviderRequest.Product.UPSTOX_GLOBAL_INTRADAY;
             if (start.toLocalDate().isBefore(request.from().orElseThrow()) || start.toLocalDate().isAfter(request.through().orElseThrow())
-                    || start.toInstant().isAfter(receipt)) {
+                    || start.toInstant().isAfter(receipt)
+                    || minute && (start.getSecond() != 0 || start.getNano() != 0 || start.plusMinutes(1).toInstant().isAfter(receipt)
+                        || !start.toLocalDate().equals(receipt.atOffset(start.getOffset()).toLocalDate()))) {
                 partial = true;
                 continue;
             }
-            var open = number(row.get(1));
-            var high = number(row.get(2));
-            var low = number(row.get(3));
-            var close = number(row.get(4));
-            if (high.compareTo(open.max(close)) < 0 || low.compareTo(open.min(close)) > 0) throw new InvalidPayload();
+            var open = price(row.get(1));
+            var high = price(row.get(2));
+            var low = price(row.get(3));
+            var close = price(row.get(4));
+            validateRange(open, high, low, close);
             output.add(new Candle(request.keys().getFirst(), start, open, high, low, close, count(row.get(5)), count(row.get(6)), receipt));
         }
         return batch(output, partial, receipt);
+    }
+
+    private static void validateRange(BigDecimal open, BigDecimal high, BigDecimal low, BigDecimal close) {
+        if (high.compareTo(open.max(close)) < 0 || low.compareTo(open.min(close)) > 0) throw new InvalidPayload();
+    }
+
+    private static OffsetDateTime timestamp(String value) {
+        if (value.endsWith("-00:00")) throw new InvalidPayload();
+        return OffsetDateTime.parse(value);
+    }
+
+    /** Exact intersection of the observation limit and the journal's NUMERIC(38,18). Never round a source price. */
+    private static BigDecimal price(JsonNode node) {
+        if (!node.isNumber()) throw new InvalidPayload();
+        var value = node.decimalValue();
+        if (value.precision() > 30 || Math.abs((long) value.scale()) > 18 || value.precision() - value.scale() > 20) {
+            throw new InvalidPayload();
+        }
+        return value;
     }
 
     private static Decoded news(ProviderRequest request, JsonNode envelope, JsonNode data, int maximum, Instant receipt,

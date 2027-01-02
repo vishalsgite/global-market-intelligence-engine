@@ -145,6 +145,9 @@ public final class OperationalIngestion implements AutoCloseable {
             var product = entry.getKey();
             var lane = entry.getValue();
             return product != Product.UPSTOX_GLOBAL_QUOTE && product != Product.UPSTOX_GLOBAL_HISTORY
+                    && product != Product.UPSTOX_GLOBAL_INTRADAY
+                    || lane.mapping().route().filter(bound -> !bound.matches(runtime.qualification(product), lane.retention())).isPresent()
+                    || (runtime.qualification(product) != null) != lane.mapping().route().isPresent()
                     || product.historical() && lane.bootstrap().isPresent();
         })) throw new IllegalArgumentException("Ingestion is available only with authorized fixture infrastructure");
         for (var product : Product.values()) dispatch.put(product, new ReentrantLock());
@@ -333,6 +336,11 @@ public final class OperationalIngestion implements AutoCloseable {
         }
         var product = plan.request().product();
         var marketLane = market.get(product);
+        if (marketLane != null && (!marketLane.mapping().route().equals(plan.market())
+                || plan.market().filter(bound -> !bound.matchesResponse(plan.request(), response.items())).isPresent())) {
+            return report(plan, response.diagnostics(), rejectedItems(accepted, State.MISSING_AUTHORITY),
+                    Progress.UNRESOLVED, Optional.empty(), Optional.empty(), delay);
+        }
         var candidates = new ArrayList<Candidate>();
         var items = new ArrayList<Item>();
         Optional<Instant> newsQualified = Optional.empty();

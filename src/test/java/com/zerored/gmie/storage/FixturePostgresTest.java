@@ -6,6 +6,10 @@ import static com.zerored.gmie.storage.JournalRequest.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 import com.zerored.gmie.acquisition.FixtureQuoteNormalization;
+import com.zerored.gmie.acquisition.GlobalMarketRoute;
+import com.zerored.gmie.acquisition.GlobalMaster;
+import com.zerored.gmie.acquisition.ProviderQualification;
+import com.zerored.gmie.source.global.GlobalCalendar;
 import com.zerored.gmie.acquisition.IngestionMarket;
 import com.zerored.gmie.acquisition.OperationalIngestion;
 import com.zerored.gmie.acquisition.OperationalIntelligence;
@@ -1848,6 +1852,191 @@ class FixturePostgresTest {
         return new ReleaseSeries.Key(definition.coordinates(), measure.period().orElseThrow(), series);
     }
 
+    @Test
+    void globalMasterThroughJournalReopensCompatibleChangeAndChecksCurrentRights() throws Exception {
+        var wire = new OperationalWire("qualified");
+        var clock = wire.fixture.clock;
+        var start = wire.start;
+        var q = ProviderRequest.Product.UPSTOX_GLOBAL_QUOTE;
+        var h = ProviderRequest.Product.UPSTOX_GLOBAL_HISTORY;
+        var m = ProviderRequest.Product.UPSTOX_GLOBAL_MASTER;
+        var directory = new Dataset(new DatasetId(PROVIDER, "qualified-master"), Route.IN_MEMORY,
+                Set.of(Capability.SNAPSHOT), Set.of(Category.MARKET), Qualification.QUALIFIED, m.schema(), "invented-grant");
+        var prior = new Fixture("qualified-history-v2");
+        var bars = new Dataset(prior.dataset, Route.IN_MEMORY, Set.of(Capability.HISTORY), Set.of(Category.MARKET),
+                Qualification.QUALIFIED, GlobalMarketOfflineMapper.SCHEMA, "invented-grant");
+        var policy = new Policy(bars, Category.MARKET, prior.policy(clock, null, Category.MARKET).rights(),
+                wire.policy.temporalPolicies());
+        var datasets = Map.of(q, wire.policy.dataset(), m, directory, h, bars);
+        var rights = new EnumMap<ProviderRequest.Product, ProviderQualification>(ProviderRequest.Product.class);
+        var account = new ProviderQualification.Account("fixture-source", "fixture-account", "group", "in",
+                "feature-fixture", Entitlement.Environment.SYNTHETIC);
+        var revoked = new java.util.concurrent.atomic.AtomicBoolean();
+        var window = new Window(start.minus(Duration.ofDays(3)), start.plusSeconds(3600));
+        var selected = Set.of(wire.key);
+        datasets.forEach((product, data) -> {
+            var scope = new ProviderQualification.Scope(account, data, product, selected,
+                    product == m ? Optional.empty() : Optional.of("analytics"), "permission-v1");
+            var grant = new ProviderQualification.Grant(scope, window, start.minusSeconds(30),
+                    java.util.EnumSet.allOf(ProviderQualification.Field.class),
+                    java.util.EnumSet.allOf(ProviderQualification.Use.class), RETENTION, false);
+            rights.put(product, new ProviderQualification(grant, () -> revoked.get() ? Optional.empty() : Optional.of(grant),
+                    () -> Optional.of(new ProviderQualification.Credential(account.account(), "analytics", window, false))));
+        });
+        var from = start.truncatedTo(java.time.temporal.ChronoUnit.DAYS).minusSeconds(86400);
+        var end = from.plusSeconds(3600);
+        var previous = new GlobalSession("previous", wire.instrument.venue(), wire.instrument.calendarVersion(), ZoneOffset.UTC,
+                LocalDate.ofInstant(from, ZoneOffset.UTC), GlobalSession.Segment.REGULAR, Optional.of(new Window(from, end)));
+        var body = """
+                [{"weekly":false,"segment":"GLOBAL_INDEX","name":"Invented","exchange":"GLOBAL","country":"Example",
+                "latency":"20 Seconds","instrument_key":"%s","trading_symbol":"Test Benchmark",
+                "start_time":"6.30AM Monday","end_time":"2.45AM Saturday","week_days":"Mon-Fri","mtf_enabled":false}]
+                """.formatted(wire.key);
+        var compressed = new java.io.ByteArrayOutputStream();
+        try (var gzip = new java.util.zip.GZIPOutputStream(compressed)) {
+            gzip.write(body.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+        var revised = new java.util.concurrent.atomic.AtomicBoolean();
+        var runtime = operationalRuntime(clock, datasets, Map.of(m, selected, h, selected, q, selected),
+                (request, timeout, maximum) -> switch (request.product()) {
+                    case UPSTOX_GLOBAL_MASTER -> new ProviderAcquisition.WireResponse(200, "application/gzip",
+                            Optional.empty(), compressed.toByteArray());
+                    case UPSTOX_GLOBAL_QUOTE -> wireJson(wire.quote("101.250").replace("\"last_price\"",
+                            "\"symbol\":\"Test Benchmark\",\"last_price\""));
+                    case UPSTOX_GLOBAL_HISTORY -> wireJson("""
+                            {"status":"success","data":{"candles":[["%s",90,105,89,%d,null,null]]}}
+                            """.formatted(from.atOffset(ZoneOffset.UTC), revised.get() ? 101 : 100));
+                    default -> throw new AssertionError("Unexpected route");
+                }, rights);
+        var result = runtime.fetch(new ProviderAcquisition.Plan(directory.id(), ProviderRequest.master(), account.environment()));
+        assertEquals(1, result.items().size(), result.diagnostics().toString());
+        var master = (GlobalMaster) result.items().getFirst();
+        var head = master.dated(new GlobalMaster.Edition("file", Optional.empty(), master.digest(), start, from,
+                window.until(), clock.instant(), "publication-proof"), Optional.empty());
+        var definition = new GlobalMaster.Definition(wire.key, master.digest(), wire.instrument, "benchmark",
+                "unadjusted", Optional.empty(), from, window.until(), start, "independent-definition");
+        var calendar = new GlobalCalendar(wire.instrument.calendarVersion(), start, List.of(previous, wire.session), List.of());
+        var selectedPlan = List.of(new GlobalMarketRoute.Subscription(definition, calendar, Duration.ofSeconds(45),
+                Duration.ofSeconds(90), Duration.ofMinutes(5), false));
+        var bucket = new GlobalMarketRoute.Bucket(wire.key, ProviderRequest.Unit.DAYS, from.atOffset(ZoneOffset.UTC),
+                end, "prior-close", previous, end, new GlobalMarketOfflineMapper.Edition("first", Observation.Change.ORIGINAL,
+                Optional.empty()), Optional.empty());
+        var history = new GlobalMarketRoute(rights.get(m), rights.get(h), () -> head, selectedPlan, List.of(bucket));
+        var quote = new GlobalMarketRoute(rights.get(m), rights.get(q), () -> head, selectedPlan, List.of());
+        var hl = history.lane(policy, Optional.empty());
+        var ql = quote.lane(wire.policy, Optional.of(wire.bootstrap));
+        var interrupt = new java.util.concurrent.atomic.AtomicBoolean(true);
+        var journal = new FixtureJournal(session, clock, boundary -> {
+            if (boundary == FixtureJournal.Boundary.BEFORE_CHECKPOINT && interrupt.getAndSet(false)) revoked.set(true);
+        });
+        try (var ingestion = new OperationalIngestion(runtime, journal, Map.of(q, ql, h, hl))) {
+            var day = previous.sessionDate();
+            var bar = ingestion.acquire(history.plan(ProviderRequest.history(wire.key, ProviderRequest.Unit.DAYS, day, day)));
+            assertEquals(OperationalIngestion.State.PERSISTED, bar.items().getFirst().state(), bar.toString());
+            var plan = quote.plan(wire.plan.request());
+            var interrupted = ingestion.acquire(plan);
+            assertEquals(OperationalIngestion.State.UNAUTHORIZED, interrupted.items().getFirst().state(), interrupted.toString());
+            assertEquals(0, wire.fixture.countEvidence());
+            revoked.set(false); // independent permission service available again, same pinned grant
+            assertEquals(wire.bootstrap, journal.checkpoint(ql.retention(), wire.bootstrap.partition()).orElseThrow());
+            var live = ingestion.acquire(plan);
+            var item = live.items().getFirst();
+            assertEquals(OperationalIngestion.State.PERSISTED, item.state(), live.toString());
+            var a = new GlobalMarketRoute.Reference(hl, bar.items().getFirst());
+            var b = new GlobalMarketRoute.Reference(ql, item);
+            assertEquals(OperationalIngestion.State.DUPLICATE, ingestion.acquire(plan).items().getFirst().state());
+            clock.move(start.plusSeconds(40));
+            var reopened = new FixtureJournal(FixtureDatabase.activate(configuration), clock);
+            var cut = operationalCut(clock.instant());
+            assertTrue(quote.read(reopened, b, operationalCut(start.plusSeconds(15))).observation().isEmpty());
+            assertEquals(GlobalMarketRoute.Quality.COMPLETED_BAR, history.read(reopened, a, cut).quality());
+            assertEquals(GlobalMarketRoute.Quality.CURRENT, quote.read(reopened, b, cut).quality());
+            var change = quote.change(reopened, a, b, cut, false).orElseThrow();
+            assertEquals(0, new java.math.BigDecimal("1.25").compareTo(change.absolute()));
+            assertTrue(quote.change(reopened, a, b, cut, true).isEmpty());
+            assertTrue(wire.context(reopened, item, cut.decisionAt(), ql.retention()).cells().getFirst().evidence().isPresent());
+            assertEquals(Optional.of(window.until()), quote.releaseUntil("feature-fixture", clock.instant()));
+            assertTrue(quote.releaseUntil("different-recipient", clock.instant()).isEmpty());
+            var frame = globalFrame(wire, reopened, item, ql.retention(), cut);
+            assertTrue(frame.rows().stream().anyMatch(row -> row.family().equals("GLOBAL_CONTEXT")
+                    && new BigDecimal("101.25").compareTo(new BigDecimal(row.fields().getOrDefault("value", "0"))) == 0),
+                    () -> frame.state() + " " + frame.rows().stream().map(r -> r.family() + r.fields()).toList());
+            assertTrue(wire.context(reopened, item, cut.decisionAt()).cells().getFirst().evidence().isEmpty());
+            revised.set(true);
+            clock.move(start.plusSeconds(45));
+            var correction = new GlobalMarketRoute.Bucket(wire.key, bucket.unit(), bucket.start(), end,
+                    bucket.event(), previous, start.plusSeconds(43), new GlobalMarketOfflineMapper.Edition("second",
+                    Observation.Change.CORRECTION, Optional.of("first")), Optional.of(start.plusSeconds(42)));
+            var updated = new GlobalMarketRoute(rights.get(m), rights.get(h), () -> head, selectedPlan, List.of(correction));
+            var correctedLane = updated.lane(policy, Optional.empty());
+            try (var second = new OperationalIngestion(runtime, reopened, Map.of(h, correctedLane))) {
+                var corrected = second.acquire(updated.plan(ProviderRequest.history(wire.key, bucket.unit(), day, day)));
+                assertEquals(OperationalIngestion.State.PERSISTED, corrected.items().getFirst().state(), corrected.toString());
+                clock.move(start.plusSeconds(50));
+                var later = new GlobalMarketRoute.Reference(correctedLane, corrected.items().getFirst());
+                assertEquals(0, new BigDecimal("0.25").compareTo(
+                        quote.change(reopened, later, b, operationalCut(clock.instant()), false).orElseThrow().absolute()));
+                assertEquals(change, quote.change(reopened, a, b, cut, false).orElseThrow());
+            }
+            clock.move(start.plusSeconds(70));
+            assertTrue(wire.context(reopened, item, clock.instant(), ql.retention()).cells().getFirst().evidence().isEmpty());
+            assertEquals(GlobalMarketRoute.Quality.DELAYED, quote.read(reopened, b, operationalCut(clock.instant())).quality());
+            assertEquals(1, wire.fixture.countEvidence());
+            revoked.set(true);
+            assertTrue(quote.releaseUntil("feature-fixture", clock.instant()).isEmpty());
+            assertTrue(quote.change(reopened, a, b, cut, false).isEmpty());
+            assertTrue(quote.read(reopened, b, cut).observation().isEmpty());
+            assertTrue(wire.context(reopened, item, cut.decisionAt(), ql.retention()).cells().getFirst().evidence().isEmpty());
+        }
+    }
+
+    private static IntelligenceWire.Frame globalFrame(OperationalWire wire, FixtureJournal journal,
+            OperationalIngestion.Item item, Policy policy, Cut cut) {
+        var settings = eventSettings();
+        var home = new GlobalSession("fixture-nifty-session", "fixture-india", "fixture-nifty-calendar", ZoneOffset.UTC,
+                LocalDate.ofInstant(wire.start, ZoneOffset.UTC), GlobalSession.Segment.SPECIAL, wire.session.window());
+        var domestic = new ContextModel.Calendar("domestic", home.window().orElseThrow(), List.of(home),
+                fixtureCalendarPointer("qualified-home"));
+        var recipe = new ContextModel.Recipe("qualified-context", Observation.Role.CURRENT_MARKET,
+                new ContextModel.Market(item.market().orElseThrow(), "foreign", ContextModel.MarketOrigin.EXTERNAL),
+                List.of(new EventEvidence.Pointer(item.edition().orElseThrow(), Category.MARKET, Optional.empty())), Optional.empty());
+        var contextPolicy = new ContextModel.Policy("qualified-context", "domestic", List.of(domestic, wire.calendar),
+                List.of(recipe), policy.temporalPolicies());
+        var readers = List.of(fixtureCalendarReader(domestic, wire.start, true), wire.calendarReader,
+                new EventEvidence.Journal(journal, policy));
+        var context = new com.zerored.gmie.context.MarketContextEngine(settings, contextPolicy, readers, Optional.empty());
+        var events = new EventEngine(settings, new EventModel.Policy("qualified-events", 8, Map.of(), Map.of(),
+                Set.of(), Set.of(), List.of(), List.of()), readers);
+        var history = new HistoricalReconstruction(settings, new HistoricalReconstruction.Policy("qualified-history", 8,
+                List.of(), Optional.empty(), Optional.empty()), events, context, Optional.empty());
+        var intelligence = new OperationalIntelligence(wire.fixture.clock, events, context, Optional.empty(), Optional.empty(), history);
+        var recipient = new IntelligenceExchange.Recipient("feature-fixture", IntelligenceWire.Audience.SERVICE_3,
+                policy.dataset(), Set.of());
+        var datasets = new ArrayList<Dataset>();
+        datasets.add(policy.dataset());
+        for (var schedule : List.of(domestic, wire.calendar)) {
+            var source = new Fixture(schedule.proof().key().dataset().name());
+            datasets.add(source.policy(source.clock, null, Category.PUBLICATION).dataset());
+        }
+        var grants = new ArrayList<Entitlement.Grant>();
+        for (var dataset : datasets) {
+            for (var field : List.of("envelope", "context", "context-reference", "context-value")) {
+                for (var operation : List.of(Operation.DERIVE, Operation.INTERNAL_PUBLISH)) {
+                    var scope = new Entitlement.Scope(dataset.id(), dataset.route(), "wire:SERVICE_3:feature-fixture:" + field,
+                            Entitlement.Environment.SYNTHETIC, Entitlement.Purpose.FIXTURE, Destination.IN_MEMORY,
+                            operation, dataset.entitlementReference());
+                    grants.add(operationalGrant(wire.fixture.clock, scope));
+                }
+            }
+        }
+        var exchange = new IntelligenceExchange("global-wire", wire.fixture.clock, List.of(recipient), datasets,
+                new Entitlement(wire.fixture.clock, Set.of(TRUST), grants), intelligence, Optional.empty());
+        var request = new HistoricalReconstruction.Request(cut, new ConstituentPlan.EventSpan(wire.start, wire.observed),
+                new EventModel.Forecast(1), Optional.empty(), Optional.empty(), Optional.empty());
+        var frame = exchange.features(IntelligenceWire.VERSION, recipient.id(), "global-test", request, Optional.empty());
+        return IntelligenceWire.decode(IntelligenceWire.encode(frame));
+    }
+
     private static final class OperationalWire {
         final Fixture fixture;
         final Instant start;
@@ -1905,7 +2094,10 @@ class FixturePostgresTest {
         }
 
         ContextModel.Manifest context(FixtureJournal journal, OperationalIngestion.Item item, Instant cutoff) {
+            return context(journal, item, cutoff, policy);
+        }
 
+        ContextModel.Manifest context(FixtureJournal journal, OperationalIngestion.Item item, Instant cutoff, Policy policy) {
             var recipe = new ContextModel.Recipe("operational-quote", Observation.Role.CURRENT_MARKET,
                     new ContextModel.Market(item.market().orElseThrow(), "foreign", ContextModel.MarketOrigin.EXTERNAL),
                     List.of(new EventEvidence.Pointer(item.edition().orElseThrow(), Category.MARKET, Optional.empty())), Optional.empty());
@@ -1916,6 +2108,12 @@ class FixturePostgresTest {
 
     private static ProviderAcquisition operationalRuntime(Clock clock, Map<ProviderRequest.Product, Dataset> datasets,
             Map<ProviderRequest.Product, Set<String>> keys, ProviderAcquisition.Transport transport) {
+        return operationalRuntime(clock, datasets, keys, transport, Map.of());
+    }
+
+    private static ProviderAcquisition operationalRuntime(Clock clock, Map<ProviderRequest.Product, Dataset> datasets,
+            Map<ProviderRequest.Product, Set<String>> keys, ProviderAcquisition.Transport transport,
+            Map<ProviderRequest.Product, ProviderQualification> permissions) {
         var providers = new EnumMap<Family, ProviderAcquisition.ProviderPolicy>(Family.class);
         var routes = new EnumMap<ProviderRequest.Product, ProviderAcquisition.RoutePolicy>(ProviderRequest.Product.class);
         var budget = new ProviderAcquisition.Budget(20, Duration.ofSeconds(1));
@@ -1924,7 +2122,7 @@ class FixturePostgresTest {
             providers.put(product.provider(), new ProviderAcquisition.ProviderPolicy(List.of(budget), 1, 3, Duration.ofSeconds(2)));
             routes.put(product, new ProviderAcquisition.RoutePolicy(input.getValue().id().name(), product.schema(),
                     keys.getOrDefault(product, Set.of()), List.of(budget), Duration.ofMillis(500),
-                    product == ProviderRequest.Product.UPSTOX_GLOBAL_HISTORY ? null : Duration.ofSeconds(1),
+                    product == ProviderRequest.Product.UPSTOX_GLOBAL_HISTORY ? null : Duration.ofSeconds(permissions.isEmpty() ? 1 : 20),
                     8192, 32, 1, Duration.ofMillis(2), Duration.ofSeconds(1), true));
         }
         var grants = new ArrayList<Entitlement.Grant>();
@@ -1935,12 +2133,20 @@ class FixturePostgresTest {
                         Entitlement.Purpose.FIXTURE, Destination.IN_MEMORY, operation, data.entitlementReference());
                 grants.add(operationalGrant(clock, scope));
             }
+            if (data.equals(datasets.get(ProviderRequest.Product.UPSTOX_GLOBAL_MASTER))) {
+                grants.add(operationalGrant(clock, new Entitlement.Scope(data.id(), Route.IN_MEMORY, "MASTER",
+                        Entitlement.Environment.SYNTHETIC, Entitlement.Purpose.FIXTURE, Destination.IN_MEMORY,
+                        Operation.FINGERPRINT, data.entitlementReference())));
+            }
             var processing = new Entitlement.Scope(data.id(), Route.IN_MEMORY, "wire-non-display",
                     Entitlement.Environment.SYNTHETIC, Entitlement.Purpose.FIXTURE, Destination.IN_MEMORY, Operation.DERIVE, data.entitlementReference());
             grants.add(operationalGrant(clock, processing));
         }
         var catalog = new com.zerored.gmie.source.SourceCatalog(datasets.values().stream().map(data -> data.id().provider()).distinct()
                 .map(provider -> new ProviderDefinition(provider, Qualification.QUALIFIED, true, true)).toList(), datasets.values());
+        if (!permissions.isEmpty()) return ProviderAcquisition.qualifiedFixtures(
+                new ProviderAcquisition.Settings(null, providers, routes), catalog,
+                new Entitlement(clock, Set.of(TRUST), grants), clock, transport, permissions);
         return ProviderAcquisition.fixtures(new ProviderAcquisition.Settings(null, providers, routes), catalog,
                 new Entitlement(clock, Set.of(TRUST), grants), clock, transport);
     }

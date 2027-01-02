@@ -21,12 +21,18 @@ import java.util.Optional;
 
 /** Configured fixture instrument and completion evidence. Wire data cannot certify a session or a final bar. */
 public record IngestionMarket(GlobalMarketOfflineMapper mapper, List<FixtureQuoteNormalization.Binding> quoteBindings,
-        List<CompletedBar> bars) {
+        List<CompletedBar> bars, Optional<GlobalMarketRoute> route) {
+    public IngestionMarket(GlobalMarketOfflineMapper mapper, List<FixtureQuoteNormalization.Binding> quoteBindings,
+                           List<CompletedBar> bars) {
+        this(mapper, quoteBindings, bars, Optional.empty());
+    }
     public IngestionMarket {
         Objects.requireNonNull(mapper);
         quoteBindings = List.copyOf(quoteBindings);
         bars = List.copyOf(bars);
-        if (quoteBindings.size() > 64 || bars.size() > 256 || quoteBindings.isEmpty() && bars.isEmpty()) {
+        if (quoteBindings.size() > 64 || bars.size() > 256
+                || route.isPresent() != (quoteBindings.isEmpty() && bars.isEmpty())
+                || route.filter(bound -> bound.mapper() != mapper).isPresent()) {
             throw new IllegalArgumentException("Invalid bounded market authority");
         }
     }
@@ -54,12 +60,14 @@ public record IngestionMarket(GlobalMarketOfflineMapper mapper, List<FixtureQuot
     record Outcome(OperationalIngestion.State state, Optional<Normalized> normalized) { }
 
     boolean completeQuoteScope(List<String> keys) {
+        if (route.isPresent()) return route.get().completeScope(keys);
         return !quoteBindings.isEmpty() && java.util.Set.copyOf(keys).equals(
                 quoteBindings.stream().map(FixtureQuoteNormalization.Binding::upstreamKey)
                         .collect(java.util.stream.Collectors.toSet()));
     }
 
     Outcome map(DatasetId dataset, ProviderRequest request, ProviderPayloads.Item payload, Instant now) {
+        if (route.isPresent()) return route.get().map(request, payload, now);
         if (payload instanceof ProviderPayloads.Quote quote) {
             if (quote.lastTrade().isEmpty()) return withheld(OperationalIngestion.State.MISSING_CLOCK);
             var observed = quote.lastTrade().orElseThrow();
@@ -89,7 +97,7 @@ public record IngestionMarket(GlobalMarketOfflineMapper mapper, List<FixtureQuot
 
     private static Stamp exact(Instant clock, String reference) { return Stamp.exact(clock, TemporalEvidence.Origin.SYNTHETIC, reference); }
 
-    private static Outcome outcome(GlobalMarketOfflineMapper.Result result) {
+    static Outcome outcome(GlobalMarketOfflineMapper.Result result) {
         return new Outcome(switch (result.disposition()) {
             case MAPPED -> OperationalIngestion.State.QUALIFIED;
             case MISSING_CLOCK -> OperationalIngestion.State.MISSING_CLOCK;
@@ -98,5 +106,5 @@ public record IngestionMarket(GlobalMarketOfflineMapper mapper, List<FixtureQuot
         }, result.normalized());
     }
 
-    private static Outcome withheld(OperationalIngestion.State state) { return new Outcome(state, Optional.empty()); }
+    static Outcome withheld(OperationalIngestion.State state) { return new Outcome(state, Optional.empty()); }
 }
