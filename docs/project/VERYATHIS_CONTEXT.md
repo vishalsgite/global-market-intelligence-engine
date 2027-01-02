@@ -1,6 +1,6 @@
 # Veryathis context for GMIE
 
-2027-01-01 · [GMIE roadmap](GMIE_ROADMAP.md) · [GMIE-03D status](../status/gmie-03d.md) · [Service contracts](../contracts/integration.md)
+2027-01-02 · [GMIE roadmap](GMIE_ROADMAP.md) · [GMIE-04A status](../status/gmie-04a.md) · [Service contracts](../contracts/integration.md)
 
 Veryathis separates domestic market data, quantitative analytics, external evidence and downstream decisions. **GMIE supplies external evidence as Service 4.** Its question is whether an external development adds information beyond the domestic evidence already available at a decision. A valid answer can be “insufficient evidence”. No new analytics or live integration is enabled by GMIE-02B.
 
@@ -60,6 +60,12 @@ The two-context and restart evidence uses isolated Kafka and PostgreSQL with inv
 Runtime JDBC handles share a bounded pool within one enabled operational application. Each repository checkout retains installation and role checks. Fixture planning groups reads within one validated pass and repeats the independent pass. Distinct checked keys are a transport diagnostic, never evidence of complete news, safe disclosure or timeliness at S3. The [03B evidence](../status/gmie-03b.md) extends this to packaged reader JVMs, lease loss, actual process death, dropped database responses and supervised recovery. V17 retains V16 fencing and filters previously witnessed evidence first. Reconcile the cursor and visibility independently. A completed news transport cycle can still consist entirely of unconfirmed empty responses.
 
 [GMIE-03C](../status/gmie-03c.md) adds V18, an installation interlock and a derived pending witness index. Read the [operator procedure](../operations/runbook.md#gmie-03c-recovery) before any migration or recovery. A copied cursor, count or lease does not prove continuity. Only a fenced, independently authorized handoff through the source retirement WAL can be rehearsed. A logical restore, a missing handoff or an unclean restart remains unavailable. Keep external routing closed and preserve domestic fallback. The [03D capacity tests](../status/gmie-03d.md) measure transport and committed witnesses on shared development hardware. Reconcile the entire offered population, deadlines and proof lag before using a rate. A committed bar remains unverified. Read the [capacity procedure](../operations/runbook.md#gmie-03d-capacity) before changing reader limits. GMIE-04 must establish practical source availability, subscriptions and rights before any separately approved live work.
+
+## Financial intelligence priority
+
+[GMIE-04A](../status/gmie-04a.md) is the source decision record. Begin with the [account and cost register](../data-providers/04a-selection.md) and the [issuer and reaction crosswalk](../financial-research/04a-company-reactions.md). No purchase now. Run `python scripts/check-04a.py` after catalogue edits. Published product coverage, public examples, invented-input tests and authorized operating evidence are distinct. An inconsistent news count cannot earn full transport coverage. Empty discovery remains unconfirmed.
+
+The owner accepts existing performance for continued development and defers further tuning. Capacity, continuity after disaster and deployment qualification remain open. Next is separately authorized GMIE-04B offline work using existing families only. GMIE-04C concerns separate rights and delivery qualification. No phase here enables real acquisition, distribution or training.
 
 ## Recovering an interrupted session
 

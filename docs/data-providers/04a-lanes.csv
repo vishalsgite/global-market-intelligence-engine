@@ -1,0 +1,32 @@
+lane,datasets,owner,qualification,implementation,phase,age,type,purpose,output,verification
+L01,B001,S4,DOCUMENTED,NONE,04B,DEFINITION,Reference record,instrument identity,versioned master and venue crosswalk,resolve independently before polling
+L02,B002,S4,SYNTHETICALLY_VERIFIED,WIRED_OFF,04B,QUOTE,Decimal and instant,current global index context,positive quote and authorized v2 plan,closed session and stale last trade
+L03,B003,S4,SYNTHETICALLY_VERIFIED,FIXTURE,04B,BAR,OHLC tuple,previous session context,approved historical edition store,reject missing session or correction history
+L04,B004,S4,DOCUMENTED,NONE,07,BAR,OHLC tuple,intraday context,separate intraday decoder,prove coverage depth and finality
+L05,B005,S4,SYNTHETICALLY_VERIFIED,FIXTURE,04B,NEWS,News item and page,constituent event discovery,deduplicated discovery only,mixed keys missing rows translations and corrections
+L06,B006,S4,UNVERIFIED,NONE,04C,NEWS,Story contract missing,domestic gap challenger,incremental origin comparison,obtain headline schema and legal scope
+L07,B008,S1,SYNTHETICALLY_VERIFIED,UPSTREAM,06,BAR,Bar revision,domestic reaction control,MBDC transport journal,authenticate exact interval and eligible historical read
+L08,B009,S2,UNVERIFIED,UPSTREAM,06,QUOTE,Analytics tuple,volatility liquidity baseline,released S2 measurement only,obtain non-shadow contract
+L09,B010 B011 B012,S4,SYNTHETICALLY_VERIFIED,FIXTURE,04B,NEWS,RSS reference,publication discovery,publisher-specific reference,revocation malformed time and origin deduplication
+L10,B013,S4,SYNTHETICALLY_VERIFIED,FIXTURE,10,RELEASE,CPI record,historical Indian inflation,legacy edition only,deny rebasing and missing status
+L11,B014,S4,RESEARCH_ONLY,PARTIAL,08,QUOTE,Decimal ratio,comparable price context,derived context with parent references,compare previous verified close and instrument basis
+L12,C001-C002,Sentinel,RESEARCH_ONLY,UPSTREAM,12,DEFINITION,Dated entity record,identity and exposure,reference cut,50 effective and known memberships plus independent weights
+L13,C003-C007,Sentinel,RESEARCH_ONLY,UPSTREAM,13,FILING,Typed financial fact,earnings baseline,financial fact reference,as filed comparability with corrections
+L14,C008 C013-C019,S4,RESEARCH_ONLY,NONE,13,FILING,Attributed event,issuer developments,claim and reference,subject role and event edition at disclosure
+L15,C009-C010,S4,UNVERIFIED,NONE,11,EXPECTATION,Decimal with distribution,earnings surprise,unavailable pending lawful panel,freeze forecast before first disclosure
+L16,C011-C012,S4,UNVERIFIED,NONE,13,FILING,Filing metadata,official announcement discovery,licensed filing reference,vendor rights and receipt delay
+L17,C020-C022 C024,S4,RESEARCH_ONLY,NONE,14,EDGE,Dated relationship,indirect constituent impact,evidence-backed edge including Sentinel reference,negative control after expiry or business sale
+L18,C023,S4,RESEARCH_ONLY,NONE,13,FILING,Filing accession,overseas listed issuer context,SEC reference if approved,issuer and ADR ratio dated binding
+L19,M001-M030 M032 M034-M038 M041-M052,S4,RESEARCH_ONLY,NONE,07,QUOTE,Price or index decimal,cross-market exposure,instrument specific snapshot,basis calendars active expiry and latest tick
+L20,M033 M039-M040 M053-M066,S4,RESEARCH_ONLY,NONE,07,RELEASE,Dated decimal,benchmark and macro state,published series edition,fixing window and publication vintage
+L21,M067-M072,S4,UNVERIFIED,PARTIAL,04B,QUOTE,Decimal and instrument tag,economical retail context,quarantine labels pending positive match,check administrator methodology and measured delay
+L22,E001-E037,S4,RESEARCH_ONLY,NONE,09,RELEASE,Event fields and reported series,global macro exposure,origin edition,period units announcement and correction vintage
+L23,E038-E040 E042-E044 E056,S4,UNVERIFIED,NONE,11,EXPECTATION,Survey or model record,anticipation,independent expectation vintage,panel definition and pre-event timestamp
+L24,E041,S4,LICENSING_BLOCKED,NONE,04C,RELEASE,Vintage series,historical cross-check,blocked,written exception and series rights
+L25,E045-E055 E057-E062 E065-E075 E080-E082 E084-E089,S4,RESEARCH_ONLY,NONE,10,RELEASE,Announcement and series,domestic macro context,official release edition,validate effective and first-known times independently
+L26,E063-E064,S4,DOCUMENTED,NONE,04B,RELEASE,Versioned series row,Indian monthly release,separate eSankhyiki candidate,version base and page completeness against original release
+L27,E076 E079 E083,S4,LICENSING_BLOCKED,NONE,04C,REPORT,Report or notice,exchange reporting,public automation blocked,require licensed contract
+L28,E077-E078,S4,UNVERIFIED,NONE,10,REPORT,Custodian report,positioning context,next known vintage,match asset population and publication lag
+L29,N001-N006 N008-N014,S4,RESEARCH_ONLY,NONE,15,NEWS,Story or proxy metadata,independent international and domestic discovery,research candidates only,compare recall attribution latency and rights
+L30,N007 N015,S4,UNVERIFIED,NONE,11,EXPECTATION,Forecast record,consensus comparison,pre-release distribution needed,deny current snapshot as historical consensus
+L31,B007 M031,S1,SYNTHETICALLY_VERIFIED,UPSTREAM,06,QUOTE,Tick observation,domestic price and volatility control,S1 observation only,authenticate installation epoch and source edition

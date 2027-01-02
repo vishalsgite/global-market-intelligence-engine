@@ -1,5 +1,7 @@
 # GMIE-01 source and field decisions v1
 
+For the later public research, read [GMIE-04A](../status/gmie-04a.md) and the [owner decision](04a-selection.md). Preserve this historical baseline and its IDs.
+
 R02-R05, R09, R11. Reviewed public specifications, official releases and indexed extracts on 2026-12-30. Undated or rolling documentation is unversioned unless a date or edition appears below. No contract, account, instrument file, payload or service level was sampled from a live provider. Read each row with the linked existing endpoint dictionary and [rights register](rights.md). Newer restrictions prevail. A research citation is never a runtime route.
 
 ## Admission rules

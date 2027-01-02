@@ -1,0 +1,27 @@
+group,scenarios,datasets,anchor,controls,history
+RG01,M01 M02 M03 M04 M07 M09,B005 C011 N001,claim polarity and entity role fixed blind to prices,signed return vs concurrent domestic and sector returns,paired positive inverse neutral and unrelated samples by release minute
+RG02,M05 M06 M08 M50,B005 E046 E058,publication and first executable quote,spread tick size depth and minimum meaningful effect,matched liquid and illiquid non-event windows plus power
+RG03,M10 M11 M16 M17,E043 C009 C010,survey cutoff and pre-announcement price path,pre-trend and scheduled control windows,unrevised expectations and multiple lead intervals
+RG04,M12 M13 M64,E044 M028 M031,freeze prevailing regime before the first news,lagged volatility FX and risk state,both regimes with overlap in surprise sizes
+RG05,M14 M15,B005 C004 C008 C019,headline details guidance and transcript each timed,separate realized and forward guidance surprises,original versions including later changes
+RG06,M18 M19 M21 M22 M23 M24 M25,B005 B008,first qualified quote through terminal horizon,matched clock time order flow and repeated testing,dense price path with censored endpoints and comparable days
+RG07,M20 M58 M59 M67 M69,M025 M006 M011 B008,last tradable close through first auction and subsequent continuous session,holiday halt reopening auction imbalance FX and intervening events,same closure length and exchange-specific calendars
+RG08,M26 M27 M28 M29 M30 M31 M60 M62,M006 M032 E046 E058 B005,separate overlapping source and receipt intervals,joint event block and negative-control instruments,calendar collisions and single-event comparisons
+RG09,M32 M33 M34 M35 M36 M52,C001 C002 C020 C021 C024,freeze sector members edges and weights at event,sector ex-issuer residual and signed contribution dispersion,include exits supplier changes and expired ties
+RG10,M37 M38,M032 M042 C022,FX commodity and issuer releases aligned independently,hedges lags and domestic price controls,contemporaneous legs and prior disclosure snapshots
+RG11,M39 M53 M57 M68 M71,B007 B009,synchronized executable book and trades,spread midpoint impact volume seasonality and stale intervals,same-clock liquid and thin sessions with depth
+RG12,M40 M41 M42 M43,B009 E079,contract expiry roll OI timestamp and lagged report receipt,basis adjustments and changes in open interest,several expiries without inferred trader motives
+RG13,M44 M45 M47 M48 M75,B005 N011 C011 C019,rumour origin independent confirmation denial translation and embargo,source graph and incremental content per edition,all original links and withdrawal history with monitored coverage
+RG14,M46 M61,E039 E058 C003,original revised and withdrawal dissemination plus proof times,separate revision news from current surprise,at least two vintages and prior decision replay
+RG15,M49 M65 M66,B005 N011 E085,market-led trigger then look back over coverage intervals,source heartbeat entitlement outage scope and matched non-events,positive negative and unknown search completeness
+RG16,M51 M54 M55 M56 M63 M70,B009 M031,matched delta expiry forward and quote times,volatility term structure realized tails and joint spot move,comparable tenors regimes overnight and intraday intervals
+RG17,M72 M73,C018 C002,announcement ex-date and effective rebalance,raw and adjusted prices plus old and new weights,both baskets around ex and rebalance days
+RG18,M74 M76,M025 B007 B008,expiry or price-band start end and first unrestricted quote,matched underlying contracts trading restrictions and spread,pre-roll overlapping contracts or interval-censored path
+RG19,M77,C004 C008 C009,earnings beat followed by reduced guidance,firm ex-sector and index ex-firm returns,separate both release times including simultaneous cases
+RG20,M78,C002 C004 C020,positive constituent move offset at index level,point-in-time weights and rest-of-index contribution,comparable weights and simultaneous sector moves
+RG21,M79,E043 E044 E046,missing or withdrawn consensus at release,descriptive actual versus prior only,unavailable surprise cases retained to measure selection bias
+RG22,M80,B005 M031 B009,panic spread shock then price recovery,depth restoration relative to price and IV,crisis and normal intervals with censoring
+RG23,M81,E058 E063 E065 E066,statistical rebasing or methodology change,unchanged basket control or refuse comparison,old releases and authorized bridge vintages
+RG24,M82,M025 M032 M033,offshore quote divergence around fixing,"onshore last tradable, carry, fixing time and auction",overlap and disjoint trading hours on common contracts
+RG25,M83,C017 C016 C022,rating watch then action or default cure,staged surprise by facility and issuer seniority,prior watch list and credit exposure before publication
+RG26,M84,B005 C011 E085,source live but stale retraction or feed backfill,market response to original versus attainable response at receipt,dual availability times and rights-clean outages

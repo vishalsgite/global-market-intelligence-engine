@@ -1,8 +1,8 @@
 # GMIE roadmap and release gates
 
-2027-01-01 · [Veryathis context](VERYATHIS_CONTEXT.md) · [GMIE-03D status](../status/gmie-03d.md) · [Requirements and gates](../requirements/gmie-01.md) · [Pre-live scenarios](../testing/gmie-01.md)
+2027-01-02 · [Veryathis context](VERYATHIS_CONTEXT.md) · [GMIE-04A status](../status/gmie-04a.md) · [Requirements and gates](../requirements/gmie-01.md) · [Pre-live scenarios](../testing/gmie-01.md)
 
-**Activation held.** The current work concerns offline evidence integrity, S1 input authority and supervised recovery. No new analytical use, provider access, downstream delivery or model promotion is approved. The [4.x phase history](../roadmap/phases.md) records earlier designs and bounded implementations. The GMIE milestones below track remaining work. They do not replace the evidence for those phases.
+**Activation held.** Financial source qualification is the current priority. Further tuning is deferred by owner decision. Prior recovery and capacity limits remain release gates. No new analytical use, provider access, downstream delivery or model promotion is approved. The [4.x phase history](../roadmap/phases.md) records earlier designs and bounded implementations. The GMIE milestones below track remaining work. They do not replace the evidence for those phases.
 
 ## Current evidence
 
@@ -16,6 +16,7 @@
 | [GMIE-03B](../status/gmie-03b.md) · G2 | Separate reader processes, forced exits, stale writes, network interruption, V17 pending witness selection, cycle-specific news coverage and fresh-data deadlines. | Isolated synthetic evidence. Restoration, operating limits, full-day stability and real entitlements remain open. |
 | [GMIE-03C](../status/gmie-03c.md) · G2 | Isolated logical and physical restoration, WAL replay, proof of retirement, V18 quarantine, pending witness index and paused reader processes. | External fencing, off-site continuity, authorized backups, full deployment recovery and acceptance limits remain open. |
 | [GMIE-03D](../status/gmie-03d.md) · G2 | Synthetic capacity, deadline distributions, bounded reader work and witness selection across subscriptions. | Saturation observed. Production demand, deployment headroom, consumer delivery and latency acceptance remain open. |
+| [GMIE-04A](../status/gmie-04a.md) · G3 | Source and field inventory, priced retail options, rights and coverage gaps, news count integrity. | No authorized data acquisition, entitlement, confirmed latency or model corpus. |
 
 ## Dependency order and exit evidence
 
@@ -29,7 +30,8 @@ The [release gates G1–G6](../requirements/gmie-01.md#release-decisions-and-exp
 | **GMIE-03B · S4 operations** (G2, offline evidence) | Preserve [termination and recovery checks](../status/gmie-03b.md) and repeat on the intended deployment topology. Retain all unresolved historical incident, authority and capacity limits. |
 | **GMIE-03C · S4 storage and operations** (G2, offline evidence) | Follow the [recovery gate](../operations/runbook.md#gmie-03c-recovery). Require current independent authority, exclusive placement, visibility proof and complete checkpoint evidence. Qualify unplanned loss, off-site transfer and RPO/RTO on the authorized topology. |
 | **GMIE-03D · S4 capacity** (G2, partial offline evidence) | Validate source obligations before adopting the owner's exploratory targets of 200 observations/s sustained, 500/s preferred and 1,000/s for a short burst. Evaluate basic processing p95 within 100 ms, p99 within 250 ms and applicable consumer visibility within 500 ms. These are proposals, with no production SLA. Separate fresh unique observations, duplicates, exclusions, corrections, historical replay, analytical eligibility and consumer-visible completion. Retain late, unavailable and blocked obligations in each denominator. |
-| **GMIE-04 · S4 and rights owners** — source qualification (G3) | For each dataset, route and instrument, verify rights for acquisition, retention, processing, redistribution and training separately. Record units, provenance, cost, quotas, freshness and revocation. Only a separately authorized read-only observation can establish actual clocks and coverage. |
+| **GMIE-04B · S4** (G3, planned) | [Offline blueprint](../status/gmie-04a.md#proposed-gmie-04b-implementation) for dated global bindings, bounded discovery and versioned Indian releases. Separate authorization first. |
+| **GMIE-04C · S4 and rights owners** (G3, planned) | [Qualification protocol](../status/gmie-04a.md#proposed-gmie-04c-qualification). For each dataset, route and instrument, verify rights for acquisition, retention, processing, redistribution and training separately. Record units, provenance, cost, quotas, freshness and revocation. Only a separately authorized read-only observation can establish actual clocks and coverage. |
 | **GMIE-05 · S4 research** — historical population (G4/G6 prerequisite) | Build a lawful, independent [historical population](../financial-research/historical-data-readiness.md) with immutable editions, first visibility, recipient manifests, session and membership versions, missingness, configuration and deletion evidence. Separate as-known from revised views and future outcomes. Group copies of one claim together. Local offsets and short-lived journal rows are not a research archive. |
 
 ## Additional gate conditions

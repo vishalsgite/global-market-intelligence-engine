@@ -115,6 +115,56 @@ class ProviderNewsScopeTest {
     }
 
     @Test
+    void declaredZeroCannotDeliverAnArticleOrCountAsACheckedKey() {
+        var clock = clockAt(65);
+        var request = news(planner(clock, Optional.empty(), true, 300, 200), 65, A_KEY).orElseThrow();
+        var inconsistent = page(A_ISIN).replace("total_records\":1", "total_records\":0")
+                .replace("total_pages\":1", "total_pages\":0");
+        try (var runtime = runtime(clock, (a, b, c) -> json(inconsistent))) {
+            var response = runtime.fetch(plan(NEWS, request));
+            assertEquals(SCHEMA_WITHHELD, response.diagnostics().state());
+            assertTrue(response.items().isEmpty());
+            var turns = new OperationalIngestion.NewsTurns();
+            turns.next(List.of(request));
+            turns.complete(Optional.of(response.diagnostics()));
+            assertEquals(0, turns.last());
+        }
+    }
+
+    @Test
+    void singlePageShortfallCannotClaimTransportCompleteness() {
+        var clock = clockAt(65);
+        var request = news(planner(clock, Optional.empty(), true, 300, 200), 65, A_KEY).orElseThrow();
+        try (var runtime = runtime(clock, (a, b, c) -> json(page(A_ISIN).replace("total_records\":1", "total_records\":2")))) {
+            var response = runtime.fetch(plan(NEWS, request));
+            assertEquals(PARTIAL, response.diagnostics().state());
+            assertEquals(1, response.items().size());
+        }
+    }
+
+    @Test
+    void repeatedRowCannotSatisfyTwoDeclaredStories() {
+        var clock = clockAt(65);
+        var request = news(planner(clock, Optional.empty(), true, 300, 200), 65, A_KEY).orElseThrow();
+        var repeated = """
+                {"article_link":"https://example.invalid/repeated","published_time":%d}
+                """.formatted(at(55).toEpochMilli());
+        var body = """
+                {"status":"success","data":{"NSE_EQ|%s":[%s,%s]},
+                "metadata":{"page":{"page_number":1,"page_size":10,"total_records":2,"total_pages":1}}}
+                """.formatted(A_ISIN, repeated, repeated);
+        try (var runtime = runtime(clock, (a, b, c) -> json(body))) {
+            var response = runtime.fetch(plan(NEWS, request));
+            assertEquals(PARTIAL, response.diagnostics().state());
+            assertEquals(1, response.items().size());
+            var turns = new OperationalIngestion.NewsTurns();
+            turns.next(List.of(request));
+            turns.complete(Optional.of(response.diagnostics()));
+            assertEquals(0, turns.last());
+        }
+    }
+
+    @Test
     void currentAdditionAndRemovalUseHalfOpenEffectiveBoundaries() {
         var clock = clockAt(59);
         var planner = planner(clock, Optional.empty(), true, 300, 200);

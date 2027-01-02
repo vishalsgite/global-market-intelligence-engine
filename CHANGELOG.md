@@ -2,6 +2,8 @@
 
 ## 0.1.0-SNAPSHOT
 
+- [GMIE-04A](docs/status/gmie-04a.md) maps financial field requirements, primary sources, owner costs, rights and reaction controls. Adds offline catalogue checks and prevents inconsistent news page counts from crediting a cohort. No new provider, subscription or activation.
+
 - [GMIE-03D](docs/status/gmie-03d.md) bounds repeated reader work, shares post-commit confirmation across fetched tick prefixes and filters pending keys by subscription in V19. Adds deadline, mixed workload and independent process capacity checks. Recovery restrictions continue. The proposed production rates remain unqualified.
 
 - [GMIE-03C](docs/status/gmie-03c.md) adds installation continuity checks, V18 pending witness tracking, a controlled physical handoff and isolated recovery and JVM suspension tests. It separates unavailable broker metadata from confirmed scope changes and fixes sub-microsecond quote cutoffs. Install the [provisioning interlock](docs/operations/runbook.md#gmie-03c-recovery) before migration. A restored or crash-cleared installation stays unavailable without independent continuity proof.

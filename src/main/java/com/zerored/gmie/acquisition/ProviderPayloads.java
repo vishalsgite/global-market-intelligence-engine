@@ -187,6 +187,11 @@ public final class ProviderPayloads {
                 if (seen.add(item)) output.add(item);
             }
         }
+        // A positive count and a truncated response must never establish a checked cohort.
+        // Cross-tag syndication can repeat an article, so ambiguous counts are partial.
+        if (totalRecords == 0 && delivered > 0) throw new InvalidPayload();
+        if (totalPages == 1 && (totalRecords != delivered || delivered != output.size()
+                || delivered > request.pageSize())) partial = true;
         return batch(output, partial || !data.isEmpty() && data.size() != request.keys().size(), receipt);
     }
 

@@ -1,5 +1,7 @@
 # Source entitlements, usage rights and owner decisions
 
+See the [GMIE-04A use-by-use decisions](04a-selection.md#rights-ledger-and-lifecycle) before interpreting product capability. Private market research, article processing, derived features, evaluation and model retention require distinct checks. Unknown uses stay denied.
+
 The Phase 4.1B.1 + 4.1C.1 owner authorization covers implementation and invented transport fixtures only. Actual acquisition and each additional intended use still need independent evidence and authorization. [Route checklist](adapter-readiness.md)
 
 Reviewed 2026-12-16. Scope is an individual Indian retail operator running private self-hosted NIFTY research. Decisions apply per dataset, delivery product, account, processing purpose and historical copy. Another dataset in the same family does not inherit these decisions. Evidence references go to the official source terms.

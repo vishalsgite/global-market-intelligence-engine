@@ -1,5 +1,7 @@
 # Configuration
 
+[GMIE-04A](../status/gmie-04a.md) adds no operational setting. Keep all provider and acquisition switches closed. The research CSVs are offline inputs to `python scripts/check-04a.py` only. Never supply them as grants, application settings or deployment overrides.
+
 [GMIE-02C](../status/gmie-02c.md) requires operational Flyway through V16. The [GMIE-02B](../status/gmie-02b.md) baseline used V15. See [reader prerequisites](#gmie-02b-reader-prerequisites). [GMIE-02A](../status/gmie-02a.md) introduced V11 admission and V12 history. V13 supersedes the historical visibility rule. Keep commit tracking enabled and preserve independent scope, stream epoch, position and evidence grants. No new property, worker, retry count or retention override. The authenticated broker samples a tied clock at most once more during the existing connection check. See [recovery](runbook.md#gmie-02a-admission-recovery).
 
 ## Controlled pre-live configuration check

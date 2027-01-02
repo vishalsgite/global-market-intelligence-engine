@@ -1,5 +1,7 @@
 # Approved external source catalogue
 
+[GMIE-04A research inventory](../status/gmie-04a.md) is maintained separately from the runtime allowlist. The [authority labels](04a-authorities.csv) include outside candidates for comparison. They cannot register a route.
+
 Phase 4.1B.1 + 4.1C.1 stages bounded Upstox REST and Indian RSS adapter code for offline verification. All eight real provider families remain disabled. [Current route and owner readiness checklist](adapter-readiness.md)
 
 Research access on 2026-12-16. The phase covers eight source families; FRED and ALFRED share a family and preserve separate access/vintage semantics. Observe provider-specific scope and the [rights matrix](rights.md). The original 4.0B research baseline had all eight families disabled and no GMIE adapter. See [external requirements](../requirements/external-information.md), [feasibility](../financial-research/external-feasibility.md), [official evidence](evidence.md) and [phase report](../status/phase-4.0b.md).

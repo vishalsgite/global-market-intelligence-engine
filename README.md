@@ -6,6 +6,8 @@ This service is part of **Veryathis**. Develop from `C:\Users\vshls\Veryathis\gl
 
 GMIE is Zerored Service 4. It will qualify external evidence that may add predictive or risk information for NIFTY 50, configured NIFTY futures and configured NIFTY CE and PE contracts. India VIX remains S1-owned domestic context. External instruments supply context. The current deployment admits only NIFTY as the primary underlying.
 
+**[GMIE-04A financial intelligence decisions](docs/status/gmie-04a.md)** · [Owner accounts and costs](docs/data-providers/04a-selection.md) · [Catalogue check](scripts/check-04a.py). All external acquisition stays disabled. No purchase or registration is needed for offline development.
+
 **[GMIE-03D capacity evidence](docs/status/gmie-03d.md)** separates fresh observations, repeated deliveries, exclusions and actual visibility. The published rates are isolated measurements. Capacity acceptance and live activation remain open.
 
 **[GMIE-03C recovery evidence](docs/status/gmie-03c.md)** covers restoration, historical visibility, checkpoint and generation continuity and whole-process pauses. Read the [new installation and recovery procedure](docs/operations/runbook.md#gmie-03c-recovery) before a V18 upgrade. Real acquisition remains disabled.

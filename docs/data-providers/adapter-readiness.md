@@ -1,5 +1,7 @@
 # Owner provider readiness checklist
 
+[GMIE-04A](04a-selection.md#broker-and-document-contract-audit) updates product, account and scope evidence. [News count checks](../status/gmie-04a.md#count-integrity) tighten fixture diagnostics. No additional route is ready to activate.
+
 Documentation checked 2026-12-17. The adapter exercised invented HTTP messages only. All real routes are disabled and **no route is authorized for a live smoke test**. The setup below can prepare an independent review. Rights remain scoped to exact fields, delivery account, use, retention and destination. The [rights matrix](rights.md) and [historical population blockers](../financial-research/historical-data-readiness.md) remain controlling. Configured runtime limits are local controls; no provider latency or account quota was measured.
 
 | Family and dataset | Documented route, parameters, account and configuration | Coverage, cost and unresolved gates |
