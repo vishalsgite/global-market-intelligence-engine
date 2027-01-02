@@ -39,6 +39,7 @@ public final class ProviderPayloads {
             "indicative_equilibrium_price", "reference_price", "indicative_equilibrium_quantity",
             "indicative_imbalance_quantity_total", "indicative_imbalance_quantity_market", "cas_eligible");
     private static final Set<String> OHLC_FIELDS = Set.of("open", "high", "low", "close", "volume", "ts");
+    private static final Set<String> NEWS_FIELDS = Set.of("heading", "summary", "thumbnail", "article_link", "published_time");
 
     private ProviderPayloads() { }
 
@@ -73,6 +74,29 @@ public final class ProviderPayloads {
         @Override public String toString() { return "ProviderNews[published=" + published + "]"; }
     }
 
+    /** Page-local checks only. Returned keys include explicitly empty groups. No assertion of issuer or story coverage. */
+    public record NewsPage(int number, int size, long totalPages, long totalRecords, int delivered,
+            Set<String> returnedKeys, boolean consistent) {
+        public NewsPage {
+            returnedKeys = Set.copyOf(returnedKeys);
+            consistent &= totalsMatch(number, size, totalPages, totalRecords, delivered);
+        }
+
+        public boolean consistentTotals() {
+            return totalsMatch(number, size, totalPages, totalRecords, delivered);
+        }
+
+        private static boolean totalsMatch(int number, int size, long pages, long records, int delivered) {
+            if (records == 0) return number == 1 && (pages == 0 || pages == 1) && delivered == 0;
+            // A grouped response may count tags differently. Require positive evidence before accepting a full page.
+            return number >= 1 && size >= 1 && records > 0 && number <= pages
+                    && pages == 1 + (records - 1) / size
+                    && delivered == Math.min(size, records - (long) (number - 1) * size);
+        }
+
+        @Override public String toString() { return "NewsPage[number=" + number + ", consistent=" + consistent + "]"; }
+    }
+
     public record Publication(ProviderRequest.Product source, Optional<String> guid, URI document,
             Optional<Instant> published, Instant received) implements Item {
         @Override public Optional<Instant> sourceTime() { return published; }
@@ -103,7 +127,14 @@ public final class ProviderPayloads {
         }
     }
 
-    record Decoded(State state, List<Item> items, Instant received) { }
+    record Decoded(State state, List<Item> items, Instant received, Optional<NewsPage> newsPage) {
+        Decoded {
+            items = List.copyOf(items);
+        }
+        Decoded(State state, List<Item> items, Instant received) {
+            this(state, items, received, Optional.empty());
+        }
+    }
     static final class InvalidPayload extends RuntimeException { }
     record TextPermissions(boolean headline, boolean summary) { }
 
@@ -239,38 +270,50 @@ public final class ProviderPayloads {
 
     private static Decoded news(ProviderRequest request, JsonNode envelope, JsonNode data, int maximum, Instant receipt,
             TextPermissions fields) {
-        var page = object(envelope.path("metadata").path("page"));
+        var metadata = object(envelope.path("metadata"));
+        var page = object(metadata.path("page"));
+        if (envelope.size() != 3 || metadata.size() != 1 || page.size() != 4) throw new InvalidPayload();
         if (integer(page.path("page_number")) != request.page() || integer(page.path("page_size")) != request.pageSize()) throw new InvalidPayload();
         var totalPages = integer(page.path("total_pages"));
         var totalRecords = integer(page.path("total_records"));
-        if (totalPages < 0 || totalRecords < 0 || totalRecords > 0 && request.page() > totalPages
+        if (totalPages < 0 || totalRecords < 0 || request.page() > Math.max(totalPages, 1)
+                || totalRecords > 0 && totalPages == 0
                 || data.size() > request.keys().size()) throw new InvalidPayload();
         var output = new ArrayList<Item>();
-        var seen = new HashSet<News>();
-        boolean partial = totalPages > 1;
+        // Raw URL spelling matters here. URI.equals can collapse distinct wire representations.
+        record Row(String tag, String url, Instant published, Optional<String> heading, Optional<String> summary) { }
+        var seen = new HashSet<Row>();
+        var oldest = receipt.minus(java.time.Duration.ofDays(7));
         int delivered = 0;
         for (var entry : data.properties()) {
             var key = entry.getKey();
             if (!request.keys().contains(key)) throw new InvalidPayload();
             for (var row : array(entry.getValue(), maximum)) {
-                if (++delivered > maximum) throw new InvalidPayload();
+                if (++delivered > maximum || !NEWS_FIELDS.containsAll(object(row).propertyNames())) throw new InvalidPayload();
                 var time = Instant.ofEpochMilli(integer(row.path("published_time")));
-                if (time.isAfter(receipt) || time.isBefore(receipt.minus(java.time.Duration.ofDays(8)))) {
-                    partial = true;
-                    continue;
+                if (time.isAfter(receipt) || time.isBefore(oldest)) continue;
+                var url = newsText(row.path("article_link"), 1024);
+                var heading = fields.headline() ? Optional.of(newsText(row.path("heading"), 512)) : Optional.<String>empty();
+                var summary = fields.summary() && row.hasNonNull("summary")
+                        ? Optional.of(newsText(row.path("summary"), 4096)) : Optional.<String>empty();
+                if (seen.add(new Row(key, url, time, heading, summary))) {
+                    output.add(new News(key, link(url), time, heading, summary, receipt));
                 }
-                var item = new News(key, link(text(row.path("article_link"), 1024)), time,
-                        fields.headline() ? Optional.of(text(row.path("heading"), 512)) : Optional.empty(),
-                        fields.summary() ? optionalText(row.path("summary"), 4096) : Optional.empty(), receipt);
-                if (seen.add(item)) output.add(item);
             }
         }
-        // A positive count and a truncated response must never establish a checked cohort.
-        // Cross-tag syndication can repeat an article, so ambiguous counts are partial.
         if (totalRecords == 0 && delivered > 0) throw new InvalidPayload();
-        if (totalPages == 1 && (totalRecords != delivered || delivered != output.size()
-                || delivered > request.pageSize())) partial = true;
-        return batch(output, partial || !data.isEmpty() && data.size() != request.keys().size(), receipt);
+        var info = new NewsPage(request.page(), request.pageSize(), totalPages, totalRecords, delivered,
+                Set.copyOf(data.propertyNames()), delivered == output.size());
+        boolean partial = totalPages > 1 || !info.consistent() || !data.isEmpty() && data.size() != request.keys().size();
+        return new Decoded(partial ? State.PARTIAL : output.isEmpty() ? State.EMPTY_UNCONFIRMED : State.COMPLETE,
+                output, receipt, Optional.of(info));
+    }
+
+    private static String newsText(JsonNode node, int maximum) {
+        var value = text(node, maximum);
+        // UTF-8 encoding replaces unpaired surrogates, which would make distinct inputs share an exact key.
+        if (value.codePoints().anyMatch(c -> Character.getType(c) == Character.SURROGATE)) throw new InvalidPayload();
+        return value;
     }
 
     private static Decoded feed(ProviderRequest request, byte[] body, int maximum, Instant receipt) throws Exception {

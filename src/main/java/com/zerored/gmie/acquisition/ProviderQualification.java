@@ -15,7 +15,8 @@ import java.util.function.Supplier;
 
 /** Additional product-level restrictions. This never grants an Entitlement or selects a real transport. */
 public final class ProviderQualification {
-    public enum Field { MASTER, PRICE, CLOCKS, SYMBOL, PREVIOUS_CLOSE, OHLC, VOLUME, OPEN_INTEREST }
+    public enum Field { MASTER, PRICE, CLOCKS, SYMBOL, PREVIOUS_CLOSE, OHLC, VOLUME, OPEN_INTEREST,
+        NEWS_TAG, NEWS_URL, NEWS_PAGE, HEADLINE, SUMMARY }
     public enum Use { DISPATCH, NORMALIZE, FINGERPRINT, STORE, READ, DERIVE, RELEASE, HISTORY, BACKUP, TRAIN }
 
     public record Account(String installation, String account, String group, String geography, String recipient,
@@ -46,7 +47,11 @@ public final class ProviderQualification {
             Objects.requireNonNull(dataset);
             Objects.requireNonNull(product);
             instruments = Set.copyOf(instruments);
-            instruments.forEach(ProviderRequest::checkGlobalKey);
+            if (product == Product.UPSTOX_INSTRUMENT_NEWS) {
+                if (instruments.size() != 50 || instruments.stream().anyMatch(key -> !key.matches("NSE_EQ\\|[A-Z0-9]{12}"))) {
+                    throw new IllegalArgumentException("A qualified news cycle requires the exact NIFTY roster");
+                }
+            } else instruments.forEach(ProviderRequest::checkGlobalKey);
             credential.ifPresent(com.zerored.gmie.source.SourceCatalog::identifier);
             identifier(permissionEdition);
             if (product.requiresToken() != credential.isPresent() || !dataset.capabilities().contains(product.capability)
@@ -103,8 +108,17 @@ public final class ProviderQualification {
         }
     }
 
+    String projection() {
+        return pinned.fields().stream().sorted().map(Enum::name).collect(java.util.stream.Collectors.joining(","));
+    }
+
+    boolean includes(Field field) { return pinned.fields().contains(field); }
+
     private boolean readableFields() {
         var fields = pinned.fields();
+        if (scope().product() == Product.UPSTOX_INSTRUMENT_NEWS) {
+            return fields.containsAll(Set.of(Field.NEWS_TAG, Field.NEWS_URL, Field.NEWS_PAGE, Field.CLOCKS));
+        }
         if (scope().product() == Product.UPSTOX_GLOBAL_MASTER) return fields.contains(Field.MASTER);
         return fields.contains(Field.CLOCKS) && fields.contains(Field.PRICE)
                 && fields.contains(scope().product().historical() ? Field.OHLC : Field.SYMBOL);
@@ -115,10 +129,14 @@ public final class ProviderQualification {
         if (scope().product() != request.product() || !scope().dataset().id().equals(plan.dataset())
                 || plan.environment() != scope().account().environment()
                 || !scope().instruments().containsAll(request.keys())
+                || request.product() == Product.UPSTOX_INSTRUMENT_NEWS && !request.matchesNewsRoster(scope().instruments())
                 || !permits(Use.DISPATCH, now) || !permits(Use.NORMALIZE, now)) return false;
         var fields = pinned.fields();
         if (scope().product() == Product.UPSTOX_GLOBAL_MASTER) {
             return fields.contains(Field.MASTER) && permits(Use.FINGERPRINT, now);
+        }
+        if (scope().product() == Product.UPSTOX_INSTRUMENT_NEWS) {
+            return readableFields() && permits(Use.FINGERPRINT, now) && permits(Use.DERIVE, now);
         }
         if (scope().product().category != com.zerored.gmie.source.SourceCatalog.Category.MARKET) return false;
         return readableFields();
@@ -134,6 +152,10 @@ public final class ProviderQualification {
                     && (q.openInterest().isEmpty() || fields.contains(Field.OPEN_INTEREST));
             case ProviderPayloads.Candle c -> (c.volume().isEmpty() || fields.contains(Field.VOLUME))
                     && (c.openInterest().isEmpty() || fields.contains(Field.OPEN_INTEREST));
+            case ProviderPayloads.News n -> scope().product() == Product.UPSTOX_INSTRUMENT_NEWS
+                    && scope().instruments().contains(n.instrumentTag())
+                    && (n.headline().isEmpty() || fields.contains(Field.HEADLINE))
+                    && (n.summary().isEmpty() || fields.contains(Field.SUMMARY));
             case GlobalMaster ignored -> fields.contains(Field.MASTER);
             default -> false;
         };

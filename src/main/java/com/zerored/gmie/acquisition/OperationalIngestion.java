@@ -326,6 +326,12 @@ public final class OperationalIngestion implements AutoCloseable {
 
     private Report process(ProviderAcquisition.Plan plan, Handoff accepted, Duration delay) {
         var response = accepted.accepted();
+        if (plan.request().product() == Product.UPSTOX_INSTRUMENT_NEWS
+                && runtime.qualification(Product.UPSTOX_INSTRUMENT_NEWS) != null) {
+            // A qualified route may persist only through its generation-fenced page transaction.
+            return report(plan, response.diagnostics(), List.of(simple(0, State.MISSING_AUTHORITY)),
+                    Progress.PENDING, Optional.empty(), Optional.empty(), delay);
+        }
         if (response.items().isEmpty()) {
             return report(plan, response.diagnostics(), List.of(simple(0, transport(response.diagnostics().state()))),
                     Progress.NO_CHANGE, Optional.empty(), Optional.empty(), delay);
@@ -467,21 +473,31 @@ public final class OperationalIngestion implements AutoCloseable {
     public Report publisher(JournalRequest.Policy policy, NewsModel.Delivery published, Observation attestation,
             Entitlement textRights, TemporalEvidence.Cut cut) {
         return structured(policy, () -> {
-            var edition = published.edition();
-            if (!policy.dataset().definitionVersion().equals(SourceCatalog.NEWS_FIXTURE_SCHEMA)
-                    || !edition.pointer().revision().equals(attestation.claim().revision())
-                    || cut.mode() != TemporalEvidence.Mode.SYNTHETIC || cut.use() != TemporalEvidence.Use.KNOWN_CONTEXT
-                    || cut.decisionAt().isAfter(runtime.fixtureTime())
-                    || !attestation.temporal().clocks().containsKey(TemporalEvidence.Field.SOURCE_PUBLICATION)) {
-                throw new IllegalArgumentException("Publisher evidence lacks scope or qualified source time");
-            }
-            if (attestation.claim().change() == Observation.Change.WITHDRAWAL) {
-                if (edition.article().isPresent() || attestation.value().isPresent()) throw new IllegalArgumentException("Invalid withdrawal");
-            } else if (edition.marker(policy.dataset(), textRights, cut).filter(marker -> attestation.value().filter(marker::equals).isPresent()).isEmpty()) {
-                throw new IllegalArgumentException("Publisher assertion is not independently attested");
-            }
+            checkPublisher(runtime, policy, published, attestation, textRights, cut);
             return List.of(attestation);
         });
+    }
+
+    static void checkPublisher(ProviderAcquisition runtime, JournalRequest.Policy policy, NewsModel.Delivery published,
+            Observation attestation, Entitlement textRights, TemporalEvidence.Cut cut) {
+        var edition = published.edition();
+        if (!policy.dataset().definitionVersion().equals(SourceCatalog.NEWS_FIXTURE_SCHEMA)
+                || !edition.pointer().revision().equals(attestation.claim().revision())
+                || cut.mode() != TemporalEvidence.Mode.SYNTHETIC || cut.use() != TemporalEvidence.Use.KNOWN_CONTEXT
+                || cut.decisionAt().isAfter(runtime.fixtureTime())
+                || !attestation.temporal().clocks().containsKey(TemporalEvidence.Field.SOURCE_PUBLICATION)) {
+            throw new IllegalArgumentException("Publisher evidence lacks scope or qualified source time");
+        }
+        if (attestation.claim().change() == Observation.Change.WITHDRAWAL) {
+            if (edition.article().isPresent() || attestation.value().isPresent()) throw new IllegalArgumentException("Invalid withdrawal");
+        } else if (edition.marker(policy.dataset(), textRights, cut).filter(marker -> attestation.value().filter(marker::equals).isPresent()).isEmpty()) {
+            throw new IllegalArgumentException("Publisher assertion is not independently attested");
+        }
+    }
+
+    /** Explicit bounded traversal. No scheduling or network activity on construction. */
+    public NewsCycle newsCycle(NewsUniverse universe, JournalRequest.Policy progress, NewsCycle.Config config) {
+        return new NewsCycle(runtime, journal, news, universe, progress, config);
     }
 
     private Report structured(JournalRequest.Policy policy, Supplier<List<Observation>> normalized) {

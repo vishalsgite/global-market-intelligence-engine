@@ -72,11 +72,29 @@ class FixtureV1UpgradeIT {
             }
         }
         var priorTime = Instant.now().minusSeconds(2);
+        Flyway.configure().dataSource(url, FixtureDatabase.MIGRATOR, settings.migrationPassword())
+                .defaultSchema("gmie_fixture").schemas("gmie_fixture").createSchemas(false).cleanDisabled(true)
+                .locations("classpath:db/gmie-fixture").target("2").load().migrate();
+        var generation = UUID.randomUUID();
+        try (var connection = DriverManager.getConnection(url, FixtureDatabase.MIGRATOR, settings.migrationPassword());
+             var insert = connection.prepareStatement("""
+                     INSERT INTO gmie_fixture.checkpoint(provider,dataset,route,environment,partition_id,
+                        generation,version,cursor_kind,cursor_value,category,expires_ns,retention_evidence)
+                     VALUES (?,?,'IN_MEMORY','SYNTHETIC','legacy',?,7,'OPAQUE','prior','ECONOMIC',?,'{}'::jsonb)
+                     """)) {
+            insert.setString(1, dataset.provider().name());
+            insert.setString(2, dataset.name());
+            insert.setObject(3, generation);
+            insert.setBigDecimal(4, deadline);
+            assertEquals(1, insert.executeUpdate());
+        }
         var session = FixtureDatabase.activate(settings);
         var appTime = Instant.now().plusSeconds(10);
         var clock = Clock.fixed(appTime, ZoneOffset.UTC);
         var journal = new FixtureJournal(session, clock);
         var policy = policy(dataset, clock, retention);
+        assertEquals(new JournalRequest.Checkpoint("legacy", generation, 7, new JournalRequest.Opaque("prior")),
+                journal.checkpoint(policy, "legacy").orElseThrow());
         var cut = new TemporalEvidence.Cut(appTime, appTime, TemporalEvidence.Mode.SYNTHETIC,
                 TemporalEvidence.Use.KNOWN_CONTEXT, Optional.empty());
         assertEquals(FixtureJournal.QueryStatus.WITHHELD,
@@ -88,7 +106,9 @@ class FixtureV1UpgradeIT {
                      SELECT count(*) FILTER (WHERE version='2' AND success),
                             max(checksum) FILTER (WHERE version='1' AND success),
                             (SELECT source_evidence->>'fixture' FROM gmie_fixture.evidence),
-                            (SELECT expires_ns FROM gmie_fixture.evidence)
+                            (SELECT expires_ns FROM gmie_fixture.evidence),
+                            count(*) FILTER (WHERE version='3' AND success),
+                            (SELECT count(*) FROM gmie_fixture.news_receipt)
                      FROM gmie_fixture.flyway_schema_history
                      """)) {
             assertTrue(rows.next());
@@ -96,6 +116,8 @@ class FixtureV1UpgradeIT {
             assertEquals(checksum, rows.getInt(2));
             assertEquals("v1-immutable", rows.getString(3));
             assertEquals(deadline, rows.getBigDecimal(4));
+            assertEquals(1, rows.getInt(5));
+            assertEquals(0, rows.getInt(6));
         }
         assertEquals(1, journal.purgeExpired(256));
         assertEquals(FixtureJournal.Outcome.WITHHELD, journal.append(policy, observation(original, priorTime)).outcome());

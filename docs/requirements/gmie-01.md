@@ -1,5 +1,7 @@
 # GMIE-01 decision and verification register
 
+[GMIE-04B.2](../status/gmie-04b2.md) binds [B005](../data-providers/04b2-news.md) to the approved dated universe. Require independent current acquisition and publication-time authority, consistent contiguous page evidence, separate issuer confirmation and original knowledge cuts. Preserve exact redelivery and uncertain origin as different cases. A completed traversal, an explicitly empty group and an omitted company must remain distinguishable. None grants a neutral observation or a training label.
+
 [GMIE-04B.1 design and evidence](../status/gmie-04b1.md) adds the [global crosswalk](../data-providers/04b1-upstox.md) to B001–B004 and B014. Require independent economic identity and dated source edition, role and recipient grants, exact authorized session spans, no retroactive knowledge and compatible reference prices. Unknown instruments remain out of scope. No history or training grant follows from a quote.
 
 [GMIE-04A field register](../status/gmie-04a.md#what-to-read-and-maintain) extends R02–R09 and R11. Require dated source and use authority, separate edition and receipt, distinct coverage, and an explicit unavailable result when any mandatory input is unresolved. R01 and R10 isolation and cost gates continue.

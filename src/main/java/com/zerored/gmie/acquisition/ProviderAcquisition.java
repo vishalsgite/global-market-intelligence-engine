@@ -115,7 +115,11 @@ public final class ProviderAcquisition implements AutoCloseable {
             Optional<Instant> lastObserved, Optional<Instant> retryNotBefore) { }
 
     /** Typed fields admitted for transient non-display use. Wire bytes never become output. */
-    public record Result(Diagnostics diagnostics, List<ProviderPayloads.Item> items) {
+    public record Result(Diagnostics diagnostics, List<ProviderPayloads.Item> items,
+                         Optional<ProviderPayloads.NewsPage> newsPage) {
+        public Result(Diagnostics diagnostics, List<ProviderPayloads.Item> items) {
+            this(diagnostics, items, Optional.empty());
+        }
         public Result { items = List.copyOf(items); }
         @Override public String toString() { return "ProviderResult[" + diagnostics + ", items=" + items.size() + "]"; }
     }
@@ -262,16 +266,20 @@ public final class ProviderAcquisition implements AutoCloseable {
             throw new IllegalArgumentException("Each configured product requires independent authority");
         }
         var directory = qualifications.get(Product.UPSTOX_GLOBAL_MASTER);
-        if (directory == null) throw new IllegalArgumentException("Missing independent directory authority");
-        var account = directory.scope().account();
+        if (directory == null && !qualifications.keySet().equals(Set.of(Product.UPSTOX_INSTRUMENT_NEWS))) {
+            throw new IllegalArgumentException("Missing independent directory authority");
+        }
+        var account = qualifications.values().iterator().next().scope().account();
         qualifications.forEach((product, permission) -> {
             var route = settings.routes().get(product);
             var scope = permission.scope();
+            // The news route takes its listing set from the effective membership proof, never a global directory.
+            boolean news = product == Product.UPSTOX_INSTRUMENT_NEWS;
             if (product != scope.product() || !scope.account().equals(account)
-                    || !scope.instruments().equals(route.instruments())
-                    || !directory.scope().instruments().containsAll(scope.instruments())
+                    || !news && (!scope.instruments().equals(route.instruments())
+                        || !directory.scope().instruments().containsAll(scope.instruments()))
                     || !scope.dataset().id().name().equals(route.dataset())
-                    || product.category != SourceCatalog.Category.MARKET || product.provider() != Family.UPSTOX) {
+                    || !news && product.category != SourceCatalog.Category.MARKET || product.provider() != Family.UPSTOX) {
                 throw new IllegalArgumentException("Mismatched account or product permission");
             }
             // Polling can advance only on complete coverage in one bounded response.
@@ -317,6 +325,20 @@ public final class ProviderAcquisition implements AutoCloseable {
 
     public Resolution sourceStatus(DatasetId id, SourceCatalog.Capability capability) {
         return catalog.resolve(id, capability, false).resolution();
+    }
+
+    boolean newsStorageAllowed(Plan plan, SourceCatalog.Dataset dataset, ProviderPayloads.TextPermissions projection) {
+        if (!projection.equals(textPermissions(plan, dataset))) return false;
+        for (var op : List.of(Operation.FINGERPRINT, Operation.RESEARCH)) {
+            if (projection.headline() && !permits(dataset, plan.environment(), "news-headline", op)
+                    || projection.summary() && !permits(dataset, plan.environment(), "news-summary", op)) return false;
+        }
+        return true;
+    }
+
+    boolean newsCapacity(int pageSize) {
+        var route = settings.routes().get(Product.UPSTOX_INSTRUMENT_NEWS);
+        return route != null && route.maxItems() >= pageSize;
     }
 
     Instant fixtureTime() { return clock.instant(); }
@@ -407,7 +429,11 @@ public final class ProviderAcquisition implements AutoCloseable {
                 || product == Product.UPSTOX_GLOBAL_MASTER && !permits(dataset, environment, "MASTER", Operation.FINGERPRINT)) {
             return Optional.of(State.UNAUTHORIZED);
         }
-        if (qualification != null && product != Product.UPSTOX_GLOBAL_MASTER) {
+        if (qualification != null && product == Product.UPSTOX_INSTRUMENT_NEWS
+                && !permits(dataset, environment, product.category.name(), Operation.FINGERPRINT)) {
+            return Optional.of(State.UNAUTHORIZED);
+        }
+        if (qualification != null && product.category == SourceCatalog.Category.MARKET && product != Product.UPSTOX_GLOBAL_MASTER) {
             if (plan.market().isEmpty() || !plan.market().orElseThrow().approved(qualification,
                     qualifications.get(Product.UPSTOX_GLOBAL_MASTER), plan.request(), route, clock.instant())) {
                 return Optional.of(State.UNQUALIFIED);
@@ -505,10 +531,13 @@ public final class ProviderAcquisition implements AutoCloseable {
         }
     }
 
-    private ProviderPayloads.TextPermissions textPermissions(Plan plan, SourceCatalog.Dataset dataset) {
+    ProviderPayloads.TextPermissions textPermissions(Plan plan, SourceCatalog.Dataset dataset) {
+        var grant = qualifications.get(plan.request().product());
         return new ProviderPayloads.TextPermissions(
-                permits(dataset, plan.environment(), "news-headline", Operation.DERIVE),
-                permits(dataset, plan.environment(), "news-summary", Operation.DERIVE));
+                (grant == null || grant.includes(ProviderQualification.Field.HEADLINE))
+                        && permits(dataset, plan.environment(), "news-headline", Operation.DERIVE),
+                (grant == null || grant.includes(ProviderQualification.Field.SUMMARY))
+                        && permits(dataset, plan.environment(), "news-summary", Operation.DERIVE));
     }
 
     private synchronized Optional<State> attemptGate(Product product, Optional<Poll> poll, boolean dispatch) {
@@ -536,7 +565,8 @@ public final class ProviderAcquisition implements AutoCloseable {
         decoded.items().stream().flatMap(item -> item.sourceTime().stream()).max(Instant::compareTo)
                 .filter(value -> route.observed.filter(previous -> !value.isAfter(previous)).isEmpty())
                 .ifPresent(value -> route.observed = Optional.of(value));
-        return result(product, decoded.state(), attempts, decoded.items());
+        var accepted = result(product, decoded.state(), attempts, decoded.items());
+        return new Result(accepted.diagnostics(), accepted.items(), decoded.newsPage());
     }
 
     private synchronized boolean failure(Product product, Optional<Poll> poll, State state, Instant retryAt) {

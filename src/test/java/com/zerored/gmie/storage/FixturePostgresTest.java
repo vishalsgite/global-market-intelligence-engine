@@ -8,6 +8,8 @@ import static org.junit.jupiter.api.Assertions.*;
 import com.zerored.gmie.acquisition.FixtureQuoteNormalization;
 import com.zerored.gmie.acquisition.GlobalMarketRoute;
 import com.zerored.gmie.acquisition.GlobalMaster;
+import com.zerored.gmie.acquisition.NewsCycle;
+import com.zerored.gmie.acquisition.NewsUniverseTest;
 import com.zerored.gmie.acquisition.ProviderQualification;
 import com.zerored.gmie.source.global.GlobalCalendar;
 import com.zerored.gmie.acquisition.IngestionMarket;
@@ -2122,7 +2124,8 @@ class FixturePostgresTest {
             providers.put(product.provider(), new ProviderAcquisition.ProviderPolicy(List.of(budget), 1, 3, Duration.ofSeconds(2)));
             routes.put(product, new ProviderAcquisition.RoutePolicy(input.getValue().id().name(), product.schema(),
                     keys.getOrDefault(product, Set.of()), List.of(budget), Duration.ofMillis(500),
-                    product == ProviderRequest.Product.UPSTOX_GLOBAL_HISTORY ? null : Duration.ofSeconds(permissions.isEmpty() ? 1 : 20),
+                    product == ProviderRequest.Product.UPSTOX_GLOBAL_HISTORY ? null
+                            : Duration.ofSeconds(permissions.isEmpty() || product == ProviderRequest.Product.UPSTOX_INSTRUMENT_NEWS ? 1 : 20),
                     8192, 32, 1, Duration.ofMillis(2), Duration.ofSeconds(1), true));
         }
         var grants = new ArrayList<Entitlement.Grant>();
@@ -2132,6 +2135,16 @@ class FixturePostgresTest {
                 var scope = new Entitlement.Scope(data.id(), Route.IN_MEMORY, category, Entitlement.Environment.SYNTHETIC,
                         Entitlement.Purpose.FIXTURE, Destination.IN_MEMORY, operation, data.entitlementReference());
                 grants.add(operationalGrant(clock, scope));
+            }
+            if (!permissions.isEmpty() && data.equals(datasets.get(ProviderRequest.Product.UPSTOX_INSTRUMENT_NEWS))) {
+                for (var field : List.of("news-headline", "news-summary", category)) {
+                    for (var op : field.equals(category) ? List.of(Operation.FINGERPRINT)
+                            : List.of(Operation.DERIVE, Operation.FINGERPRINT, Operation.RESEARCH)) {
+                        grants.add(operationalGrant(clock, new Entitlement.Scope(data.id(), Route.IN_MEMORY, field,
+                                Entitlement.Environment.SYNTHETIC, Entitlement.Purpose.FIXTURE, Destination.IN_MEMORY,
+                                op, data.entitlementReference())));
+                    }
+                }
             }
             if (data.equals(datasets.get(ProviderRequest.Product.UPSTOX_GLOBAL_MASTER))) {
                 grants.add(operationalGrant(clock, new Entitlement.Scope(data.id(), Route.IN_MEMORY, "MASTER",
@@ -2891,6 +2904,372 @@ class FixturePostgresTest {
         var coverage = news.engine(reopened, null).assess(omitted).coverage().get(scope);
         assertEquals(NewsModel.Coverage.PARTIAL, coverage.state());
         assertEquals(Optional.of(zero.pointer().revision()), coverage.monitoringEdition());
+    }
+
+    static final class NewsRun {
+        Clock clock() { return news.fixture.clock; }
+        final NewsFixture news;
+        final NewsEdition article;
+        final Instant decision;
+        final com.zerored.gmie.acquisition.NewsUniverse universe;
+        final Policy progress;
+        final NewsCycle.Config config = new NewsCycle.Config("bounded-wire", 30, 2, 3, 2, Duration.ofMinutes(3));
+        final java.util.concurrent.atomic.AtomicBoolean revoked = new java.util.concurrent.atomic.AtomicBoolean();
+        final List<OperationalIngestion.NewsLink> links;
+        final List<String> requests = new java.util.concurrent.CopyOnWriteArrayList<>();
+        final String row;
+
+        NewsRun(String name) {
+            news = new NewsFixture(name, true);
+            var source = news.edition("original", Observation.Change.ORIGINAL, null, "Aurora reported higher profit.", 18);
+            var published = news.fixture.created.plusSeconds(15).truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+            article = new NewsEdition(source.delivery(), withClock(source.marker(), Field.SOURCE_PUBLICATION, published));
+            var url = java.net.URI.create("https://example.invalid/report");
+            links = List.of(new OperationalIngestion.NewsLink("NSE_EQ|XY0000000011", url, published, news.policy,
+                    article.delivery(), article.marker(), news.permissions(null)));
+            decision = news.fixture.created.plusSeconds(35);
+            news.fixture.clock.move(decision);
+            universe = NewsUniverseTest.universe(decision);
+            var base = new Fixture("b005-" + name).policy(news.fixture.clock, null, Category.PUBLICATION);
+            var dataset = new Dataset(base.dataset().id(), Route.IN_MEMORY, Set.of(Capability.SNAPSHOT),
+                    Set.of(Category.PUBLICATION), Qualification.QUALIFIED,
+                    ProviderRequest.Product.UPSTOX_INSTRUMENT_NEWS.schema(), "invented-grant");
+            progress = new Policy(dataset, Category.PUBLICATION, base.rights(), base.temporalPolicies());
+            row = """
+                    {"article_link":"%s","published_time":%d,"heading":"Aurora reported higher profit."}
+                    """.formatted(url, published.toEpochMilli()).strip();
+        }
+
+        OperationalIngestion ingestion(FixtureJournal journal, ProviderAcquisition.Transport transport) {
+            return ingestion(journal, transport, links);
+        }
+
+        OperationalIngestion ingestion(FixtureJournal journal, ProviderAcquisition.Transport transport,
+                List<OperationalIngestion.NewsLink> selected) {
+            var product = ProviderRequest.Product.UPSTOX_INSTRUMENT_NEWS;
+            var account = new ProviderQualification.Account("fixture", "wire-account", "cohort", "in", "local",
+                    Entitlement.Environment.SYNTHETIC);
+            var scope = new ProviderQualification.Scope(account, progress.dataset(), product, Set.copyOf(universe.keys()),
+                    Optional.of("invented-token-reference"), "wire-v1");
+            var window = new Window(decision.minusSeconds(60), decision.plusSeconds(3600));
+            var grant = new ProviderQualification.Grant(scope, window, decision.minusSeconds(1),
+                    java.util.EnumSet.allOf(ProviderQualification.Field.class),
+                    java.util.EnumSet.allOf(ProviderQualification.Use.class), RETENTION, false);
+            var permission = new ProviderQualification(grant, () -> revoked.get() ? Optional.empty() : Optional.of(grant),
+                    () -> Optional.of(new ProviderQualification.Credential(account.account(), scope.credential().orElseThrow(), window, false)));
+            var runtime = operationalRuntime(news.fixture.clock, Map.of(product, progress.dataset()), Map.of(), transport,
+                    Map.of(product, permission));
+            return new OperationalIngestion(runtime, journal, Map.of(), selected);
+        }
+
+        ProviderAcquisition.WireResponse response(ProviderRequest request, Duration timeout, int maxBytes) {
+            boolean second = request.uri().getQuery().contains("page_number=2");
+            requests.add(request.instrumentCount() + "/" + (second ? 2 : 1));
+            var data = request.instrumentCount() == 20 ? "\"NSE_EQ|XY0000000031\":[]"
+                    : second ? "\"NSE_EQ|XY0000000020\":[" + row.replace("report\"", "other\"") + "]"
+                    : "\"NSE_EQ|XY0000000011\":[" + row + "],\"NSE_EQ|XY0000000012\":[" + row + "]";
+            return wireJson("""
+                    {"status":"success","data":{%s},
+                     "metadata":{"page":{"page_number":%d,"page_size":2,"total_records":%d,"total_pages":%d}}}
+                    """.formatted(data, second ? 2 : 1, request.instrumentCount() == 20 ? 0 : 3, request.instrumentCount() == 20 ? 0 : 2));
+        }
+
+        Checkpoint checkpoint() {
+            return news.fixture.journal.checkpoint(progress, config.partition()).orElseThrow();
+        }
+    }
+
+    @Test
+    void newsCycleScheduledTraversalReopensWithSeparateTransportAndPublisherPopulations() throws Exception {
+        var run = new NewsRun("scheduled");
+        var f = run.news.fixture;
+        try (var ingestion = run.ingestion(f.journal, run::response)) {
+            var cycle = ingestion.newsCycle(run.universe, run.progress, run.config);
+            assertTrue(cycle.claim(Optional.empty()));
+            var completion = new java.util.concurrent.CompletableFuture<NewsCycle.Status>();
+            cycle.schedule(status -> {
+                if (status != NewsCycle.Status.PROGRESSED) completion.complete(status);
+            }).orElseThrow();
+            assertEquals(NewsCycle.Status.FINISHED, completion.get(20, java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(List.of("30/1", "20/1", "30/2"), run.requests);
+            var coverage = cycle.coverage().orElseThrow();
+            assertEquals(50, coverage.expected().size());
+            assertEquals(coverage.expected(), coverage.requested());
+            assertEquals(Set.of("NSE_EQ|XY0000000011", "NSE_EQ|XY0000000012", "NSE_EQ|XY0000000020"), coverage.observed());
+            assertEquals(Set.of("NSE_EQ|XY0000000031"), coverage.explicitEmpty());
+            assertEquals(46, coverage.omitted().size());
+            assertEquals(47, coverage.unresolved().size());
+            assertEquals(3, coverage.deliveries());
+            assertEquals(2, coverage.distinctProjections());
+            assertEquals(3, coverage.associations());
+            assertEquals(1, coverage.publisherRevisions());
+            assertEquals(1, f.countEvidence());
+            f.clock.move(run.decision.plusSeconds(30));
+            var consumer = run.news.consumer(f.journal, true, run.article);
+            var before = run.news.consumerRequest(30, null);
+            var after = run.news.consumerRequest(50, null);
+            assertTrue(consumer.retrieve(before).items().getFirst().events().isEmpty());
+            var events = consumer.retrieve(after).items().getFirst().events();
+            assertEquals(1, events.size());
+            assertEquals(Optional.of(run.decision), events.getFirst().editions().getFirst().journalVisible());
+            var journal = new FixtureJournal(FixtureDatabase.activate(configuration), f.clock);
+            assertEquals(consumer.retrieve(after), run.news.consumer(journal, true, run.article).retrieve(after));
+            var recovered = ingestion.newsCycle(run.universe, run.progress, run.config);
+            assertTrue(recovered.claim(Optional.of(run.checkpoint())));
+            assertEquals(coverage, recovered.coverage().orElseThrow());
+            assertEquals(NewsCycle.Status.FENCED, cycle.step());
+            assertEquals(NewsCycle.Status.FINISHED, recovered.step());
+            run.revoked.set(true);
+            assertTrue(recovered.coverage().isEmpty());
+            assertEquals(NewsCycle.Status.UNAUTHORIZED, recovered.step());
+        }
+    }
+
+    @Test
+    void newsCycleRollsBackBeforeCheckpointAndFencesAnInFlightOldWriter() throws Exception {
+        var run = new NewsRun("interrupt");
+        var f = run.news.fixture;
+        try (var faulty = run.ingestion(f.withFault(FixtureJournal.Boundary.BEFORE_CHECKPOINT), run::response)) {
+            var cycle = faulty.newsCycle(run.universe, run.progress, run.config);
+            assertTrue(cycle.claim(Optional.empty()));
+            assertThrows(InjectedFailure.class, cycle::step);
+            assertEquals(0, run.checkpoint().version());
+            assertEquals(0, f.countEvidence());
+        }
+        var received = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        try (var paused = run.ingestion(f.journal, (req, timeout, max) -> {
+            received.countDown();
+            if (!release.await(20, java.util.concurrent.TimeUnit.SECONDS)) throw new IllegalStateException();
+            return run.response(req, timeout, max);
+        }); var next = run.ingestion(new FixtureJournal(FixtureDatabase.activate(configuration), f.clock), run::response)) {
+            var former = paused.newsCycle(run.universe, run.progress, run.config);
+            var replacement = next.newsCycle(run.universe, run.progress, run.config);
+            assertTrue(former.claim(Optional.of(run.checkpoint())));
+            var pending = java.util.concurrent.CompletableFuture.supplyAsync(former::step);
+            try {
+                assertTrue(received.await(10, java.util.concurrent.TimeUnit.SECONDS));
+                var prior = run.checkpoint();
+                assertTrue(replacement.claim(Optional.of(prior)));
+                assertNotEquals(prior.generation(), run.checkpoint().generation());
+                assertFalse(next.newsCycle(run.universe, run.progress, run.config).claim(Optional.of(prior)));
+                assertEquals(NewsCycle.Status.PROGRESSED, replacement.step());
+            } finally {
+                release.countDown();
+            }
+            assertEquals(NewsCycle.Status.FENCED, pending.get(15, java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(1, run.checkpoint().version());
+            assertEquals(1, f.countEvidence());
+            var resumed = next.newsCycle(run.universe, run.progress, run.config);
+            assertTrue(resumed.claim(Optional.of(run.checkpoint())));
+            assertEquals(NewsCycle.Status.PROGRESSED, resumed.step());
+            assertEquals("20/1", run.requests.getLast());
+            assertEquals(NewsCycle.Status.PROGRESSED, resumed.step());
+            assertEquals("30/2", run.requests.getLast());
+            assertTrue(resumed.coverage().orElseThrow().paginationCompleted());
+            f.clock.move(run.decision.plus(run.config.validFor()));
+            assertEquals(NewsCycle.Status.STALE, resumed.step());
+            assertTrue(resumed.coverage().isEmpty());
+        }
+    }
+
+    @Test
+    void newsCycleRevocationDuringTransactionRollsBackPublisherAndPage() throws SQLException {
+        var run = new NewsRun("revoke");
+        var f = run.news.fixture;
+        var guarded = new FixtureJournal(session, f.clock, boundary -> {
+            if (boundary == FixtureJournal.Boundary.BEFORE_CHECKPOINT) run.revoked.set(true);
+        });
+        try (var ingestion = run.ingestion(guarded, run::response)) {
+            var cycle = ingestion.newsCycle(run.universe, run.progress, run.config);
+            assertTrue(cycle.claim(Optional.empty()));
+            assertEquals(NewsCycle.Status.UNAUTHORIZED, cycle.step());
+            assertEquals(0, run.checkpoint().version());
+            assertEquals(0, f.countEvidence());
+            assertTrue(cycle.coverage().isEmpty());
+        }
+    }
+
+    @Test
+    void newsCyclePostCommitInterruptionReconcilesFromJournalAndPurgeRemovesReceipts() throws Exception {
+        var run = new NewsRun("lost-ack");
+        var f = run.news.fixture;
+        try (var first = run.ingestion(f.withFault(FixtureJournal.Boundary.AFTER_COMMIT_BEFORE_VISIBILITY), run::response)) {
+            var cycle = first.newsCycle(run.universe, run.progress, run.config);
+            assertTrue(cycle.claim(Optional.empty()));
+            assertThrows(InjectedFailure.class, cycle::step);
+            assertEquals(1, f.countEvidence());
+            assertEquals(1, run.checkpoint().version());
+        }
+        var reopened = new FixtureJournal(FixtureDatabase.activate(configuration), f.clock);
+        try (var next = run.ingestion(reopened, run::response)) {
+            var resumed = next.newsCycle(run.universe, run.progress, run.config);
+            assertTrue(resumed.claim(Optional.of(run.checkpoint())));
+            f.clock.move(run.decision.plusSeconds(15));
+            assertEquals(1, reopened.recoverVisibility(run.news.policy));
+            assertEquals(0, reopened.recoverVisibility(run.news.policy));
+            assertEquals(NewsCycle.Status.PROGRESSED, resumed.step());
+            assertEquals(List.of("30/1", "20/1"), run.requests);
+            assertEquals(2, resumed.coverage().orElseThrow().receipts().size());
+            assertEquals(2, scalar("SELECT count(*) FROM gmie_fixture.news_receipt WHERE dataset='b005-lost-ack'"));
+            reviewExpire("evidence", f.dataset.name(), "0");
+            assertTrue(resumed.coverage().isEmpty());
+            reopened.purgeExpired(256);
+            assertEquals(0, scalar("SELECT count(*) FROM gmie_fixture.news_receipt WHERE dataset='b005-lost-ack'"));
+            assertTrue(reopened.checkpoint(run.progress, run.config.partition()).isEmpty());
+            assertFalse(next.newsCycle(run.universe, run.progress, run.config).claim(Optional.empty()));
+        }
+    }
+
+    @Test
+    void newsCycleAllFiftyObservedOnTwoIndependentTraversalsContributeOnlyOneAttestedStory() throws Exception {
+        var run = new NewsRun("repeat");
+        var f = run.news.fixture;
+        var groups = new ArrayList<Integer>();
+        try (var worker = run.ingestion(f.journal, (request, timeout, limit) -> {
+            groups.add(request.instrumentCount());
+            var query = request.uri().getQuery();
+            var tags = run.universe.keys().stream().filter(query::contains)
+                    .map(tag -> "\"" + tag + "\":[" + (tag.endsWith("11") ? run.row : run.row.replace("report\"", tag.substring(7) + "\"")) + "]")
+                    .collect(java.util.stream.Collectors.joining(","));
+            return wireJson("""
+                    {"status":"success","data":{%s},
+                     "metadata":{"page":{"page_number":1,"page_size":20,"total_records":%d,"total_pages":1}}}
+                    """.formatted(tags, request.instrumentCount()));
+        })) {
+            for (int repeat = 1; repeat <= 2; repeat++) {
+                var config = new NewsCycle.Config("cohort-" + repeat, 20, 20, 1, 1, Duration.ofMinutes(2));
+                var cycle = worker.newsCycle(run.universe, run.progress, config);
+                assertTrue(cycle.claim(Optional.empty()));
+                for (int i = 0; i < 3; i++) assertEquals(NewsCycle.Status.PROGRESSED, cycle.step());
+                assertEquals(NewsCycle.Status.FINISHED, cycle.step());
+                var report = cycle.coverage().orElseThrow();
+                assertEquals(50, report.expected().size());
+                assertEquals(report.expected(), report.requested());
+                assertEquals(report.expected(), report.observed());
+                assertTrue(report.unresolved().isEmpty());
+                assertEquals(50, report.deliveries());
+                assertEquals(50, report.distinctProjections());
+                assertEquals(50, report.associations());
+                assertEquals(1, report.publisherRevisions());
+                assertEquals(1, f.countEvidence());
+            }
+            assertEquals(List.of(20, 20, 10, 20, 20, 10), groups);
+        }
+    }
+
+    @Test
+    void newsCycleTakeoverRequiresCurrentIndependentPublisherAndUnchangedPlan() {
+        var run = new NewsRun("denied");
+        var f = run.news.fixture;
+        var link = run.links.getFirst();
+        var denied = new OperationalIngestion.NewsLink(link.tag(), link.document(), link.publication(), link.publisherPolicy(),
+                link.delivery(), link.attestation(), run.news.permissions("news-headline"));
+        try (var first = run.ingestion(f.journal, run::response);
+             var peer = run.ingestion(f.journal, run::response, List.of(denied));
+             var missing = run.ingestion(f.journal, run::response, List.of())) {
+            var cycle = first.newsCycle(run.universe, run.progress, run.config);
+            assertTrue(cycle.claim(Optional.empty()));
+            assertEquals(NewsCycle.Status.PROGRESSED, cycle.step());
+            var expected = run.checkpoint();
+            var changed = new NewsCycle.Config(run.config.partition(), 20, 2, 3, 2, run.config.validFor());
+            assertFalse(first.newsCycle(run.universe, run.progress, changed).claim(Optional.of(expected)));
+            assertFalse(peer.newsCycle(run.universe, run.progress, run.config).claim(Optional.of(expected)));
+            assertFalse(missing.newsCycle(run.universe, run.progress, run.config).claim(Optional.of(expected)));
+            assertEquals(expected, run.checkpoint());
+            assertEquals(NewsCycle.Status.PROGRESSED, cycle.step());
+        }
+    }
+
+    @Test
+    void newsCycleRetainsAccountBackoffAcrossTakeoverAndRejectsMovingTail() {
+        var run = new NewsRun("retry");
+        var f = run.news.fixture;
+        try (var first = run.ingestion(f.journal, (request, timeout, max) ->
+                new ProviderAcquisition.WireResponse(429, "application/json", Optional.of("7"), new byte[0]))) {
+            var cycle = first.newsCycle(run.universe, run.progress, run.config);
+            assertTrue(cycle.claim(Optional.empty()));
+            assertEquals(NewsCycle.Status.PROGRESSED, cycle.step());
+            assertEquals(ProviderAcquisition.State.THROTTLED,
+                    cycle.coverage().orElseThrow().receipts().getFirst().transport());
+        }
+        try (var next = run.ingestion(f.journal, (request, timeout, max) -> {
+            var reply = run.response(request, timeout, max);
+            if (!request.uri().getQuery().contains("page_number=2")) return reply;
+            return wireJson("""
+                    {"status":"success","data":{"NSE_EQ|XY0000000011":[%s],"NSE_EQ|XY0000000012":[%s]},
+                     "metadata":{"page":{"page_number":2,"page_size":2,"total_records":4,"total_pages":2}}}
+                    """.formatted(run.row, run.row));
+        })) {
+            var cycle = next.newsCycle(run.universe, run.progress, run.config);
+            assertTrue(cycle.claim(Optional.of(run.checkpoint())));
+            f.clock.move(run.decision.plusSeconds(7).minusNanos(1));
+            assertEquals(NewsCycle.Status.WAITING, cycle.step());
+            assertTrue(run.requests.isEmpty());
+            f.clock.move(run.decision.plusSeconds(7));
+            for (int i = 0; i < 3; i++) assertEquals(NewsCycle.Status.PROGRESSED, cycle.step());
+            assertEquals(List.of("20/1", "30/1", "30/2"), run.requests);
+            assertEquals(NewsCycle.Status.PARTIAL, cycle.step());
+            var report = cycle.coverage().orElseThrow();
+            assertEquals(List.of(new NewsCycle.Obligation(0, 2, true)), report.remaining());
+            assertEquals(com.zerored.gmie.acquisition.NewsReceipt.Outcome.INCONSISTENT, report.receipts().getLast().outcome());
+            assertEquals(50, report.unresolved().size());
+            assertEquals(4, report.deliveries());
+            assertEquals(2, report.associations());
+            assertEquals(1, report.publisherRevisions());
+        }
+    }
+
+    @Test
+    void newsCyclePublisherCorrectionAndWithdrawalRespectStrictNanosecondWitnessCuts() {
+        var run = new NewsRun("witness-cuts");
+        var news = run.news;
+        var f = news.fixture;
+        try (var worker = run.ingestion(f.journal, run::response)) {
+            var cycle = worker.newsCycle(run.universe, run.progress, run.config);
+            assertTrue(cycle.claim(Optional.empty()));
+            assertEquals(NewsCycle.Status.PROGRESSED, cycle.step());
+        }
+        var correction = news.edition("amended", Observation.Change.CORRECTION, run.article,
+                "Aurora reported lower profit.", 42);
+        var withdrawal = news.edition("withdrawn", Observation.Change.WITHDRAWAL, correction, "", 62);
+        var second = f.created.plusSeconds(50);
+        var third = f.created.plusSeconds(70);
+        f.clock.move(second);
+        assertEquals(CORRECTION, f.journal.append(news.policy, correction.marker()).outcome());
+        f.clock.move(third);
+        assertEquals(WITHDRAWAL, f.journal.append(news.policy, withdrawal.marker()).outcome());
+        f.clock.move(third.plusSeconds(2));
+        var engine = news.engine(f.journal, null);
+        var reopened = news.engine(new FixtureJournal(FixtureDatabase.activate(configuration), f.clock), null);
+        var deliveries = List.of(run.article.delivery(), correction.delivery(), withdrawal.delivery());
+        for (var witness : List.of(run.decision, second, third)) {
+            for (int nanos = -1; nanos <= 1; nanos++) {
+                var at = witness.plusNanos(nanos);
+                var request = new NewsModel.Request(operationalCut(at), Optional.empty(), new EventModel.Forecast(1),
+                        deliveries, Set.of(), List.of());
+                var report = engine.assess(request);
+                assertEquals(report, reopened.assess(request));
+                if (!at.isAfter(run.decision)) {
+                    assertTrue(report.events().isEmpty());
+                } else if (at.isAfter(third)) {
+                    // The current snapshot drops the story. A withdrawal event requires a prior snapshot.
+                    assertTrue(report.events().isEmpty());
+                    assertTrue(report.sources().stream().anyMatch(s -> s.state() == NewsModel.State.WITHDRAWN));
+                    var compared = new NewsModel.Request(operationalCut(at), Optional.of(operationalCut(third)),
+                            new EventModel.Forecast(1), deliveries, Set.of(), List.of());
+                    var delta = engine.assess(compared);
+                    assertEquals(delta, reopened.assess(compared));
+                    assertEquals(1, delta.events().size());
+                    assertEquals(NewsModel.State.WITHDRAWN, delta.events().getFirst().state());
+                } else {
+                    var expected = at.isAfter(second) ? correction : run.article;
+                    assertEquals(1, report.events().size());
+                    assertEquals(expected.marker().claim().revision(),
+                            report.events().getFirst().findings().getFirst().support().revision());
+                }
+            }
+        }
     }
 
     private record NewsEdition(NewsModel.Delivery delivery, Observation marker) { }

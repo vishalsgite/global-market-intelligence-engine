@@ -1,5 +1,7 @@
 # Owner provider readiness checklist
 
+[04B.2 readiness](../status/gmie-04b2.md#readiness) supersedes earlier B005 implementation gaps for synthetic traversal, recovery and independently attested news. The [contract and account gates](04b2-news.md) remain open. No authenticated articles or authorized real company coverage.
+
 [04B.1 readiness](../status/gmie-04b1.md#readiness) supersedes older gap descriptions for the invented global paths. B001 file processing, B002 level, B003 historical close, B004 one-minute close and B014 derived comparison have synthetic coverage. Operational authorization, real file, calendar, per-instrument availability, adjustment, licensed storage and a consumer contract for changes remain open.
 
 [GMIE-04A](04a-selection.md#broker-and-document-contract-audit) updates product, account and scope evidence. [News count checks](../status/gmie-04a.md#count-integrity) tighten fixture diagnostics. No additional route is ready to activate.

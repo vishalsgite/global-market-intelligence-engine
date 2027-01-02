@@ -1,5 +1,7 @@
 # Source entitlements, usage rights and owner decisions
 
+For [B005](04b2-news.md) require independent rights for each field, purpose and recipient. Only invented-grant exercises are approved here. Even a URL or headline fingerprint needs permission. No raw payload, linked body, image, redistribution, embedding, backup, training or implicit historical entitlement. Keep real news and model use closed.
+
 See the [GMIE-04A use-by-use decisions](04a-selection.md#rights-ledger-and-lifecycle) before interpreting product capability. Private market research, article processing, derived features, evaluation and model retention require distinct checks. Unknown uses stay denied.
 
 The Phase 4.1B.1 + 4.1C.1 owner authorization covers implementation and invented transport fixtures only. Actual acquisition and each additional intended use still need independent evidence and authorization. [Route checklist](adapter-readiness.md)

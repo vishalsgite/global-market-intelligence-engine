@@ -2,6 +2,9 @@ package com.zerored.gmie.storage;
 
 import static com.zerored.gmie.storage.FixtureDatabase.epochNanos;
 
+import com.zerored.gmie.acquisition.NewsCycle;
+import com.zerored.gmie.acquisition.NewsReceipt;
+import com.zerored.gmie.acquisition.ProviderRequest;
 import com.zerored.gmie.evidence.DeliveryReceipt;
 import com.zerored.gmie.evidence.Eligibility;
 import com.zerored.gmie.evidence.EvidenceValidator;
@@ -29,9 +32,13 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.json.JsonMapper;
 
 /** PostgreSQL-authoritative synthetic evidence, reconciliation and cutoff views. */
 public final class FixtureJournal {
@@ -52,6 +59,13 @@ public final class FixtureJournal {
     public record BatchResult(Progress progress, List<Disposition> dispositions) {
         public BatchResult { dispositions = List.copyOf(dispositions); }
     }
+    public record PublisherFact(Policy policy, Observation observation) { }
+    public record NewsProgress(Checkpoint checkpoint, List<NewsReceipt> receipts) {
+        public NewsProgress { receipts = List.copyOf(receipts); }
+    }
+    private static final JsonMapper NEWS_JSON = JsonMapper.builder()
+            .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES,
+                    DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
     public record View(QueryStatus status, Optional<Observation> observation, Optional<Eligibility.Decision> decision) { }
     public record ResearchView(QueryStatus status, Optional<Observation> observation, Optional<Eligibility.Decision> decision,
             Optional<Instant> journalVisibleAt, boolean knownLater) { }
@@ -96,37 +110,42 @@ public final class FixtureJournal {
         if (start.version() != 0) {
             throw new IllegalArgumentException("Initial checkpoint version must be zero");
         }
-        return database.write(connection -> {
-            var retention = retention(policy);
-            var now = FixtureRetention.storageNow(connection);
-            if (!retention.allowed() || !retention.deadline(now, database.settings().retention()).isAfter(now)
-                    || !permit(policy, Operation.AUTO_ACQUIRE, Destination.IN_MEMORY).allowed()) {
-                return false;
+        return database.write(connection -> openCheckpoint(connection, policy, start, false));
+    }
+
+    private boolean openCheckpoint(Connection connection, Policy policy, Checkpoint start, boolean news) throws SQLException {
+        var retention = retention(policy);
+        var now = FixtureRetention.storageNow(connection);
+        if (!retention.allowed() || !retention.deadline(now, database.settings().retention()).isAfter(now)
+                || !permit(policy, Operation.AUTO_ACQUIRE, Destination.IN_MEMORY).allowed()) {
+            return false;
+        }
+        var floor = replayFloor(connection, policy, null);
+        if (floor != null && (!(start.cursor() instanceof JournalRequest.Poll poll)
+                || !poll.watermark().isAfter(floor) || poll.watermark().isAfter(now))) {
+            return false;
+        }
+        try (var statement = connection.prepareStatement("""
+                INSERT INTO checkpoint(provider,dataset,route,environment,partition_id,generation,version,cursor_kind,
+                        cursor_value,expires_ns,category,retention_evidence,news_cycle,sealed)
+                VALUES (?,?,'IN_MEMORY','SYNTHETIC',?,?,0,?,?,?,?,?::jsonb,?,?) ON CONFLICT DO NOTHING
+                """)) {
+            bindScope(statement, policy);
+            statement.setString(3, start.partition());
+            statement.setObject(4, start.generation());
+            statement.setString(5, start.cursor().format());
+            statement.setString(6, start.cursor().value());
+            statement.setBigDecimal(7, epochNanos(retention.deadline(now, database.settings().retention())));
+            statement.setString(8, policy.category().name());
+            statement.setString(9, EvidenceDocument.retention(retention));
+            statement.setBoolean(10, news);
+            statement.setBoolean(11, news);
+            boolean opened = statement.executeUpdate() == 1;
+            if (opened) {
+                requireWriteRights(connection, policy, retention.deadline(now, database.settings().retention()), false);
             }
-            var floor = replayFloor(connection, policy, null);
-            if (floor != null && (!(start.cursor() instanceof JournalRequest.Poll poll)
-                    || !poll.watermark().isAfter(floor) || poll.watermark().isAfter(now))) {
-                return false;
-            }
-            try (var statement = connection.prepareStatement("""
-                    INSERT INTO checkpoint(provider,dataset,route,environment,partition_id,generation,version,cursor_kind,cursor_value,expires_ns,category,retention_evidence)
-                    VALUES (?,?,'IN_MEMORY','SYNTHETIC',?,?,0,?,?,?,?,?::jsonb) ON CONFLICT DO NOTHING
-                    """)) {
-                bindScope(statement, policy);
-                statement.setString(3, start.partition());
-                statement.setObject(4, start.generation());
-                statement.setString(5, start.cursor().format());
-                statement.setString(6, start.cursor().value());
-                statement.setBigDecimal(7, epochNanos(retention.deadline(now, database.settings().retention())));
-                statement.setString(8, policy.category().name());
-                statement.setString(9, EvidenceDocument.retention(retention));
-                boolean opened = statement.executeUpdate() == 1;
-                if (opened) {
-                    requireWriteRights(connection, policy, retention.deadline(now, database.settings().retention()), false);
-                }
-                return opened;
-            }
-        });
+            return opened;
+        }
     }
 
     public Optional<Checkpoint> checkpoint(Policy policy, String partition) {
@@ -138,6 +157,181 @@ public final class FixtureJournal {
             var value = checkpoint(connection, policy, key);
             return canRead(policy) && retentionActive(connection, policy) ? value : Optional.empty();
         });
+    }
+
+    private static final String NEWS_OWNER = """
+             WHERE provider=? AND dataset=? AND route='IN_MEMORY' AND environment='SYNTHETIC' AND partition_id=?
+               AND news_cycle AND generation=? AND version=? AND cursor_value=?
+               AND fixture_checkpoint_expiry(provider,dataset,partition_id)>fixture_now_ns()
+            """;
+
+    /** A fresh cycle cannot replace existing state. Explicit handoff changes ownership without extending the deadline. */
+    public Optional<NewsProgress> claimNews(Policy policy, String partition, String planHash,
+            Optional<Checkpoint> takeover, NewsCycle.Permit permit) {
+        if (!planHash.matches("[0-9a-f]{64}")) throw new IllegalArgumentException("Invalid news plan identifier");
+        var cursor = new JournalRequest.Opaque(planHash);
+        var next = new Checkpoint(partition, UUID.randomUUID(), takeover.map(Checkpoint::version).orElse(0L), cursor);
+        if (takeover.filter(c -> !partition.equals(c.partition()) || !cursor.equals(c.cursor())).isPresent()) return Optional.empty();
+        return database.write(connection -> {
+            if (!newsAuthorized(connection, policy, next, permit)) return Optional.empty();
+            var before = connection.setSavepoint();
+            if (takeover.isEmpty()) {
+                if (!openCheckpoint(connection, policy, next, true)) return Optional.empty();
+            } else {
+                try (var statement = connection.prepareStatement("UPDATE checkpoint SET generation=?" + NEWS_OWNER)) {
+                    statement.setObject(1, next.generation());
+                    bindNewsOwner(statement, 2, policy, takeover.orElseThrow());
+                    if (statement.executeUpdate() != 1) return Optional.empty();
+                }
+            }
+            var result = loadNews(connection, policy, next, permit);
+            if (result.isEmpty()) connection.rollback(before);
+            return result;
+        });
+    }
+
+    /** Serialize current progress reads with handoff, including when invoked inside an older historical read snapshot. */
+    public Optional<NewsProgress> readNews(Policy policy, Checkpoint expected, NewsCycle.Permit permit) {
+        return database.write(connection -> newsAuthorized(connection, policy, expected, permit)
+                ? loadNews(connection, policy, expected, permit) : Optional.empty());
+    }
+
+    private Optional<NewsProgress> loadNews(Connection connection, Policy policy, Checkpoint expected,
+            NewsCycle.Permit permit) throws SQLException {
+        if (!ownsNews(connection, policy, expected)) return Optional.empty();
+        var receipts = new ArrayList<NewsReceipt>();
+        try (var query = connection.prepareStatement("""
+                SELECT version,receipt::text FROM news_receipt
+                WHERE provider=? AND dataset=? AND route='IN_MEMORY' AND environment='SYNTHETIC' AND partition_id=?
+                ORDER BY version
+                """)) {
+            bindScope(query, policy);
+            query.setString(3, expected.partition());
+            try (var rows = query.executeQuery()) {
+                while (rows.next()) {
+                    if (rows.getLong(1) != receipts.size() + 1L) return Optional.empty();
+                    NewsReceipt receipt;
+                    try {
+                        receipt = NEWS_JSON.readValue(rows.getString(2), NewsReceipt.class);
+                    } catch (RuntimeException invalid) {
+                        throw new FixtureDatabase.StorageUnavailable("news ledger validation", null);
+                    }
+                    if (!expected.cursor().value().equals(receipt.planHash())) return Optional.empty();
+                    receipts.add(receipt);
+                }
+            }
+        }
+        if (receipts.size() != expected.version() || !permit.readable(receipts, this::canRead)
+                || !newsAuthorized(connection, policy, expected, permit)
+                || !ownsNews(connection, policy, expected)) return Optional.empty();
+        return Optional.of(new NewsProgress(expected, receipts));
+    }
+
+    /** Persist the receipt, publisher evidence and progress under the existing fixture writer guard in one transaction. */
+    public Optional<Checkpoint> commitNews(Policy policy, Checkpoint expected, NewsReceipt receipt,
+            List<PublisherFact> facts, NewsCycle.Permit permit) {
+        var supplied = List.copyOf(facts);
+        if (expected.version() >= 512 || !expected.cursor().value().equals(receipt.planHash())
+                || supplied.size() > database.settings().maxBatch()
+                || !supplied.isEmpty() && receipt.outcome() != NewsReceipt.Outcome.ACCEPTED) return Optional.empty();
+        var revisions = receipt.rows().stream().map(NewsReceipt.Row::publisherRevision).filter(id -> !id.isEmpty())
+                .collect(java.util.stream.Collectors.toSet());
+        if (!revisions.equals(supplied.stream().map(f -> f.observation().claim().revision().revisionId().key())
+                .collect(java.util.stream.Collectors.toSet()))) return Optional.empty();
+        var next = new Checkpoint(expected.partition(), expected.generation(), expected.version() + 1, expected.cursor());
+        var entries = new ArrayList<Entry>();
+        var committed = database.write(connection -> {
+            if (!newsAuthorized(connection, policy, expected, permit) || !ownsNews(connection, policy, expected)) return false;
+            var before = connection.setSavepoint();
+            for (var fact : supplied) {
+                if (fact.policy().category() != Category.PUBLICATION
+                        || !SourceCatalog.NEWS_FIXTURE_SCHEMA.equals(fact.policy().dataset().definitionVersion())
+                        || fact.observation().role() != Observation.Role.PUBLICATION_REFERENCE) {
+                    connection.rollback(before);
+                    return false;
+                }
+                var entry = append(connection, fact.policy(), fact.observation());
+                if (!entry.disposition().resolved() || entry.disposition().outcome() == Outcome.WITHDRAWAL) {
+                    connection.rollback(before);
+                    return false;
+                }
+                entries.add(entry);
+            }
+            if (!entries.isEmpty()) protectCheckpoint(connection, policy, expected, entries);
+            try (var statement = connection.prepareStatement("""
+                    INSERT INTO news_receipt(provider,dataset,route,environment,partition_id,version,generation,receipt)
+                    VALUES (?,?,'IN_MEMORY','SYNTHETIC',?,?,?,?::jsonb)
+                    """)) {
+                bindScope(statement, policy);
+                statement.setString(3, next.partition());
+                statement.setLong(4, next.version());
+                statement.setObject(5, next.generation());
+                statement.setString(6, NEWS_JSON.writeValueAsString(receipt));
+                statement.executeUpdate();
+            }
+            fault.at(Boundary.BEFORE_CHECKPOINT);
+            for (int i = 0; i < supplied.size(); i++) {
+                requireWriteRights(connection, supplied.get(i).policy(), entries.get(i).expires(), true);
+            }
+            if (!newsAuthorized(connection, policy, expected, permit) || !ownsNews(connection, policy, expected)) {
+                connection.rollback(before);
+                return false;
+            }
+            try (var statement = connection.prepareStatement("""
+                    UPDATE checkpoint SET version=version+1,
+                        expires_ns=fixture_checkpoint_expiry(provider,dataset,partition_id)
+                    """ + NEWS_OWNER)) {
+                bindNewsOwner(statement, 1, policy, expected);
+                if (statement.executeUpdate() != 1) {
+                    connection.rollback(before);
+                    return false;
+                }
+            }
+            return true;
+        });
+        if (!committed) return Optional.empty();
+        if (!entries.isEmpty()) {
+            fault.at(Boundary.AFTER_COMMIT_BEFORE_VISIBILITY);
+            var witnesses = new HashMap<Policy, List<Long>>();
+            for (int i = 0; i < supplied.size(); i++) {
+                witnesses.computeIfAbsent(supplied.get(i).policy(), ignored -> new ArrayList<>()).add(entries.get(i).id());
+            }
+            witnesses.forEach((publisher, ids) -> witness(publisher, ids.stream().distinct().toList()));
+        }
+        return Optional.of(next);
+    }
+
+    private boolean newsAuthorized(Connection connection, Policy policy, Checkpoint checkpoint, NewsCycle.Permit permit)
+            throws SQLException {
+        return policy.category() == Category.PUBLICATION
+                && ProviderRequest.Product.UPSTOX_INSTRUMENT_NEWS.schema().equals(policy.dataset().definitionVersion())
+                && checkpoint.cursor() instanceof JournalRequest.Opaque
+                && permit.matches(policy, checkpoint.partition(), checkpoint.cursor().value())
+                && canRead(policy) && mayStore(policy) && retentionActive(connection, policy)
+                && permit(policy, Operation.AUTO_ACQUIRE, Destination.IN_MEMORY).allowed()
+                && replayFloor(connection, policy, null) == null && permit.authorized(database.settings().retention());
+    }
+
+    private boolean ownsNews(Connection connection, Policy policy, Checkpoint expected) throws SQLException {
+        try (var statement = connection.prepareStatement("SELECT expires_ns FROM checkpoint" + NEWS_OWNER)) {
+            bindNewsOwner(statement, 1, policy, expected);
+            try (var result = statement.executeQuery()) {
+                if (!result.next()) return false;
+                var expiry = FixtureRetention.instant(result.getBigDecimal(1));
+                var rights = retention(policy);
+                return rights.allowed() && !rights.deadline(FixtureRetention.storageNow(connection),
+                        database.settings().retention()).isBefore(expiry);
+            }
+        }
+    }
+
+    private static void bindNewsOwner(PreparedStatement statement, int index, Policy policy, Checkpoint expected) throws SQLException {
+        statement.setString(index++, policy.dataset().id().provider().name());
+        statement.setString(index++, policy.dataset().id().name());
+        statement.setString(index++, expected.partition());
+        statement.setObject(index++, expected.generation());
+        statement.setLong(index++, expected.version());
+        statement.setString(index, expected.cursor().value());
     }
 
     public BatchResult appendBatch(Policy policy, Batch batch) {
@@ -177,7 +371,7 @@ public final class FixtureJournal {
                     entries.clear();
                     return new BatchResult(Progress.UNAUTHORIZED, List.of());
                 }
-                protectCheckpoint(connection, policy, batch, entries);
+                protectCheckpoint(connection, policy, batch.expected(), entries);
                 holdCheckpoint(connection, policy, batch, entries);
                 return new BatchResult(Progress.UNRESOLVED, dispositions);
             }
@@ -192,7 +386,7 @@ public final class FixtureJournal {
                 entries.clear();
                 return new BatchResult(Progress.UNAUTHORIZED, List.of());
             }
-            protectCheckpoint(connection, policy, batch, entries);
+            protectCheckpoint(connection, policy, batch.expected(), entries);
             updateCheckpoint(connection, policy, batch, entries);
             return new BatchResult(Progress.ADVANCED, dispositions);
         });
@@ -1053,12 +1247,12 @@ public final class FixtureJournal {
         }
     }
 
-    private static void protectCheckpoint(Connection connection, Policy policy, Batch batch, List<Entry> entries) throws SQLException {
+    private static void protectCheckpoint(Connection connection, Policy policy, Checkpoint expected, List<Entry> entries) throws SQLException {
         try (var statement = connection.prepareStatement("""
                 INSERT INTO checkpoint_dependency VALUES (?,?,'IN_MEMORY','SYNTHETIC',?,?) ON CONFLICT DO NOTHING
                 """)) {
             bindScope(statement, policy);
-            statement.setString(3, batch.expected().partition());
+            statement.setString(3, expected.partition());
             for (var entry : entries) {
                 if (entry.id() != 0) {
                     statement.setLong(4, entry.id());

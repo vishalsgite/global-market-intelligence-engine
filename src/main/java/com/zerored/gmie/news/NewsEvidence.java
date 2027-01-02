@@ -109,6 +109,12 @@ public final class NewsEvidence {
         }
     }
 
+    /** A transport grant alone cannot authorize comparing independent publisher evidence. */
+    public static boolean canCompareHeadline(Dataset dataset, Entitlement rights, Cut cut) {
+        return news(dataset) && permits(dataset, rights, cut, Operation.DERIVE, artifact(TextField.HEADLINE))
+                && permits(dataset, rights, cut, Operation.DERIVE, "news-metadata");
+    }
+
     static boolean news(Dataset dataset) {
         return dataset.id().provider().synthetic() && dataset.route() == Route.IN_MEMORY
                 && dataset.categories().contains(Category.PUBLICATION) && dataset.qualification() == SourceCatalog.Qualification.QUALIFIED

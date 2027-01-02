@@ -18,6 +18,8 @@ import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.function.Predicate;
 
 /** Closed set of read-only product routes. Document and article links are data, never request targets. */
 public final class ProviderRequest {
@@ -75,17 +77,7 @@ public final class ProviderRequest {
     private final Optional<NewsAuthority> newsAuthority;
     private final Optional<Unit> historyUnit;
 
-    private record NewsAuthority(ConstituentPlanner planner, ConstituentPlan.Request request,
-            List<NewsInstrument> instruments) {
-        boolean permitsAcquisitionAt(Instant now) {
-            if (now.isBefore(request.cut().decisionAt())) return false;
-            // Historical ordering evidence belongs to the original interpretation cut. A poll has its own knowledge cut.
-            var currentCut = new Cut(now, now, request.cut().mode(), TemporalEvidence.Use.KNOWN_CONTEXT, Optional.empty());
-            var current = new ConstituentPlan.Request(request.index(), currentCut, new ConstituentPlan.EventSpan(now, now),
-                    request.mentions());
-            return authorized(planner, current, instruments);
-        }
-    }
+    private record NewsAuthority(List<NewsInstrument> instruments, Set<String> roster, Predicate<Instant> current) { }
 
     public record NewsInstrument(ConstituentAuthority.CompanyId company, String isin) {
         public NewsInstrument {
@@ -150,35 +142,58 @@ public final class ProviderRequest {
 
     public static Optional<ProviderRequest> constituentNews(ConstituentPlanner planner, Cut cut,
             List<NewsInstrument> instruments, int page, int pageSize) {
-        instruments = List.copyOf(instruments);
-        var keys = instruments.stream().map(NewsInstrument::key).toList();
-        if (instruments.isEmpty() || instruments.size() > 30 || keys.stream().distinct().count() != keys.size()
+        var targets = checkedNews(instruments, page, pageSize);
+        var scope = new ConstituentPlan.EventSpan(cut.decisionAt(), cut.decisionAt());
+        var mentions = targets.stream().map(instrument -> new ConstituentPlan.Mention(new ConstituentPlan.Isin(instrument.isin()),
+                ConstituentPlan.MentionRole.DIRECT_SUBJECT, Optional.empty())).toList();
+        var plan = new ConstituentPlan.Request(ConstituentAuthority.INDEX, cut, scope, mentions);
+        return authority(planner, plan, targets).map(proof -> news(targets, page, pageSize, Set.of(), now -> {
+            if (now.isBefore(cut.decisionAt())) return false;
+            // A poll has its own knowledge cut, independent of the historical interpretation position.
+            var currentCut = new Cut(now, now, cut.mode(), TemporalEvidence.Use.KNOWN_CONTEXT, Optional.empty());
+            var current = new ConstituentPlan.Request(plan.index(), currentCut, new ConstituentPlan.EventSpan(now, now), mentions);
+            return authority(planner, current, targets).filter(proof::equals).isPresent();
+        }));
+    }
+
+    static ProviderRequest pinnedNews(NewsUniverse universe, List<NewsInstrument> instruments, int page, int pageSize) {
+        var targets = checkedNews(instruments, page, pageSize);
+        if (!universe.instruments().containsAll(targets)) throw new IllegalArgumentException("Outside the dated roster");
+        return news(targets, page, pageSize, Set.copyOf(universe.keys()), universe::current);
+    }
+
+    private static List<NewsInstrument> checkedNews(List<NewsInstrument> instruments, int page, int pageSize) {
+        var targets = List.copyOf(instruments);
+        if (targets.isEmpty() || targets.size() > 30 || targets.stream().map(NewsInstrument::key).distinct().count() != targets.size()
                 || page < 1 || page > 100 || pageSize < 1 || pageSize > 100) {
             throw new IllegalArgumentException("Invalid bounded instrument-news page");
         }
-        var scope = new ConstituentPlan.EventSpan(cut.decisionAt(), cut.decisionAt());
-        var mentions = instruments.stream().map(instrument -> new ConstituentPlan.Mention(new ConstituentPlan.Isin(instrument.isin()),
-                ConstituentPlan.MentionRole.DIRECT_SUBJECT, Optional.empty())).toList();
-        var plan = new ConstituentPlan.Request(ConstituentAuthority.INDEX, cut, scope, mentions);
-        if (!authorized(planner, plan, instruments)) return Optional.empty();
-        return Optional.of(new ProviderRequest(Product.UPSTOX_INSTRUMENT_NEWS, "?category=instrument_keys&instrument_keys="
-                + encode(String.join(",", keys)) + "&page_number=" + page + "&page_size=" + pageSize,
-                keys, page, pageSize, Optional.empty(), Optional.empty(), Optional.of(new NewsAuthority(planner, plan, instruments)), Optional.empty()));
+        return targets;
     }
 
-    private static boolean authorized(ConstituentPlanner planner, ConstituentPlan.Request request, List<NewsInstrument> instruments) {
+    private static ProviderRequest news(List<NewsInstrument> targets, int page, int pageSize, Set<String> roster,
+            Predicate<Instant> current) {
+        var keys = targets.stream().map(NewsInstrument::key).toList();
+        return new ProviderRequest(Product.UPSTOX_INSTRUMENT_NEWS, "?category=instrument_keys&instrument_keys="
+                + encode(String.join(",", keys)) + "&page_number=" + page + "&page_size=" + pageSize,
+                keys, page, pageSize, Optional.empty(), Optional.empty(), Optional.of(new NewsAuthority(targets, roster, current)),
+                Optional.empty());
+    }
+
+    private static Optional<ConstituentPlan.Proof> authority(ConstituentPlanner planner, ConstituentPlan.Request request,
+            List<NewsInstrument> instruments) {
         var result = planner.plan(request);
         for (int i = 0; i < instruments.size(); i++) {
             var decision = result.decisions().get(i);
             var instrument = instruments.get(i);
-            if (!decision.monitoringAllowed()) return false;
+            if (!decision.monitoringAllowed()) return Optional.empty();
             var entity = decision.identity().company().orElseThrow().definition();
             if (!entity.company().equals(instrument.company()) || entity.securities().stream().noneMatch(security ->
                     security.isin().filter(instrument.isin()::equals).isPresent() && request.event().within(security.effective())
                     && security.listings().stream().anyMatch(listing -> listing.venue().equals("NSE")
-                            && request.event().within(listing.effective())))) return false;
+                            && request.event().within(listing.effective())))) return Optional.empty();
         }
-        return true;
+        return result.universe().proof();
     }
 
     public static ProviderRequest feed(Product product) {
@@ -195,13 +210,18 @@ public final class ProviderRequest {
     Optional<LocalDate> from() { return from; }
     Optional<LocalDate> through() { return through; }
     Optional<Unit> historyUnit() { return historyUnit; }
+    /** A legacy subset plan has no pinned cohort and cannot enter a qualified discovery cycle. */
+    boolean matchesNewsRoster(Set<String> licensed) {
+        return newsAuthority.filter(authority -> !authority.roster().isEmpty() && authority.roster().equals(licensed)).isPresent();
+    }
+
     boolean routesNewsFor(String instrumentTag, ConstituentAuthority.CompanyId company) {
         return newsAuthority.filter(authority -> authority.instruments().stream()
                 .anyMatch(instrument -> instrument.key().equals(instrumentTag) && instrument.company().equals(company))).isPresent();
     }
 
     boolean permitsAcquisitionAt(Instant now) {
-        return newsAuthority.map(authority -> authority.permitsAcquisitionAt(now)).orElse(true);
+        return newsAuthority.map(authority -> authority.current().test(now)).orElse(true);
     }
 
     static void checkGlobalKey(String key) {

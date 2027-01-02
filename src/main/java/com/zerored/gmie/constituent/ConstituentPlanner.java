@@ -13,12 +13,14 @@ import com.zerored.gmie.temporal.TemporalEvidence.Field;
 import com.zerored.gmie.temporal.TemporalEvidence.Origin;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 /** Read-only structured planning path. Every run qualifies current evidence at the requested knowledge cut. */
 public final class ConstituentPlanner {
@@ -38,18 +40,32 @@ public final class ConstituentPlanner {
     public Result plan(Request request) {
         Objects.requireNonNull(request);
         if (!ConstituentAuthority.INDEX.equals(request.index())) return withheld(request, State.UNSUPPORTED_INDEX);
-        var first = evaluate(request);
-        var second = evaluate(request);
+        var first = snapshot(() -> new Run(request).evaluate());
+        var second = snapshot(() -> new Run(request).evaluate());
         return first.equals(second) ? first : withheld(request, State.SUPPORT_CHANGED);
     }
 
-    private Result evaluate(Request request) {
+    public record NseMember(MembershipRow row, Verified<Entity> issuer, Security security, Listing listing) { }
+
+    public record NseRoster(String policy, Verified<Membership> membership, List<NseMember> members) {
+        public NseRoster { members = List.copyOf(members); }
+    }
+
+    /** Discover the full dated roster from the verified publication, independently of any caller's requested keys. */
+    public Optional<NseRoster> nseRoster(TemporalEvidence.Cut cut) {
+        var point = new EventSpan(cut.decisionAt(), cut.decisionAt());
+        var request = new Request(ConstituentAuthority.INDEX, cut, point, List.of());
+        var first = snapshot(() -> new Run(request).nseRoster());
+        return first.isPresent() && first.equals(snapshot(() -> new Run(request).nseRoster())) ? first : Optional.empty();
+    }
+
+    private <T> T snapshot(Supplier<T> work) {
         // Reuse the fixture's validated read transaction for one pass only. A retry must rebuild
         // the Run, including its map of evidence reads. Never carry it to the next authority gate.
         if (source.orElse(null) instanceof EventEvidence.Journal journal) {
-            return journal.snapshot(() -> new Run(request).evaluate());
+            return journal.snapshot(work);
         }
-        return new Run(request).evaluate();
+        return work.get();
     }
 
     private Result withheld(Request request, State reason) {
@@ -70,6 +86,41 @@ public final class ConstituentPlanner {
         private final Map<Stream, Loaded> reads = new LinkedHashMap<>();
 
         Run(Request request) { this.request = request; }
+
+        Optional<NseRoster> nseRoster() {
+            var proof = get(Kind.MEMBERSHIP, ConstituentAuthority.INDEX).value().map(v -> typed(v, Membership.class));
+            if (proof.isEmpty()) return Optional.empty();
+            var manifest = proof.orElseThrow().definition();
+            var point = request.event();
+            if (manifest.integrity() != ManifestIntegrity.COMPLETE || !point.within(manifest.covered())) return Optional.empty();
+            var active = manifest.rows().stream().filter(r -> r.member() && point.within(r.effective())).toList();
+            if (active.size() != 50) return Optional.empty();
+            var members = new ArrayList<NseMember>();
+            for (var row : active) {
+                var issuer = entity(row.company()).company().orElse(null);
+                if (issuer == null || issuer.definition().entityKind() != EntityKind.LEGAL_COMPANY) return Optional.empty();
+                var candidates = new ArrayList<NseMember>();
+                for (var security : issuer.definition().securities()) {
+                    if (!point.within(security.effective()) || row.security().filter(id -> !id.equals(security.id())).isPresent()) {
+                        continue;
+                    }
+                    for (var listing : security.listings()) {
+                        if (listing.venue().equals("NSE") && point.within(listing.effective())) {
+                            candidates.add(new NseMember(row, issuer, security, listing));
+                        }
+                    }
+                }
+                var member = only(candidates).orElse(null);
+                if (member == null || member.security().isin().isEmpty()) return Optional.empty();
+                // Reuse global ISIN resolution to catch a collision even with an issuer outside the active cohort.
+                var resolved = security(member.security().isin().orElseThrow());
+                if (resolved.company().filter(issuer::equals).isEmpty()
+                        || resolved.selectedSecurity().filter(member.security().id()::equals).isEmpty()) return Optional.empty();
+                members.add(member);
+            }
+            members.sort(Comparator.comparing(m -> m.security().isin().orElseThrow()));
+            return Optional.of(new NseRoster(registry.version(), proof.orElseThrow(), members));
+        }
 
         Result evaluate() {
             var membership = get(Kind.MEMBERSHIP, ConstituentAuthority.INDEX);
